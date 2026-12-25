@@ -165,7 +165,15 @@ impl Goal for BreakDoorGoal {
                     return;
                 }
             }
-            world.set_block_state(&door_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            // A handler can have changed the door.
+            if world
+                .set_block_state_if(&door_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |id| {
+                    id == block_state_id
+                })
+                .is_none()
+            {
+                return;
+            }
             world.sync_world_event(
                 WorldEvent::SoundZombieDoorCrash,
                 self.door_interact_goal.door_pos,

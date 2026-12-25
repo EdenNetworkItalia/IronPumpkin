@@ -93,7 +93,9 @@ impl EntityBase for EndCrystalEntity {
         if world.dragon_fight.is_some() && world.get_block_state(&pos).is_air() {
             let block = FireBlockBase::get_fire_type(&world, &pos);
             let fire = FireBlock.get_state_for_position(&world, &block, &pos);
-            world.set_block_state(&pos, fire, BlockFlags::NOTIFY_ALL);
+            world.set_block_state_if(&pos, fire, BlockFlags::NOTIFY_ALL, |id| {
+                id.to_state().is_air()
+            });
         }
     }
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {

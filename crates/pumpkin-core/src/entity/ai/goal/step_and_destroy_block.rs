@@ -171,7 +171,17 @@ impl<S: Stepping + Send + Sync, M: MoveToTargetPos + Send + Sync> Goal
 
         if counter > 60 {
             // Replace with air, no drops.
-            world.set_block_state(&tweak_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            if world
+                .set_block_state_if(
+                    &tweak_pos,
+                    BlockStateId::AIR,
+                    BlockFlags::NOTIFY_ALL,
+                    |id| id.to_block_id() == self.target_block.id,
+                )
+                .is_none()
+            {
+                return;
+            }
             world.spawn_particle(
                 tweak_pos.0.to_f64() + Vector3::new(0.5, 0.0, 0.5),
                 Vector3::new(0.02, 0.02, 0.02),

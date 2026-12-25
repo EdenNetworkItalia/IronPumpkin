@@ -102,18 +102,27 @@ impl Goal for EatGrassGoal {
             let block_pos = entity.block_pos.load();
             let world = entity.world.load_full();
 
-            let block_at_pos = world.get_block(&block_pos);
+            let (block_at_pos, state_id) = world.get_block_and_state_id(&block_pos);
             if block_at_pos.has_tag(&tag::Block::MINECRAFT_EDIBLE_FOR_SHEEP) {
                 if crate::plugin::entity_events::can_entity_grief(&world, entity) {
                     // Break effects, no drops.
-                    world.break_block(&block_pos, None, BlockFlags::SKIP_DROPS);
+                    world.break_block_if_state(&block_pos, state_id, BlockFlags::SKIP_DROPS, None);
                 }
                 ate(mob);
             } else {
                 let below_pos = block_pos.down();
-                let block_below = world.get_block(&below_pos);
+                let (block_below, below_id) = world.get_block_and_state_id(&below_pos);
                 if block_below.id == Block::GRASS_BLOCK.id {
-                    if crate::plugin::entity_events::can_entity_grief(&world, entity) {
+                    if crate::plugin::entity_events::can_entity_grief(&world, entity)
+                        && world
+                            .set_block_state_if(
+                                &below_pos,
+                                Block::DIRT.default_state.id,
+                                BlockFlags::NOTIFY_LISTENERS,
+                                |id| id == below_id,
+                            )
+                            .is_some()
+                    {
                         world.sync_world_event(
                             if entity.is_silent() {
                                 WorldEvent::ParticlesDestroyBlock
@@ -122,11 +131,6 @@ impl Goal for EatGrassGoal {
                             },
                             below_pos,
                             i32::from(Block::GRASS_BLOCK.default_state.id.as_u16()),
-                        );
-                        world.set_block_state(
-                            &below_pos,
-                            Block::DIRT.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
                         );
                     }
                     ate(mob);

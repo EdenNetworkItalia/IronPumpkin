@@ -1158,7 +1158,7 @@ impl FoxEatBerriesGoal {
         }
     }
 
-    fn pick_sweet_berries(
+    pub(super) fn pick_sweet_berries(
         mob: &dyn Mob,
         world: &Arc<World>,
         pos: BlockPos,
@@ -1167,6 +1167,15 @@ impl FoxEatBerriesGoal {
         let mut props = NetherWartLikeProperties::from_state_id(state_id);
         let age = props.age;
         props.age = 1;
+        let new_state = props.to_state_id(&Block::SWEET_BERRY_BUSH);
+        if world
+            .set_block_state_if(&pos, new_state, BlockFlags::NOTIFY_LISTENERS, |id| {
+                id == state_id
+            })
+            .is_none()
+        {
+            return;
+        }
         let mut count = 1 + mob.get_random().random_range(0..2) + i32::from(age == 3);
         let mob_entity = mob.get_mob_entity();
         if mob_entity.is_slot_empty(&EquipmentSlot::MAIN_HAND) {
@@ -1180,8 +1189,6 @@ impl FoxEatBerriesGoal {
             world.drop_stack(&pos, ItemStack::new(count as u8, &Item::SWEET_BERRIES));
         }
         mob.play_entity_sound(Sound::BlockSweetBerryBushPickBerries, 1.0, 1.0);
-        let new_state = props.to_state_id(&Block::SWEET_BERRY_BUSH);
-        world.set_block_state(&pos, new_state, BlockFlags::NOTIFY_LISTENERS);
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             pos.to_centered_f64(),

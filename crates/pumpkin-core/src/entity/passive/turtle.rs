@@ -690,7 +690,14 @@ impl TurtleLayEggGoal {
             .get_random()
             .random_range(TurtleEggBlock::MIN_EGGS..=TurtleEggBlock::MAX_EGGS);
         let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
-        world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
+        if world
+            .set_block_state_if(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL, |id| {
+                id.to_state().is_air()
+            })
+            .is_none()
+        {
+            return;
+        }
         let source: &dyn EntityBase = turtle;
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),

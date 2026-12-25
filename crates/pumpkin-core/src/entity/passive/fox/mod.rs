@@ -976,7 +976,7 @@ impl Mob for FoxEntity {
 
 #[cfg(test)]
 mod tests {
-    use super::goals::{FoxBreedGoal, alertable, has_shelter, is_path_clear};
+    use super::goals::{FoxBreedGoal, FoxEatBerriesGoal, alertable, has_shelter, is_path_clear};
     use super::*;
     use crate::entity::ai::goal::Goal;
     use crate::entity::ai::goal::GoalReach;
@@ -1366,6 +1366,43 @@ mod tests {
         );
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// `Fox.FoxEatBerriesGoal.pickSweetBerries` for a bush that another picker emptied.
+    #[tokio::test]
+    async fn a_fox_gets_no_berries_from_a_picked_bush() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::NetherWartLikeProperties;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let fox = FoxEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.0, 1.5),
+            &EntityType::FOX,
+        ));
+        let pos = BlockPos::new(1, 64, 1);
+        let bush = |age| {
+            let mut props = NetherWartLikeProperties::default(&Block::SWEET_BERRY_BUSH);
+            props.age = age;
+            props.to_state_id(&Block::SWEET_BERRY_BUSH)
+        };
+        let pick = |live| {
+            world.set_block_state(&pos, bush(live), BlockFlags::empty());
+            FoxEatBerriesGoal::pick_sweet_berries(fox.as_ref(), &world, pos, bush(3));
+            let mob = fox.get_mob_entity();
+            (
+                mob.is_slot_empty(&EquipmentSlot::MAIN_HAND),
+                world.entities.load().len(),
+            )
+        };
+
+        assert_eq!(pick(1), (true, 0), "(empty mouth, items) of a picked bush");
+        let (empty, items) = pick(3);
+        assert!(!empty && items > 0, "a full bush gives berries");
+        assert_eq!(world.get_block_state_id(&pos), bush(1));
         Ok(())
     }
 }

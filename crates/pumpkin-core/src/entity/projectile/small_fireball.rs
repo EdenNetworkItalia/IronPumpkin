@@ -129,7 +129,9 @@ impl EntityBase for SmallFireballEntity {
                     if world.get_block_state(&fire_pos).is_air() {
                         let fire = FireBlockBase::get_fire_type(&world, &fire_pos);
                         let state = FireBlock.get_state_for_position(&world, &fire, &fire_pos);
-                        world.set_block_state(&fire_pos, state, BlockFlags::NOTIFY_ALL);
+                        world.set_block_state_if(&fire_pos, state, BlockFlags::NOTIFY_ALL, |id| {
+                            id.to_state().is_air()
+                        });
                     }
                 }
             }

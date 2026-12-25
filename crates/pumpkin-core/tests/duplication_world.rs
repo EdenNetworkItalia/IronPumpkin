@@ -48,7 +48,7 @@ use pumpkin_core::{
         block::{
             block_cook::BlockCookEvent, block_dispense::BlockDispenseEvent,
             block_drop_item::BlockDropItemEvent, block_place::BlockPlaceEvent,
-            crafter_craft::CrafterCraftEvent,
+            crafter_craft::CrafterCraftEvent, entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_resurrect::EntityResurrectEvent,
@@ -2425,5 +2425,35 @@ fn an_enderman_places_its_block_once_and_over_nothing() {
             "kills: {kills}"
         );
         assert_eq!(placed(&Block::GOLD_BLOCK), u32::from(!kills));
+    }
+}
+
+/// `SnowGolem.aiStep` leaves snow. A handler of the event can put its own block there.
+#[test]
+fn a_snow_golem_keeps_the_block_of_a_handler() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_228, 150, 8);
+    load_chunk(pos);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            set(pos.add(x, -1, z), Block::STONE.default_state.id);
+        }
+    }
+    let golem = spawn(&EntityType::SNOW_GOLEM, pos);
+    let placed = Arc::new(Mutex::new(Vec::new()));
+    let (log, id) = (placed.clone(), golem.get_entity().entity_id);
+    on::<EntityBlockFormEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            set(event.block_pos, Block::GOLD_BLOCK.default_state.id);
+            log.lock().unwrap().push(event.block_pos);
+        }
+    });
+
+    golem.tick(golem.as_ref(), support::server());
+
+    let placed = placed.lock().unwrap();
+    assert!(!placed.is_empty(), "the golem fired no event");
+    for pos in placed.iter() {
+        assert_eq!(support::world().get_block(pos), &Block::GOLD_BLOCK);
     }
 }

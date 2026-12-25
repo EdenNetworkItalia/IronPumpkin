@@ -733,19 +733,20 @@ impl RaidGardenGoal {
         let (block, state_id) = world.get_block_and_state_id(&crops_pos);
         if self.target.can_raid.load(Ordering::Relaxed) && block == &Block::CARROTS {
             let mut props = WheatLikeProperties::from_state_id(state_id);
+            let eat = |left| {
+                world
+                    .set_block_state_if(&crops_pos, left, BlockFlags::NOTIFY_LISTENERS, |id| {
+                        id == state_id
+                    })
+                    .is_some()
+            };
             if props.age == 0 {
-                world.set_block_state(
-                    &crops_pos,
-                    Block::AIR.default_state.id,
-                    BlockFlags::NOTIFY_LISTENERS,
-                );
+                eat(Block::AIR.default_state.id);
             } else {
                 props.age -= 1;
-                world.set_block_state(
-                    &crops_pos,
-                    props.to_state_id(block),
-                    BlockFlags::NOTIFY_LISTENERS,
-                );
+                if !eat(props.to_state_id(block)) {
+                    return;
+                }
                 world.emit_game_event_with_context(
                     GameEvent::BlockChange.name(),
                     crops_pos.to_centered_f64(),

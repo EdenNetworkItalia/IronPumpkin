@@ -236,7 +236,8 @@ impl Mob for SnowGolemEntity {
                 pos.y,
                 pos.z + f64::from(i / 2 % 2 * 2 - 1) * 0.25,
             );
-            if world.get_block_state(&snow_pos).is_air()
+            let before = world.get_block_state(&snow_pos);
+            if before.is_air()
                 && world.block_registry.can_place_at(
                     None,
                     Some(&world),
@@ -265,7 +266,14 @@ impl Mob for SnowGolemEntity {
                 if pumpkin_data::BlockState::from_id(new_state).is_air() {
                     continue;
                 }
-                world.set_block_state(&snow_pos, new_state, BlockFlags::NOTIFY_ALL);
+                if world
+                    .set_block_state_if(&snow_pos, new_state, BlockFlags::NOTIFY_ALL, |id| {
+                        id == before.id
+                    })
+                    .is_none()
+                {
+                    continue;
+                }
                 world.emit_game_event_with_context(
                     GameEvent::BlockPlace.name(),
                     snow_pos.to_centered_f64(),

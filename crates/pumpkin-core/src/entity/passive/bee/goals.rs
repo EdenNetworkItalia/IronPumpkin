@@ -711,13 +711,15 @@ impl Goal for BeeGrowCropGoal {
         let world = entity.world.load_full();
         for depth in 1..=2 {
             let pos = entity.block_pos.load().down_height(depth);
+            let before = world.get_block_state_id(&pos);
             if let Some(grown) = grow_crop(&world, &pos) {
                 world.sync_world_event(
                     pumpkin_data::world::WorldEvent::ParticlesBeeGrowth,
                     pos,
                     15,
                 );
-                world.set_block_state(&pos, grown, BlockFlags::NOTIFY_ALL);
+                // The bone meal of a cave vine has already changed the block.
+                world.set_block_state_if(&pos, grown, BlockFlags::NOTIFY_ALL, |id| id == before);
                 bee.crops_grown_since_pollination.fetch_add(1, Relaxed);
             }
         }
