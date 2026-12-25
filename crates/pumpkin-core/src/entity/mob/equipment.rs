@@ -1006,6 +1006,14 @@ impl EquipmentSlotContainer {
         Self { mob, slot }
     }
 
+    /// The mob keeps what a player put on it.
+    fn keep_equipment(mob_entity: &MobEntity, slot: &EquipmentSlot) {
+        mob_entity.set_guaranteed_drop(slot);
+        mob_entity
+            .persistence_required
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn with_mob<R>(&self, default: R, f: impl FnOnce(&dyn Mob) -> R) -> R {
         self.mob
             .upgrade()
@@ -1048,13 +1056,36 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut stack = self.get_stack(slot);
-        if stack.is_empty() || amount == 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = stack.split(amount);
-        self.set_stack(slot, stack);
+        let mut removed = ItemStack::EMPTY.clone();
+        self.update_stack(slot, &mut |stack| {
+            removed = stack.split(amount);
+            !removed.is_empty()
+        });
         removed
+    }
+
+    fn update_stack(&self, _slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.with_mob(false, |mob| {
+            let mob_entity = mob.get_mob_entity();
+            let (changed, empty) = {
+                let mut equipment = mob_entity
+                    .living_entity
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut stack = equipment.get(&self.slot);
+                let changed = update(&mut stack);
+                let empty = stack.is_empty();
+                if changed {
+                    equipment.put(&self.slot, stack);
+                }
+                (changed, empty)
+            };
+            if changed && !empty {
+                Self::keep_equipment(mob_entity, &self.slot);
+            }
+            changed
+        })
     }
 
     fn set_stack(&self, _slot: usize, stack: ItemStack) {
@@ -1063,10 +1094,7 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
             let empty = stack.is_empty();
             mob_entity.set_item_slot(&self.slot, stack);
             if !empty {
-                mob_entity.set_guaranteed_drop(&self.slot);
-                mob_entity
-                    .persistence_required
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Self::keep_equipment(mob_entity, &self.slot);
             }
         });
     }

@@ -946,6 +946,39 @@ fn a_panic_in_the_anvil_event_loses_no_input() {
     assert_eq!(swords, 1);
 }
 
+/// The horse dies on another thread between the read and the write of a click on its armor slot.
+#[test]
+fn a_take_of_horse_armor_beside_a_drop_makes_no_copy() {
+    use pumpkin_core::entity::{mob::equipment::EquipmentSlotContainer, r#type::from_type};
+    let _serial = support::serial();
+    let horse = from_type(
+        &pumpkin_data::entity::EntityType::HORSE,
+        Vector3::new(5400.0, 120.0, 0.0),
+        &support::world(),
+        uuid::Uuid::from_u128(5400),
+    );
+    let container = |()| EquipmentSlotContainer::new(Arc::downgrade(&horse), EquipmentSlot::BODY);
+    let (clicked, dropped) = (container(()), container(()));
+    clicked.set_stack(0, ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR));
+    assert_eq!(clicked.get_stack(0).item_count, 1);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut taken = ItemStack::EMPTY.clone();
+    let mut other = Some(dropped);
+    clicked.update_stack(0, &mut |stack| {
+        if let Some(dropped) = other.take() {
+            let sender = sender.clone();
+            std::thread::spawn(move || sender.send(dropped.remove_stack(0)));
+            // An atomic update holds the other thread back until its own write.
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        taken = stack.split(1);
+        true
+    });
+    let drop = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+    let total = taken.item_count + drop.item_count + clicked.get_stack(0).item_count;
+    assert_eq!(total, 1);
+}
+
 /// The player drinks a milk bucket, opens its inventory and swaps the bucket for `other`: a
 /// vanilla client goes on with the use while its inventory is open.
 fn swap_while_drinking(name: &str, x: f64, other: ItemStack) -> Arc<Player> {
