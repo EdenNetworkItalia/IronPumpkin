@@ -292,7 +292,7 @@ impl NbtTag {
                     return Err(Error::NegativeLength(len));
                 }
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
                 reader.skip_bytes(len as i64)
@@ -312,7 +312,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -330,7 +330,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -347,7 +347,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -408,11 +408,13 @@ impl NbtTag {
         }
 
         let len = len as usize;
-        if len > crate::MAX_ARRAY_LENGTH {
+        if len > reader.max_array_length() {
             return Err(Error::LargeLength(len));
         }
 
-        let mut list = Vec::with_capacity(len.min(4096));
+        // The elements that are there make the list grow. The length can be false at each of the
+        // nested levels.
+        let mut list = Vec::with_capacity(len.min(64));
         for _ in 0..len {
             let tag = Self::deserialize_data_depth(reader, tag_type_id, depth + 1)?;
             if tag.get_type_id() != tag_type_id {
@@ -464,7 +466,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
                 Ok(Self::ByteArray(reader.get_byte_array(len)?.into()))
@@ -477,7 +479,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
 
@@ -490,7 +492,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
+                if len > reader.max_array_length() {
                     return Err(Error::LargeLength(len));
                 }
 

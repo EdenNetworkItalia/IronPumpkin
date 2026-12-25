@@ -405,6 +405,46 @@ async fn a_broken_entity_chunk_is_copied() {
     level.shutdown().await;
 }
 
+/// A chunk whose record does not read counts as one without a record: it has no saved entity, and
+/// the first new entity makes a write. The copy of the broken record comes before that write, and
+/// a later write makes no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_entities_replace_a_broken_record_after_its_copy() {
+    let (pos, other) = (Vector2::new(0, 0), Vector2::new(32, 0));
+    let (folder, entities) = saved_entities(pos, other).await;
+    let region = entities.join("r.0.0.mca");
+    let record = break_first_chunk(&region);
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(pos).await.unwrap();
+    assert!(chunk.data.lock().unwrap().is_empty());
+    assert!(chunk.stored.is_empty() && !chunk.has_snapshot());
+    let copy = kept_records(&region);
+    assert_eq!(copy.len(), 1);
+    assert!(copy[0].1 == record);
+
+    let mut dog = NbtCompound::new();
+    dog.put_string("id", "minecraft:wolf".to_string());
+    dog.put_uuid("UUID", uuid::Uuid::from_u128(7));
+    chunk.data.lock().unwrap().push(dog.clone());
+    for _ in 0..2 {
+        chunk.mark_dirty(true);
+        level.write_entity_chunks(vec![(pos, chunk.clone())]).await;
+        assert!(!chunk.stored.is_empty());
+        let saved = std::iter::once(uuid::Uuid::from_u128(7)).collect();
+        assert!(chunk.stored.holds_any(&saved));
+    }
+    assert!(kept_records(&region) == copy, "the copy changed");
+    drop(chunk);
+    level.shutdown().await;
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(pos).await.unwrap();
+    assert_eq!(*chunk.data.lock().unwrap(), [dog]);
+    assert!(kept_records(&region) == copy, "the copy changed");
+    level.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_io_error_gives_no_empty_entity_chunk() {

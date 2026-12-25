@@ -12,6 +12,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
+use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::generation::structure::template::{
     BlockPlacer, BlockStateResolver, Palette, PaletteEntry, StructureBlockInfo, StructureTemplate,
     global_cache,
@@ -243,20 +244,32 @@ pub fn capture_structure_template_from_world(
                     continue;
                 }
 
-                let block_name = format!("minecraft:{}", block.name);
+                let block_name = block.to_resource_location();
                 let props = block
                     .properties(state.id)
                     .map(|p| p.to_props())
                     .unwrap_or_default();
                 let mut entry = PaletteEntry::with_properties(block_name.clone(), props);
                 entry.state_id = Some(state.id);
+                let unread = world.unread_block(&world_pos);
 
-                let nbt = world.get_block_entity(&world_pos).map(|be| {
+                let mut nbt = world.get_block_entity(&world_pos).map(|be| {
                     let mut tag = NbtCompound::new();
                     tag.put_string("id", be.resource_location().to_string());
                     be.write_nbt(&mut tag);
                     tag
                 });
+
+                if let Some(unread) = unread {
+                    entry.unread = Some(unread.entry);
+                    nbt = nbt.or_else(|| {
+                        let mut tag = unread.block_entity?;
+                        for key in ["x", "y", "z"] {
+                            tag.child_tags.remove(key);
+                        }
+                        Some(tag)
+                    });
+                }
 
                 let rel_pos = Vector3::new(x - min_x, y - min_y, z - min_z);
                 let info = StructureBlockInfo::new(rel_pos, entry, nbt);

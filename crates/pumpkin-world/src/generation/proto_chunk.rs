@@ -36,7 +36,8 @@ use super::{
 };
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
-use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
+use crate::chunk::palette::{BiomePalette, BlockPalette, SectionBiomePalette};
+use crate::chunk::unread::{PaletteLayer, UnreadPalettes};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
@@ -228,6 +229,11 @@ pub struct ProtoChunk {
     /// noise biomes give, because `/fillbiome` changes single blocks.
     pub(crate) block_biomes: Option<Box<[SectionBiomePalette]>>,
     pub(crate) flat_block_map: Vec<BlockStateId>,
+    /// See [`ChunkSections::unread`]. A section is counted from the bottom of this chunk.
+    pub(crate) unread: UnreadPalettes,
+    /// The sections of the saved chunk above this dimension, from the lowest one: the dimension was
+    /// taller. Generation does not see them, and the level chunk gets them back.
+    pub(crate) sections_above: Vec<(BlockPalette, BiomePalette)>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
     pub(crate) emitter_sections: SectionMask,
@@ -247,6 +253,9 @@ pub struct ProtoChunk {
     /// The `structures` tag of the chunk data this chunk resumed from, kept when its starts
     /// and references are not rebuilt so that saving does not drop them.
     saved_structure_data: Option<NbtCompound>,
+    /// The part of that tag that names structures this server does not have, kept when the starts
+    /// and references are rebuilt.
+    unread_structures: NbtCompound,
 
     height: u16,
     bottom_y: i8,
@@ -257,6 +266,9 @@ pub struct ProtoChunk {
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
+    /// The saved block entities whose block generation does not know: at a placeholder, and in
+    /// [`Self::sections_above`]. They are no part of the log above, and go with their block.
+    kept_block_entities: Vec<NbtCompound>,
     /// The `NeoForge` data attachments of the chunk data this chunk resumed from.
     pub attachments: crate::attachments::Attachments,
     /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
@@ -281,6 +293,7 @@ pub struct ProtoChunk {
 /// The chunk state a Wasm phase can change, including any vanilla work it delegates to.
 pub struct WorldgenPhaseSnapshot {
     pub(super) sections: Vec<Option<Box<[BlockStateId]>>>,
+    unread: UnreadPalettes,
     biomes: Box<[u8]>,
     heightmaps: [[i16; CHUNK_AREA]; 6],
     stage: StagedChunkEnum,
@@ -314,6 +327,7 @@ impl WorldgenPhaseSnapshot {
     pub fn new(chunk: &ProtoChunk) -> Self {
         Self {
             sections: vec![None; chunk.flat_block_map.len() / BlockPalette::VOLUME],
+            unread: chunk.unread.clone(),
             biomes: chunk.flat_biome_map.clone(),
             heightmaps: [
                 chunk.flat_surface_height_map,
@@ -396,6 +410,7 @@ impl WorldgenPhaseSnapshot {
                 dest.copy_from_slice(&blocks);
             }
         }
+        chunk.unread = self.unread;
         chunk.flat_biome_map = self.biomes;
         [
             chunk.flat_surface_height_map,
@@ -504,6 +519,16 @@ impl TerrainCache {
     }
 }
 
+/// Adds `count` sections with `fill` at the bottom, or removes that many for a negative number.
+fn move_sections<T: Clone>(sections: &mut Box<[T]>, count: i32, fill: &T) {
+    if count == 0 || sections.is_empty() {
+        return;
+    }
+    let added = std::iter::repeat_n(fill, count.max(0) as usize);
+    let kept = sections.iter().skip(count.min(0).unsigned_abs() as usize);
+    *sections = added.chain(kept).cloned().collect();
+}
+
 impl ProtoChunk {
     #[must_use]
     pub const fn get_sea_level(&self) -> i32 {
@@ -578,6 +603,8 @@ impl ProtoChunk {
             biome_mixer_seed,
             block_biomes: None,
             flat_block_map: Vec::new(),
+            unread: UnreadPalettes::default(),
+            sections_above: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
             flat_biome_map: vec![
@@ -597,6 +624,7 @@ impl ProtoChunk {
             structure_references: Vec::new(),
             packed_structure_references: FxHashMap::default(),
             saved_structure_data: None,
+            unread_structures: NbtCompound::new(),
             height,
             bottom_y,
             generation_height,
@@ -613,6 +641,7 @@ impl ProtoChunk {
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
+            kept_block_entities: Vec::new(),
             attachments: crate::attachments::Attachments::default(),
             pending_structure_entities: Vec::new(),
             block_ticks: Vec::new(),
@@ -682,16 +711,6 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        // Chunks loaded from disk carry their block entities in the chunk data.
-        // Keep them so the world can create the block entities when the chunk
-        // becomes active, and so saving the chunk again does not drop them.
-        proto_chunk.pending_block_entities = chunk_data
-            .pending_block_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
         proto_chunk.attachments = chunk_data.attachments.share();
         proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
         proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
@@ -701,7 +720,6 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        proto_chunk.copy_sections_from(&chunk_data.section);
         proto_chunk.block_biomes.clone_from(
             &chunk_data
                 .section
@@ -709,6 +727,8 @@ impl ProtoChunk {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.copy_block_entities_from(chunk_data);
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -758,6 +778,8 @@ impl ProtoChunk {
             proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
         }
         proto_chunk.stage = saved_stage;
+        // Also at the empty stage: an Anvil chunk of the structure stages starts there again.
+        proto_chunk.unread_structures = start::unread_structures(&chunk_data.structures);
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // The saved `structures` tag holds no pieces to place, so rebuild the starts and
             // references when resuming before features. Before the structure stages the tag is
@@ -785,7 +807,9 @@ impl ProtoChunk {
         })
     }
 
-    /// Copies block states and biomes of every section below `height`.
+    /// Copies block states and biomes of every section below `height`, and moves the light and the
+    /// block biomes of [`Self::from_chunk_data`] to the bottom of this chunk. Keeps the higher
+    /// sections in [`Self::sections_above`].
     fn copy_sections_from(&mut self, section_data: &ChunkSections) {
         let block_sections_guard = section_data
             .block_sections
@@ -797,11 +821,38 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let y_offset = section_data.min_y - i32::from(self.bottom_y());
+        let offset = (section_data.min_y - i32::from(self.bottom_y())) >> 4;
+        self.unread = section_data.unread.moved(offset);
+        move_sections(&mut self.light.sky_light, offset, &LightContainer::Empty(0));
+        move_sections(
+            &mut self.light.block_light,
+            offset,
+            &LightContainer::Empty(0),
+        );
+        if let Some(block_biomes) = &mut self.block_biomes {
+            let plains = SectionBiomePalette::Homogeneous(Biome::PLAINS.id);
+            move_sections(block_biomes, offset, &plains);
+        }
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
-            let section_base_y = section_idx as i32 * 16;
+            let own_section = section_idx as i32 + offset;
+            let section_base_y = own_section * 16;
 
             if section_base_y >= height {
+                let above = (own_section - (height >> 4)) as usize;
+                let empty = (
+                    BlockPalette::Homogeneous(BlockStateId::AIR),
+                    BiomePalette::Homogeneous(Biome::PLAINS.id),
+                );
+                let biomes = biome_sections_guard.get(section_idx);
+                let section = (block_palette.clone(), biomes.unwrap_or(&empty.1).clone());
+                // Vanilla saves the light above the dimension as a section without blocks.
+                let is_empty = matches!(section.0, BlockPalette::Homogeneous(id) if id == BlockStateId::AIR)
+                    && matches!(section.1, BiomePalette::Homogeneous(id) if id == Biome::PLAINS.id)
+                    && !self.unread.has_noise_biome(own_section as usize);
+                if !is_empty {
+                    self.sections_above.resize(above, empty);
+                    self.sections_above.push(section);
+                }
                 continue;
             }
 
@@ -813,7 +864,7 @@ impl ProtoChunk {
                 let emits = block_palette.max_luminance() > 0;
                 for x in 0..16 {
                     for y in 0..16 {
-                        let local_y = section_base_y + y as i32 + y_offset;
+                        let local_y = section_base_y + y as i32;
                         if !(0..height).contains(&local_y) {
                             continue;
                         }
@@ -835,12 +886,14 @@ impl ProtoChunk {
                 }
             }
 
-            if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
+            if own_section >= 0
+                && let Some(biome_palette) = biome_sections_guard.get(section_idx)
+            {
                 for x in 0..4 {
                     for y in 0..4 {
                         for z in 0..4 {
                             let biome_id = biome_palette.get(x, y, z);
-                            let biome_y_idx = (section_idx * 4) + y;
+                            let biome_y_idx = (own_section as usize * 4) + y;
                             let index = self.local_biome_pos_to_biome_index(
                                 x as i32,
                                 biome_y_idx as i32,
@@ -998,6 +1051,34 @@ impl ProtoChunk {
         }
     }
 
+    /// Chunks loaded from disk carry their block entities in the chunk data. Keep them so the world
+    /// can create the block entities when the chunk becomes active, and so saving the chunk again
+    /// does not drop them. The blocks must be there already.
+    fn copy_block_entities_from(&mut self, chunk_data: &ChunkData) {
+        let saved = chunk_data
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (kept, pending) = saved
+            .values()
+            .cloned()
+            .partition(|nbt| self.has_unknown_block(nbt));
+        self.kept_block_entities = kept;
+        self.pending_block_entities = pending;
+    }
+
+    /// Whether the block of a saved block entity is a placeholder or above the dimension.
+    fn has_unknown_block(&self, nbt: &NbtCompound) -> bool {
+        let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+        else {
+            return false;
+        };
+        y >= i32::from(self.bottom_y()) + i32::from(self.height())
+            || Self::get_block_state(self, &Vector3::new(x, y, z))
+                .to_block()
+                .is_placeholder()
+    }
+
     /// The recorded block entities whose block is still there. Vanilla `WorldGenRegion.setBlock`
     /// removes the block entity when a later piece or feature replaces its block. The check runs
     /// at the end, because [`Self::pending_block_entities`] is a log that a generator plugin can
@@ -1025,6 +1106,8 @@ impl ProtoChunk {
             let id = id.strip_prefix("minecraft:").unwrap_or(id);
             id.contains(':') || block_type == Some(&id)
         });
+        let kept = std::mem::take(&mut self.kept_block_entities);
+        block_entities.extend(kept.into_iter().filter(|nbt| self.has_unknown_block(nbt)));
         block_entities
     }
 
@@ -1478,6 +1561,11 @@ impl ProtoChunk {
             }
         }
         self.flat_block_map[index] = block_state.id;
+        self.unread.forget(
+            PaletteLayer::Blocks,
+            (local_y >> 4) as usize,
+            PaletteLayer::Blocks.index(local_x as usize, (local_y & 15) as usize, local_z as usize),
+        );
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
         self.update_height_map_column(hm_index, local_x, local_y, local_z, y as i16, block_state);

@@ -1,11 +1,11 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeSet,
     hash::Hash,
     path::PathBuf,
     str::FromStr,
     sync::{
-        Mutex, RwLock,
+        RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -15,16 +15,16 @@ use pumpkin_data::{
     Block, BlockId, BlockStateId, biome::Biome, chunk::ChunkStatus, fluid::Fluid,
     structures::StructureKeys,
 };
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, unread::Unread};
 use pumpkin_util::resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation};
 use rustc_hash::FxHashMap;
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::{
     block::BlockStateCodec,
     block::state_nbt::{
-        first_report, is_unregistered_mod_block, palette_entry_name, palette_entry_to_state,
-        palette_state, report_unknown_palette_block,
+        is_unregistered_mod_block, palette_entry, palette_entry_name, palette_state,
+        read_palette_entry, unknown_block_state,
     },
     chunk::{
         ChunkEntityData, ChunkReadingError, ChunkSerializingError,
@@ -45,7 +45,11 @@ use pumpkin_util::math::vector2::Vector2;
 
 use super::{
     ChunkData, ChunkHeightmaps, ChunkLight, ChunkParsingError, ChunkSections,
-    palette::{BiomePalette, BlockPalette, SectionBiomePalette},
+    palette::{
+        BIOME_DISK_MIN_BITS, BLOCK_DISK_MIN_BITS, BiomePalette, BlockPalette, PalettedContainer,
+        SectionBiomePalette,
+    },
+    unread::{PaletteLayer, UnreadPalettes},
 };
 pub mod anvil;
 pub mod linear;
@@ -114,7 +118,11 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
 fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
     let mut preserved = NbtCompound::new();
     for (name, tag) in &root_tag.child_tags {
-        if !MODELLED_ROOT_TAGS.contains(&&**name) {
+        let modelled = MODELLED_ROOT_TAGS.contains(&&**name);
+        // Without a mod that registers an attachment type, nothing else keeps the attachments.
+        let unread_attachments = &**name == crate::attachments::ATTACHMENTS_NBT_KEY
+            && crate::attachments::CHUNK_ATTACHMENT_CODEC.get().is_none();
+        if !modelled || unread_attachments {
             preserved.put(name, tag.clone());
         }
     }
@@ -123,7 +131,13 @@ fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
 
 mod ironpumpkin;
 mod pump_block_biomes;
+mod unread;
 use pump_block_biomes::{PUMP_BLOCK_BIOMES_TAG, pump_block_biomes, read_pump_block_biomes};
+use unread::{
+    PUMP_UNREAD_PALETTES_TAG, SavedPalette, extract_u8_array, extract_u16_array, keep_list,
+    keep_unread_pump_palette, numeric_state_tag, read_block_entities, read_ticks, report_unread,
+    restore_pump_palettes, retain_unread_block_entities, save_palette, take_list, tick_tag,
+};
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -201,155 +215,70 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
         .map(|y| y.min(0))
 }
 
-fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId]>> {
-    match tag {
-        pumpkin_nbt::tag::NbtTag::IntArray(arr) => Some(
-            arr.iter()
-                .map(|&x| BlockStateId::new_or_air(x as u16))
-                .collect(),
-        ),
-        pumpkin_nbt::tag::NbtTag::ByteArray(arr) => Some(
-            arr.iter()
-                .map(|&x| BlockStateId::new_or_air(x as u16))
-                .collect(),
-        ),
-        pumpkin_nbt::tag::NbtTag::LongArray(arr) => Some(
-            arr.iter()
-                .map(|&x| BlockStateId::new_or_air(x as u16))
-                .collect(),
-        ),
-        pumpkin_nbt::tag::NbtTag::List(list) => {
-            let ids: Box<[BlockStateId]> = list
-                .iter()
-                .map(|t| match t {
-                    pumpkin_nbt::tag::NbtTag::Int(x) => BlockStateId::new_or_air(*x as u16),
-                    pumpkin_nbt::tag::NbtTag::Short(x) => BlockStateId::new_or_air(*x as u16),
-                    pumpkin_nbt::tag::NbtTag::Byte(x) => BlockStateId::new_or_air(*x as u16),
-                    pumpkin_nbt::tag::NbtTag::Long(x) => BlockStateId::new_or_air(*x as u16),
-                    pumpkin_nbt::tag::NbtTag::String(s) => {
-                        // Upstream's resolver warns on every entry; a 26.3 world writes each
-                        // default state as a bare name, so check first and warn once per name.
-                        if Block::from_name(s).is_none() {
-                            report_unknown_palette_block(s);
-                            return BlockStateId::AIR;
-                        }
-                        let entry =
-                            crate::generation::structure::template::PaletteEntry::new(s.to_string());
-                        if let Some(state) =
-                            crate::generation::structure::template::BlockStateResolver::resolve_simple(
-                                &entry,
-                            )
-                        {
-                            return state.id;
-                        }
-                        BlockStateId::AIR
-                    }
-                    pumpkin_nbt::tag::NbtTag::Compound(compound) => {
-                        palette_entry_to_state(compound)
-                    }
-                    _ => BlockStateId::AIR,
-                })
-                .collect();
-            Some(ids)
-        }
-        _ => None,
-    }
-}
-
 /// The biome of a section whose palette names none, or one the registry does not know. Vanilla
 /// and the chunk writer use plains too.
 const DEFAULT_BIOME: u8 = Biome::PLAINS.id;
 
-/// Biome names the chunk palette reader has warned about, once each for the whole process.
-static UNKNOWN_PALETTE_BIOMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
 /// The id of a biome palette entry. A biome of a namespace other than `minecraft` that is not
 /// registered may belong to a plugin that registers it later, so the chunk waits for it. Any
-/// other unknown name loads as plains, as vanilla `PalettedContainer` reads it.
-fn palette_biome_id(name: &str) -> Result<u8, ChunkParsingError> {
+/// other unknown name loads as plains, as vanilla `PalettedContainer` reads it. Then the second
+/// value is `false`, and the save keeps the name.
+fn palette_biome_id(name: &str) -> Result<(u8, bool), ChunkParsingError> {
     let vanilla_name = name.strip_prefix("minecraft:");
     if let Some(biome) = Biome::from_name(vanilla_name.unwrap_or(name)) {
-        return Ok(biome.id);
+        return Ok((biome.id, true));
     }
     if let Some(custom) = crate::biome::custom::id(name) {
-        return Ok(custom);
+        return Ok((custom, true));
     }
     if vanilla_name.is_none() && name.contains(':') {
         return Err(ChunkParsingError::MissingCustomBiome(Box::from(name)));
     }
-    if first_report(&UNKNOWN_PALETTE_BIOMES, name) {
-        warn!(
-            "Biome {name} in a chunk palette is not registered: it loads as plains. Other references to it are not logged"
-        );
-    }
-    Ok(DEFAULT_BIOME)
+    Ok((DEFAULT_BIOME, false))
 }
 
-fn extract_u8_array(
-    tag: &pumpkin_nbt::tag::NbtTag,
-) -> Result<Option<Box<[u8]>>, ChunkParsingError> {
-    match tag {
-        pumpkin_nbt::tag::NbtTag::ByteArray(arr) => {
-            Ok(Some(arr.iter().map(|&x| x as u8).collect()))
-        }
-        pumpkin_nbt::tag::NbtTag::IntArray(arr) => Ok(Some(arr.iter().map(|&x| x as u8).collect())),
-        pumpkin_nbt::tag::NbtTag::List(list) => {
-            let mut bytes = Vec::with_capacity(list.len());
-            for t in list {
-                let id = match t {
-                    pumpkin_nbt::tag::NbtTag::Byte(x) => *x as u8,
-                    pumpkin_nbt::tag::NbtTag::Int(x) => *x as u8,
-                    pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
-                    pumpkin_nbt::tag::NbtTag::String(s) => palette_biome_id(s)?,
-                    _ => DEFAULT_BIOME,
-                };
-                bytes.push(id);
-            }
-            Ok(Some(bytes.into_boxed_slice()))
-        }
-        _ => Ok(None),
-    }
-}
-
-fn read_section_biomes(biomes: &NbtCompound) -> Result<ChunkSectionBiomes, ChunkParsingError> {
-    Ok(ChunkSectionBiomes {
-        data: biomes
-            .get_long_array("data")
-            .map(|arr| arr.to_vec().into_boxed_slice()),
-        palette: biomes
-            .get("palette")
-            .map(extract_u8_array)
-            .transpose()?
-            .flatten()
-            .unwrap_or_else(|| vec![DEFAULT_BIOME].into_boxed_slice()),
-    })
+fn read_section_biomes<const DIM: usize>(
+    biomes: &NbtCompound,
+    unread: &UnreadPalettes,
+    layer: PaletteLayer,
+    section: usize,
+) -> Result<PalettedContainer<u8, DIM>, ChunkParsingError> {
+    let palette = biomes
+        .get("palette")
+        .map(extract_u8_array)
+        .transpose()?
+        .flatten()
+        .unwrap_or_else(|| SavedPalette::single(DEFAULT_BIOME));
+    let data = biomes.get_long_array("data");
+    palette.keep_unread::<DIM>(unread, layer, section, data, BIOME_DISK_MIN_BITS);
+    Ok(PalettedContainer::<u8, DIM>::from_disk_nbt(
+        ChunkSectionBiomes {
+            data: data.map(Box::from),
+            palette: palette.values,
+        },
+    ))
 }
 
 /// `custom_name` gives the name of a biome that the vanilla registry does not have.
-fn write_section_biomes(
-    biomes: ChunkSectionBiomes,
+fn write_section_biomes<const DIM: usize>(
+    biomes: &PalettedContainer<u8, DIM>,
+    unread: &UnreadPalettes,
+    layer: PaletteLayer,
+    section: usize,
     custom_name: impl Fn(u8) -> Option<Box<str>>,
 ) -> NbtCompound {
     use pumpkin_nbt::tag::NbtTag;
 
-    let mut tag = NbtCompound::new();
-    if let Some(data) = biomes.data {
-        tag.put("data", NbtTag::LongArray(data.into_vec()));
-    }
-    let palette = biomes
-        .palette
-        .iter()
-        .map(|&id| {
-            NbtTag::String(custom_name(id).unwrap_or_else(|| {
-                let name = Biome::from_id(id).map_or("plains", |biome| biome.registry_id);
-                pumpkin_data::dynamic::namespaced_name(name)
-                    .into_owned()
-                    .into()
-            }))
-        })
-        .collect();
-    tag.put_list("palette", palette);
-    tag
+    let name = |id| {
+        NbtTag::String(custom_name(id).unwrap_or_else(|| {
+            let name = Biome::from_id(id).map_or("plains", |biome| biome.registry_id);
+            pumpkin_data::dynamic::namespaced_name(name)
+                .into_owned()
+                .into()
+        }))
+    };
+    let unread = unread.section(layer, section, biomes, |_| DEFAULT_BIOME);
+    save_palette(biomes, unread, BIOME_DISK_MIN_BITS, name)
 }
 
 /// Vanilla `SavedTick.filterTickListForChunk`: a saved tick outside its chunk is dropped.
@@ -494,7 +423,7 @@ fn read_pump_str<'a>(buf: &mut &'a [u8], what: &str) -> Result<&'a str, ChunkPar
 fn read_pump_v4_block_state_table(
     buf: &mut &[u8],
     unregistered: &Cell<Option<Box<str>>>,
-) -> Result<Vec<BlockStateId>, ChunkParsingError> {
+) -> Result<SavedPalette<BlockStateId>, ChunkParsingError> {
     if buf.remaining() < 2 {
         return Err(ChunkParsingError::ErrorDeserializingChunk(
             "Unexpected EOF reading block state table count".into(),
@@ -502,6 +431,7 @@ fn read_pump_v4_block_state_table(
     }
     let count = buf.get_u16() as usize;
     let mut table = Vec::with_capacity(count);
+    let mut unread = Vec::new();
     let mut properties = Vec::new();
     for _ in 0..count {
         let name = read_pump_str(buf, "block state name")?;
@@ -525,15 +455,22 @@ fn read_pump_v4_block_state_table(
         if is_unregistered_mod_block(name) {
             unregistered.set(Some(name.into()));
         }
-        table.push(palette_state(name, &properties));
+        let (state, complete) = palette_state(name, &properties);
+        if !complete {
+            unread.push((table.len(), palette_entry(name, &properties)));
+        }
+        table.push(state);
     }
-    Ok(table)
+    Ok(SavedPalette {
+        values: table.into_boxed_slice(),
+        unread,
+    })
 }
 
 fn read_pump_v4_biome_table(
     buf: &mut &[u8],
     mut resolve: impl FnMut(u8, &str) -> Option<u8>,
-) -> Result<Vec<u8>, ChunkParsingError> {
+) -> Result<SavedPalette<u8>, ChunkParsingError> {
     if buf.remaining() < 2 {
         return Err(ChunkParsingError::ErrorDeserializingChunk(
             "Unexpected EOF reading biome table count".into(),
@@ -541,6 +478,7 @@ fn read_pump_v4_biome_table(
     }
     let count = buf.get_u16() as usize;
     let mut table = Vec::with_capacity(count);
+    let mut unread = Vec::new();
     let mut next_custom_id = u8::MAX;
     for _ in 0..count {
         let name = read_pump_str(buf, "biome name")?;
@@ -555,17 +493,26 @@ fn read_pump_v4_biome_table(
                 next_custom_id = next_custom_id.saturating_sub(1);
                 custom
             } else {
-                palette_biome_id(name)?
+                let (id, complete) = palette_biome_id(name)?;
+                if !complete {
+                    let name = pumpkin_nbt::tag::NbtTag::String(name.into());
+                    unread.push((table.len(), name));
+                }
+                id
             }
         };
         table.push(id);
     }
-    Ok(table)
+    Ok(SavedPalette {
+        values: table.into_boxed_slice(),
+        unread,
+    })
 }
 
-fn read_pump_v4_block_table(
-    buf: &mut &[u8],
-) -> Result<Vec<Option<&'static Block>>, ChunkParsingError> {
+/// The names of the table with their blocks. A block that is not registered has no block here.
+fn read_pump_v4_block_table<'a>(
+    buf: &mut &'a [u8],
+) -> Result<Vec<(&'a str, Option<&'static Block>)>, ChunkParsingError> {
     if buf.remaining() < 2 {
         return Err(ChunkParsingError::ErrorDeserializingChunk(
             "Unexpected EOF reading block tick table count".into(),
@@ -575,14 +522,14 @@ fn read_pump_v4_block_table(
     let mut table = Vec::with_capacity(count);
     for _ in 0..count {
         let name = read_pump_str(buf, "block tick target")?;
-        table.push(Block::from_name(name));
+        table.push((name, Block::from_name(name)));
     }
     Ok(table)
 }
 
-fn read_pump_v4_fluid_table(
-    buf: &mut &[u8],
-) -> Result<Vec<Option<&'static Fluid>>, ChunkParsingError> {
+fn read_pump_v4_fluid_table<'a>(
+    buf: &mut &'a [u8],
+) -> Result<Vec<(&'a str, Option<&'static Fluid>)>, ChunkParsingError> {
     if buf.remaining() < 2 {
         return Err(ChunkParsingError::ErrorDeserializingChunk(
             "Unexpected EOF reading fluid tick table count".into(),
@@ -593,7 +540,7 @@ fn read_pump_v4_fluid_table(
     for _ in 0..count {
         let name = read_pump_str(buf, "fluid tick target")?;
         let key = name.strip_prefix("minecraft:").unwrap_or(name);
-        table.push(Fluid::from_registry_key(key));
+        table.push((name, Fluid::from_registry_key(key)));
     }
     Ok(table)
 }
@@ -769,7 +716,7 @@ fn upgrade_pump_nbt(
     data_version: i32,
     status: &mut ChunkStatus,
     heightmaps: &mut ChunkHeightmaps,
-    block_entities: &mut Vec<NbtCompound>,
+    block_entities: &mut Vec<pumpkin_nbt::tag::NbtTag>,
     preserved_tags: &mut NbtCompound,
 ) {
     use pumpkin_nbt::tag::NbtTag;
@@ -783,10 +730,7 @@ fn upgrade_pump_nbt(
         }
     }
     root.put_compound("Heightmaps", heightmaps_tag);
-    root.put_list(
-        "block_entities",
-        block_entities.drain(..).map(NbtTag::Compound).collect(),
-    );
+    root.put_list("block_entities", std::mem::take(block_entities));
 
     pumpkin_datafix::update_to_current(
         pumpkin_datafix::DataFixType::Chunk,
@@ -801,12 +745,7 @@ fn upgrade_pump_nbt(
             *slot = tag.get_long_array(name).map(Box::from);
         }
     }
-    if let Some(NbtTag::List(list)) = root.child_tags.remove("block_entities") {
-        block_entities.extend(list.into_iter().filter_map(|tag| match tag {
-            NbtTag::Compound(compound) => Some(compound),
-            _ => None,
-        }));
-    }
+    *block_entities = take_list(&mut root, "block_entities");
     root.child_tags.remove("status");
     *preserved_tags = root;
 }
@@ -846,7 +785,7 @@ impl ChunkData {
             && chunk_data[2] == 0x00;
 
         let mut cursor = std::io::Cursor::new(chunk_data);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
         let nbt = if is_named {
             pumpkin_nbt::Nbt::read(&mut reader)
         } else {
@@ -950,6 +889,7 @@ impl ChunkData {
         let mut block_palettes = vec![BlockPalette::default(); section_count];
         let mut biome_palettes = vec![BiomePalette::Homogeneous(DEFAULT_BIOME); section_count];
         let mut block_biomes = vec![SectionBiomePalette::Homogeneous(DEFAULT_BIOME); section_count];
+        let unread_palettes = UnreadPalettes::default();
 
         if let Some(sections_list) = root_tag.get_list("sections") {
             for section_tag in sections_list {
@@ -1000,16 +940,24 @@ impl ChunkData {
                         .map_or(LightContainer::Empty(0), LightContainer::Full);
 
                     if let Some(bs_compound) = section_compound.get_compound("block_states") {
-                        let data = bs_compound
-                            .get_long_array("data")
-                            .map(|arr| arr.to_vec().into_boxed_slice());
+                        let data = bs_compound.get_long_array("data");
                         let palette = bs_compound
                             .get("palette")
-                            .and_then(extract_u16_array)
-                            .unwrap_or_else(|| vec![BlockStateId::AIR].into_boxed_slice());
+                            .and_then(|palette| extract_u16_array(palette, data_version))
+                            .unwrap_or_else(|| SavedPalette::single(BlockStateId::AIR));
+                        palette.keep_unread::<16>(
+                            &unread_palettes,
+                            PaletteLayer::Blocks,
+                            index,
+                            data,
+                            BLOCK_DISK_MIN_BITS,
+                        );
 
                         block_palettes[index] =
-                            BlockPalette::from_disk_nbt(ChunkSectionBlockStates { data, palette });
+                            BlockPalette::from_disk_nbt(ChunkSectionBlockStates {
+                                data: data.map(Box::from),
+                                palette: palette.values,
+                            });
                     } else {
                         block_palettes[index] = BlockPalette::default();
                     }
@@ -1019,16 +967,24 @@ impl ChunkData {
                     if old_layout {
                         noise_biomes = noise_biomes.or(biomes);
                     } else if let Some(biomes) = biomes {
-                        let biomes =
-                            SectionBiomePalette::from_disk_nbt(read_section_biomes(biomes)?);
+                        let biomes: SectionBiomePalette = read_section_biomes(
+                            biomes,
+                            &unread_palettes,
+                            PaletteLayer::BlockBiomes,
+                            index,
+                        )?;
                         biome_palettes[index] = biomes.noise_biomes();
                         block_biomes[index] = biomes;
                     } else if noise_biomes.is_some() {
                         has_block_biomes = false;
                     }
                     if let Some(noise_biomes) = noise_biomes {
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(read_section_biomes(noise_biomes)?);
+                        biome_palettes[index] = read_section_biomes(
+                            noise_biomes,
+                            &unread_palettes,
+                            PaletteLayer::NoiseBiomes,
+                            index,
+                        )?;
                     }
                 }
             }
@@ -1054,6 +1010,7 @@ impl ChunkData {
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             block_biomes: RwLock::new(has_block_biomes.then(|| block_biomes.into_boxed_slice())),
             keep_block_biomes: AtomicBool::new(has_block_biomes),
+            unread: unread_palettes,
             min_y,
         };
 
@@ -1080,40 +1037,26 @@ impl ChunkData {
                     .map(|a| a.to_vec().into_boxed_slice()),
             },
         );
-        let mut block_ticks = Vec::new();
-        if let Some(list) = root_tag.get_list("block_ticks") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Block>(compound)
-                {
-                    block_ticks.push(tick);
-                }
-            }
-        }
-
-        let mut fluid_ticks = Vec::new();
-        if let Some(list) = root_tag.get_list("fluid_ticks") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Fluid>(compound)
-                {
-                    fluid_ticks.push(tick);
-                }
-            }
-        }
-
-        let mut block_entities = FxHashMap::default();
-        if let Some(list) = root_tag.get_list("block_entities") {
-            for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(nbt) = tag
-                    && let Some(x) = nbt.get_int("x")
-                    && let Some(y) = nbt.get_int("y")
-                    && let Some(z) = nbt.get_int("z")
-                {
-                    block_entities.insert(BlockPos::new(x, y, z), nbt.clone());
-                }
-            }
-        }
+        let mut preserved_tags = preserved_root_tags(&root_tag);
+        let mut unread = Vec::new();
+        let list = root_tag.get_list("block_ticks").unwrap_or_default();
+        let block_ticks = read_ticks::<&'static Block>(list, &mut unread);
+        keep_list(
+            &mut preserved_tags,
+            "block_ticks",
+            std::mem::take(&mut unread),
+        );
+        let list = root_tag.get_list("fluid_ticks").unwrap_or_default();
+        let fluid_ticks = read_ticks::<&'static Fluid>(list, &mut unread);
+        keep_list(
+            &mut preserved_tags,
+            "fluid_ticks",
+            std::mem::take(&mut unread),
+        );
+        let list = root_tag.get_list("block_entities").unwrap_or_default();
+        let block_entities = read_block_entities(list.iter().cloned(), &mut unread);
+        keep_list(&mut preserved_tags, "block_entities", unread);
+        report_unread(position, &section.unread, &preserved_tags);
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
@@ -1155,7 +1098,7 @@ impl ChunkData {
             attachments: crate::attachments::Attachments::default(),
             post_processing: std::sync::Mutex::new(post_processing),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
+            preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         };
         crate::attachments::read_chunk(&chunk, &root_tag);
@@ -1234,6 +1177,11 @@ impl ChunkData {
             }
         }
 
+        // Of these lists the preserved tags have the entries that this server cannot use.
+        let mut block_ticks_list = take_list(&mut root_compound, "block_ticks");
+        let mut fluid_ticks_list = take_list(&mut root_compound, "fluid_ticks");
+        let mut block_entities_list = take_list(&mut root_compound, "block_entities");
+
         root_compound.put_int("DataVersion", WORLD_DATA_VERSION);
         root_compound.put_int("xPos", self.x);
         root_compound.put_int("zPos", self.z);
@@ -1290,25 +1238,39 @@ impl ChunkData {
             section_comp.put_byte("Y", y_val);
 
             // block_states
-            let block_states_nbt = block_lock[i].to_disk_nbt();
-            let mut bs_comp = NbtCompound::new();
-            if let Some(ref data_arr) = block_states_nbt.data {
-                bs_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
-            }
-            let palette_tags: Vec<NbtTag> = block_states_nbt
-                .palette
-                .iter()
-                .map(|&id| NbtTag::Compound(BlockStateCodec::state_to_nbt(id)))
-                .collect();
-            bs_comp.put_list("palette", palette_tags);
+            let state_tag = |id| NbtTag::Compound(BlockStateCodec::state_to_nbt(id));
+            let unread_blocks =
+                self.section
+                    .unread
+                    .section(PaletteLayer::Blocks, i, &block_lock[i], |tag| {
+                        read_palette_entry(tag).0
+                    });
+            let bs_comp = save_palette(
+                &block_lock[i],
+                unread_blocks,
+                BLOCK_DISK_MIN_BITS,
+                state_tag,
+            );
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes, or the noise biomes that they are computed from
             if let Some(block_biomes) = block_biomes.and_then(|sections| sections.get(i)) {
-                let biomes = write_section_biomes(block_biomes.to_disk_nbt(), &biome_name);
+                let biomes = write_section_biomes(
+                    block_biomes,
+                    &self.section.unread,
+                    PaletteLayer::BlockBiomes,
+                    i,
+                    &biome_name,
+                );
                 section_comp.put_compound("biomes", biomes);
             } else {
-                let biomes = write_section_biomes(biome_lock[i].to_disk_nbt(), &biome_name);
+                let biomes = write_section_biomes(
+                    &biome_lock[i],
+                    &self.section.unread,
+                    PaletteLayer::NoiseBiomes,
+                    i,
+                    &biome_name,
+                );
                 section_comp.put_compound("noise_biomes", biomes);
             }
 
@@ -1338,36 +1300,21 @@ impl ChunkData {
         }
         root_compound.put_list("sections", sections_list);
 
-        let mut block_ticks_list = Vec::new();
-        for tick in self.block_ticks.to_vec() {
-            let mut tick_comp = NbtCompound::new();
-            tick_comp.put_int("x", tick.position.0.x);
-            tick_comp.put_int("y", tick.position.0.y);
-            tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay);
-            tick_comp.put_int("p", tick.priority as i32);
-            tick_comp.put_string("i", tick.value.to_resource_location());
-            block_ticks_list.push(NbtTag::Compound(tick_comp));
-        }
+        block_ticks_list.extend(self.block_ticks.to_vec().into_iter().map(|tick| {
+            let target = tick.value.to_resource_location();
+            tick_tag(tick.position, tick.delay, tick.priority as i32, target)
+        }));
         root_compound.put_list("block_ticks", block_ticks_list);
 
-        let mut fluid_ticks_list = Vec::new();
-        for tick in self.fluid_ticks.to_vec() {
-            let mut tick_comp = NbtCompound::new();
-            tick_comp.put_int("x", tick.position.0.x);
-            tick_comp.put_int("y", tick.position.0.y);
-            tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay);
-            tick_comp.put_int("p", tick.priority as i32);
-            tick_comp.put_string("i", tick.value.to_resource_location());
-            fluid_ticks_list.push(NbtTag::Compound(tick_comp));
-        }
+        fluid_ticks_list.extend(self.fluid_ticks.to_vec().into_iter().map(|tick| {
+            let target = tick.value.to_resource_location();
+            tick_tag(tick.position, tick.delay, tick.priority as i32, target)
+        }));
         root_compound.put_list("fluid_ticks", fluid_ticks_list);
 
-        let mut block_entities_list = Vec::new();
-        for entity_comp in block_entities_nbt {
-            block_entities_list.push(NbtTag::Compound(entity_comp));
-        }
+        // The typed records are the last ones: the last record of a position counts.
+        retain_unread_block_entities(&mut block_entities_list, &block_entities_nbt);
+        block_entities_list.extend(block_entities_nbt.into_iter().map(NbtTag::Compound));
         root_compound.put_list("block_entities", block_entities_list);
 
         root_compound.put_bool("isLightOn", is_light_correct);
@@ -1400,9 +1347,6 @@ impl ChunkData {
     }
 
     pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        if self.attachments.has_attachments() {
-            crate::attachments::warn_pump_drop((self.x, self.z));
-        }
         self.to_pump_bytes_with_custom_biomes(crate::biome::custom::name)
     }
 
@@ -1453,11 +1397,18 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        // The binary layout has no field for the marks: they travel as the vanilla root tag.
+        // The binary layout has no field for these parts: they travel as the vanilla root tags.
         self.post_processing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write(&mut preserved_tags);
+        if !self.structures.is_empty() {
+            preserved_tags.put_compound("structures", self.structures.clone());
+        }
+        crate::attachments::write_chunk(self, &mut preserved_tags);
+        let mut unread_block_entities = take_list(&mut preserved_tags, "block_entities");
+        retain_unread_block_entities(&mut unread_block_entities, &block_entities_nbt);
+        keep_list(&mut preserved_tags, "block_entities", unread_block_entities);
 
         let ws = heightmap_lock
             .world_surface
@@ -1510,6 +1461,23 @@ impl ChunkData {
                 pump_block_biomes(sections, &biome_lock, &biome_index),
             );
         }
+
+        // The preserved tags have the raw entries that found no place in this chunk.
+        let mut unread_palettes = take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG);
+        unread_palettes.extend(
+            self.pump_unread_palettes(
+                &block_lock,
+                &biome_lock,
+                block_biomes_lock
+                    .as_deref()
+                    .filter(|_| self.section.keep_block_biomes.load(Ordering::Relaxed)),
+            ),
+        );
+        keep_list(
+            &mut preserved_tags,
+            PUMP_UNREAD_PALETTES_TAG,
+            unread_palettes,
+        );
 
         let has_preserved = !preserved_tags.is_empty();
         let mut flags = u8::from(is_light_correct);
@@ -1733,7 +1701,6 @@ impl ChunkData {
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
-        const MAX_BLOCK_ENTITIES: usize = 65_536;
 
         if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1911,23 +1878,78 @@ impl ChunkData {
         let mut biome_palettes = Vec::with_capacity(section_count);
         let mut block_lights = Vec::with_capacity(section_count);
         let mut sky_lights = Vec::with_capacity(section_count);
+        let unread_palettes = UnreadPalettes::default();
 
-        for _ in 0..section_count {
+        for section in 0..section_count {
             if let Some((ref block_state_table, ref biome_table, _, _)) = v4_tables {
+                let stored = buf;
                 block_palettes.push(BlockPalette::read_pump_binary_v4(
                     &mut buf,
-                    block_state_table,
+                    &block_state_table.values,
                 )?);
-                biome_palettes.push(BiomePalette::read_pump_binary_v4(&mut buf, biome_table)?);
+                if !block_state_table.unread.is_empty() {
+                    keep_unread_pump_palette::<16>(
+                        &unread_palettes,
+                        PaletteLayer::Blocks,
+                        section,
+                        block_state_table,
+                        |indexes| {
+                            PalettedContainer::<u16, 16>::read_pump_binary_v4(
+                                &mut { stored },
+                                indexes,
+                            )
+                        },
+                    )?;
+                }
+                let stored = buf;
+                biome_palettes.push(BiomePalette::read_pump_binary_v4(
+                    &mut buf,
+                    &biome_table.values,
+                )?);
+                if !biome_table.unread.is_empty() {
+                    keep_unread_pump_palette::<4>(
+                        &unread_palettes,
+                        PaletteLayer::NoiseBiomes,
+                        section,
+                        biome_table,
+                        |indexes| {
+                            PalettedContainer::<u16, 4>::read_pump_binary_v4(
+                                &mut { stored },
+                                indexes,
+                            )
+                        },
+                    )?;
+                }
             } else {
+                let mut stored = buf;
+                let unknown = RefCell::new(BTreeSet::new());
                 block_palettes.push(BlockPalette::read_pump_binary(&mut buf, |raw| {
                     ids.block_state(raw).unwrap_or_else(|| {
                         if content_pending {
                             unregistered.set(Some(format!("with the state id {raw}").into()));
                         }
-                        BlockStateId::AIR
+                        unknown.borrow_mut().insert(raw);
+                        unknown_block_state()
                     })
                 })?);
+                let unknown: Vec<_> = unknown
+                    .into_inner()
+                    .into_iter()
+                    .map(|raw| {
+                        let tag = numeric_state_tag(i64::from(raw), data_version);
+                        (usize::from(raw), tag)
+                    })
+                    .collect();
+                if !unknown.is_empty() {
+                    let ids =
+                        PalettedContainer::<u16, 16>::read_pump_binary(&mut stored, |raw| raw)?;
+                    unread_palettes.keep_section(
+                        PaletteLayer::Blocks,
+                        section,
+                        &unknown,
+                        ids.iter(),
+                    );
+                }
                 biome_palettes.push(BiomePalette::read_pump_binary(
                     &mut buf,
                     biome_ids.as_ref(),
@@ -1960,18 +1982,6 @@ impl ChunkData {
             sky_lights.push(sky_light);
         }
 
-        let (random_tick_sections, randomly_ticking_mask) =
-            ChunkSections::build_random_tick_sections_cache(&block_palettes);
-        let mut section = ChunkSections {
-            count: block_palettes.len(),
-            block_sections: RwLock::new(block_palettes.into_boxed_slice()),
-            random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
-            biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
-            block_biomes: RwLock::new(None),
-            keep_block_biomes: AtomicBool::new(false),
-            min_y,
-        };
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),
             sky_light: sky_lights.into_boxed_slice(),
@@ -1992,6 +2002,7 @@ impl ChunkData {
             ));
         }
         let mut block_ticks = Vec::with_capacity(block_tick_count);
+        let mut unread_block_ticks = Vec::new();
         for _ in 0..block_tick_count {
             let x = buf.get_i32();
             let y = buf.get_i32();
@@ -2005,21 +2016,24 @@ impl ChunkData {
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             let block = if let Some((_, _, ref block_table, _)) = v4_tables {
-                *block_table.get(raw_id as usize).ok_or_else(|| {
+                let (name, block) = *block_table.get(raw_id as usize).ok_or_else(|| {
                     ChunkParsingError::ErrorDeserializingChunk(format!(
                         "Block tick target index {raw_id} out of bounds (len {})",
                         block_table.len()
                     ))
-                })?
+                })?;
+                if block.is_none() {
+                    let pos = BlockPos::new(x, y, z);
+                    unread_block_ticks.push(tick_tag(pos, delay, priority, name.to_string()));
+                }
+                block
             } else {
                 ids.block(raw_id).map(Block::from_id)
             };
-            if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(value) = block
-            {
+            if let Some(value) = block {
                 block_ticks.push(ScheduledTick {
                     delay,
-                    priority,
+                    priority: TickPriority::by_value(priority),
                     position: BlockPos::new(x, y, z),
                     value,
                 });
@@ -2038,6 +2052,7 @@ impl ChunkData {
             ));
         }
         let mut fluid_ticks = Vec::with_capacity(fluid_tick_count);
+        let mut unread_fluid_ticks = Vec::new();
         for _ in 0..fluid_tick_count {
             let x = buf.get_i32();
             let y = buf.get_i32();
@@ -2051,21 +2066,24 @@ impl ChunkData {
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             let fluid = if let Some((_, _, _, ref fluid_table)) = v4_tables {
-                *fluid_table.get(raw_id as usize).ok_or_else(|| {
+                let (name, fluid) = *fluid_table.get(raw_id as usize).ok_or_else(|| {
                     ChunkParsingError::ErrorDeserializingChunk(format!(
                         "Fluid tick target index {raw_id} out of bounds (len {})",
                         fluid_table.len()
                     ))
-                })?
+                })?;
+                if fluid.is_none() {
+                    let pos = BlockPos::new(x, y, z);
+                    unread_fluid_ticks.push(tick_tag(pos, delay, priority, name.to_string()));
+                }
+                fluid
             } else {
                 ids.fluid(raw_id)
             };
-            if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(value) = fluid
-            {
+            if let Some(value) = fluid {
                 fluid_ticks.push(ScheduledTick {
                     delay,
-                    priority,
+                    priority: TickPriority::by_value(priority),
                     position: BlockPos::new(x, y, z),
                     value,
                 });
@@ -2077,12 +2095,8 @@ impl ChunkData {
                 "Unexpected EOF reading block entity count".into(),
             ));
         }
+        // No count limit: the writer has none, and each record is read before the list grows.
         let be_count = buf.get_u32() as usize;
-        if be_count > MAX_BLOCK_ENTITIES {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(
-                "Invalid block entity count".into(),
-            ));
-        }
         let mut block_entities_nbt = Vec::new();
         for _ in 0..be_count {
             if buf.remaining() < 4 {
@@ -2097,12 +2111,12 @@ impl ChunkData {
                 ));
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
             buf.advance(len);
-            block_entities_nbt.push(nbt);
+            block_entities_nbt.push(pumpkin_nbt::tag::NbtTag::Compound(nbt));
         }
 
         let read_nbt = |buf: &mut &[u8], what: &str| -> Result<NbtCompound, ChunkParsingError> {
@@ -2118,7 +2132,7 @@ impl ChunkData {
                 )));
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
@@ -2140,6 +2154,20 @@ impl ChunkData {
             return Err(ChunkParsingError::UnregisteredBlock(name));
         }
 
+        // The preserved tags have the entries of these lists that no server could use so far. The
+        // binary records come last: the last record of a position counts.
+        for (name, unread) in [
+            ("block_ticks", unread_block_ticks),
+            ("fluid_ticks", unread_fluid_ticks),
+        ] {
+            let mut list = take_list(&mut preserved_tags, name);
+            list.extend(unread);
+            keep_list(&mut preserved_tags, name, list);
+        }
+        let mut stored_block_entities = take_list(&mut preserved_tags, "block_entities");
+        stored_block_entities.append(&mut block_entities_nbt);
+        let mut block_entities_nbt = stored_block_entities;
+
         if data_version < WORLD_DATA_VERSION {
             upgrade_pump_nbt(
                 data_version,
@@ -2156,18 +2184,35 @@ impl ChunkData {
         {
             preserved_tags.child_tags.remove("retrogen");
         }
-        if let Some(pumpkin_nbt::tag::NbtTag::List(stored)) =
-            preserved_tags.child_tags.remove(PUMP_BLOCK_BIOMES_TAG)
-            && let Some((_, biome_table, _, _)) = &v4_tables
-        {
-            let sections = section
-                .biome_sections
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let sections = read_pump_block_biomes(&stored, sections, biome_table);
-            section.keep_block_biomes = AtomicBool::new(sections.is_some());
-            section.block_biomes = RwLock::new(sections);
-        }
+        let stored = preserved_tags.child_tags.remove(PUMP_BLOCK_BIOMES_TAG);
+        let mut block_biomes = match (stored, &v4_tables) {
+            (Some(pumpkin_nbt::tag::NbtTag::List(stored)), Some((_, table, _, _))) => {
+                read_pump_block_biomes(&stored, &biome_palettes, table, &unread_palettes)
+            }
+            _ => None,
+        };
+        let waiting = restore_pump_palettes(
+            take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG),
+            &unread_palettes,
+            &mut block_palettes,
+            &mut biome_palettes,
+            block_biomes.as_deref_mut(),
+        );
+        keep_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG, waiting);
+
+        let (random_tick_sections, randomly_ticking_mask) =
+            ChunkSections::build_random_tick_sections_cache(&block_palettes);
+        let section = ChunkSections {
+            count: block_palettes.len(),
+            block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+            random_tick_sections: RwLock::new(random_tick_sections),
+            randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
+            biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            keep_block_biomes: AtomicBool::new(block_biomes.is_some()),
+            block_biomes: RwLock::new(block_biomes),
+            unread: unread_palettes,
+            min_y,
+        };
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
         post_processing.take_legacy_sculk_veins(
@@ -2176,17 +2221,36 @@ impl ChunkData {
             section.min_y,
             section.count,
         );
-        let mut block_entities = FxHashMap::default();
-        for nbt in block_entities_nbt {
-            if let Some(x) = nbt.get_int("x")
-                && let Some(y) = nbt.get_int("y")
-                && let Some(z) = nbt.get_int("z")
-            {
-                block_entities.insert(BlockPos::new(x, y, z), nbt);
-            }
+        let mut unread = Vec::new();
+        let list = take_list(&mut preserved_tags, "block_ticks");
+        block_ticks.extend(read_ticks::<&'static Block>(&list, &mut unread));
+        keep_list(
+            &mut preserved_tags,
+            "block_ticks",
+            std::mem::take(&mut unread),
+        );
+        let list = take_list(&mut preserved_tags, "fluid_ticks");
+        fluid_ticks.extend(read_ticks::<&'static Fluid>(&list, &mut unread));
+        keep_list(
+            &mut preserved_tags,
+            "fluid_ticks",
+            std::mem::take(&mut unread),
+        );
+        let block_entities = read_block_entities(block_entities_nbt, &mut unread);
+        keep_list(&mut preserved_tags, "block_entities", unread);
+        let structures = match preserved_tags.child_tags.remove("structures") {
+            Some(pumpkin_nbt::tag::NbtTag::Compound(structures)) => structures,
+            _ => NbtCompound::new(),
+        };
+        report_unread(position, &section.unread, &preserved_tags);
+        let root_tags = preserved_tags.clone();
+        if crate::attachments::CHUNK_ATTACHMENT_CODEC.get().is_some() {
+            preserved_tags
+                .child_tags
+                .remove(crate::attachments::ATTACHMENTS_NBT_KEY);
         }
 
-        Ok(Self {
+        let chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -2204,13 +2268,14 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
             attachments: crate::attachments::Attachments::default(),
-            // The pump format has no structure starts or references.
-            structures: NbtCompound::new(),
+            structures,
             post_processing: std::sync::Mutex::new(post_processing),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
-        })
+        };
+        crate::attachments::read_chunk(&chunk, &root_tags);
+        Ok(chunk)
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -2339,6 +2404,15 @@ impl SingleChunkDataSerializer for ChunkEntityData {
     }
 }
 
+/// The root tags of an entity chunk that this server reads and writes.
+const ENTITY_CHUNK_TAGS: [&str; 5] = [
+    "DataVersion",
+    "Position",
+    "Position-X",
+    "Position-Z",
+    "Entities",
+];
+
 impl ChunkEntityData {
     fn internal_from_bytes(
         chunk_data: &[u8],
@@ -2349,7 +2423,7 @@ impl ChunkEntityData {
             && chunk_data[1] == 0x00
             && chunk_data[2] == 0x00;
         let mut cursor = std::io::Cursor::new(chunk_data);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(
             pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
         );
         let nbt = if is_named {
@@ -2400,18 +2474,24 @@ impl ChunkEntityData {
             )));
         }
 
-        let entities = match root_tag.get("Entities") {
-            Some(pumpkin_nbt::tag::NbtTag::List(list)) => list
-                .iter()
-                .filter_map(|t| match t {
-                    pumpkin_nbt::tag::NbtTag::Compound(c) => Some(c.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let mut entities = Vec::new();
+        let mut unread_entities = Unread::<Vec<_>>::default();
+        for tag in take_list(&mut root_tag, "Entities") {
+            match tag {
+                pumpkin_nbt::tag::NbtTag::Compound(record) => entities.push(record),
+                tag => unread_entities.keep(tag),
+            }
+        }
+        let mut unread_tags = Unread::<NbtCompound>::default();
+        for (name, tag) in root_tag.child_tags {
+            if !ENTITY_CHUNK_TAGS.contains(&&*name) {
+                unread_tags.keep(&name, tag);
+            }
+        }
 
-        let chunk = Self::new(position, entities);
+        let mut chunk = Self::new(position, entities);
+        chunk.unread_entities = unread_entities;
+        chunk.unread_tags = unread_tags;
         chunk.dirty.store(upgraded, Ordering::Relaxed);
         Ok(chunk)
     }
@@ -2428,12 +2508,14 @@ impl ChunkEntityData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.stored.serialized(&data);
-        let entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = data
+        let mut entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = data
             .iter()
             .map(|c| pumpkin_nbt::tag::NbtTag::Compound(c.clone()))
             .collect();
         drop(data);
+        self.unread_entities.write_into(&mut entities_tag);
         root.put_list("Entities", entities_tag);
+        self.unread_tags.write_into(&mut root);
 
         let nbt = pumpkin_nbt::Nbt::from(root);
         nbt.write()
@@ -2869,10 +2951,11 @@ mod tests {
         entry2.put_compound("Properties", props);
 
         let list_tag = NbtTag::List(vec![NbtTag::Compound(entry1), NbtTag::Compound(entry2)]);
-        let result = extract_u16_array(&list_tag).expect("should extract palette");
+        let result =
+            extract_u16_array(&list_tag, WORLD_DATA_VERSION).expect("should extract palette");
 
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0], Block::STONE.default_state.id);
+        assert_eq!(result.values.len(), 2);
+        assert_eq!(result.values[0], Block::STONE.default_state.id);
 
         let repeater_state = Block::REPEATER
             .from_properties(&[
@@ -2882,7 +2965,7 @@ mod tests {
                 pumpkin_data::Property::Powered(false),
             ])
             .to_state_id(&Block::REPEATER);
-        assert_eq!(result[1], repeater_state);
+        assert_eq!(result.values[1], repeater_state);
     }
 
     #[test]
@@ -2895,7 +2978,7 @@ mod tests {
             .expect("biome names should resolve")
             .expect("should extract biome palette");
 
-        assert_eq!(&*result, &[250]);
+        assert_eq!(*result.values, [250]);
     }
 
     #[test]
@@ -2908,13 +2991,13 @@ mod tests {
             .expect("biome names should resolve")
             .expect("should extract biome palette");
 
-        assert_eq!(result.len(), 2);
+        assert_eq!(result.values.len(), 2);
         assert_eq!(
-            result[0],
+            result.values[0],
             pumpkin_data::biome::Biome::from_name("plains").unwrap().id
         );
         assert_eq!(
-            result[1],
+            result.values[1],
             pumpkin_data::biome::Biome::from_name("the_void")
                 .unwrap()
                 .id
@@ -3286,3 +3369,7 @@ mod tests {
 #[cfg(test)]
 #[path = "ironpumpkin_tests.rs"]
 mod ironpumpkin_tests;
+
+#[cfg(test)]
+#[path = "unread_tests.rs"]
+mod unread_tests;

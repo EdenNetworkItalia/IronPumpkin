@@ -14,8 +14,6 @@ use crate::serializer::NbtWriteHelper;
 use crate::tag::NbtTag;
 use crate::{END_ID, Error, Nbt};
 
-use std::io::ErrorKind;
-
 #[macro_export]
 /// Creates an [`NbtTag::Compound`](crate::tag::NbtTag::Compound) from key-value pairs.
 ///
@@ -78,11 +76,8 @@ impl NbtCompound {
         }
 
         loop {
-            let tag_id = match reader.get_u8() {
-                Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            };
+            // As vanilla: at the end of the data there is no end tag, and the read fails.
+            let tag_id = reader.get_u8()?;
 
             if tag_id == END_ID {
                 break;
@@ -115,11 +110,8 @@ impl NbtCompound {
         let mut compound = Self::new();
 
         loop {
-            let tag_id = match reader.get_u8() {
-                Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            };
+            // As vanilla: at the end of the data there is no end tag, and the read fails.
+            let tag_id = reader.get_u8()?;
 
             if tag_id == END_ID {
                 break;

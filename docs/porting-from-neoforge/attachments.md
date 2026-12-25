@@ -174,7 +174,7 @@ A serializer, a copy handler or a sync handler that panics loses only its own va
 - The holder that a default constructor, a serializer or a copy handler gets for a chunk has the chunk data only: a chunk that loads from disk has no world yet.
 - Mod code reaches only the attachments of a loaded full chunk. A chunk that Pumpkin turns back into a proto chunk to relight it keeps its attachments.
 - The sync of a block entity sends no block update with it, and the payloads of a sent chunk and its block entities are not bundled.
-- The Pump chunk format does not save chunk attachments, and logs one warning when it drops them. Use the Anvil or the Linear format.
+- Every chunk format saves the chunk attachments, also those of a mod that is absent.
 - A level that never saved an attachment writes no `data_attachments.dat`.
 
 See the rustdoc of [`ironpumpkin_mods::attachments`](../../crates/ironpumpkin-mods/src/attachments/mod.rs) for every type and method.
