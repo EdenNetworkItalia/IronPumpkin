@@ -11,6 +11,7 @@ use color::Color;
 use colored::Colorize;
 use core::str;
 use hover::HoverEvent;
+pub use number::TextNumber;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -22,6 +23,7 @@ pub mod color;
 pub mod hover;
 pub mod legacy;
 mod nbt_de;
+mod number;
 mod saved;
 mod short_form;
 pub mod style;
@@ -83,6 +85,23 @@ pub struct TextComponentBase {
 }
 
 impl TextComponentBase {
+    /// The number that this component is as a translation argument.
+    fn as_number(&self) -> Option<TextNumber> {
+        match *self.content {
+            TextContent::Number(number) if self.style.is_empty() && self.extra.is_empty() => {
+                Some(number)
+            }
+            _ => None,
+        }
+    }
+
+    /// The argument form in a `with` list: a plain number, or the component.
+    fn to_nbt_argument(&self, version: JavaMinecraftVersion) -> pumpkin_nbt::tag::NbtTag {
+        self.as_number()
+            .filter(|_| version >= JavaMinecraftVersion::V_1_20_3)
+            .map_or_else(|| self.to_nbt_tag_for_version(&version), TextNumber::to_nbt)
+    }
+
     /// Converts this component to an NBT compound tag for the latest Minecraft version.
     #[must_use]
     pub fn to_nbt_compound(&self) -> pumpkin_nbt::NbtCompound {
@@ -131,6 +150,7 @@ impl TextComponentBase {
             TextContent::Text { text } => {
                 compound.put_string("text", text.to_string());
             }
+            TextContent::Number(number) => compound.put_string("text", number.to_string()),
             TextContent::Translate {
                 translate,
                 fallback,
@@ -142,10 +162,7 @@ impl TextComponentBase {
                     compound.put_string("fallback", fallback.to_string());
                 }
                 if !with.is_empty() {
-                    let list = with
-                        .iter()
-                        .map(|w| w.to_nbt_tag_for_version(&version))
-                        .collect();
+                    let list = with.iter().map(|w| w.to_nbt_argument(version)).collect();
                     compound.put_list("with", list);
                 }
             }
@@ -164,10 +181,7 @@ impl TextComponentBase {
             TextContent::Custom { key, with, .. } => {
                 compound.put_string("translate", key.to_string());
                 if !with.is_empty() {
-                    let list = with
-                        .iter()
-                        .map(|w| w.to_nbt_tag_for_version(&version))
-                        .collect();
+                    let list = with.iter().map(|w| w.to_nbt_argument(version)).collect();
                     compound.put_list("with", list);
                 }
             }
@@ -256,6 +270,12 @@ impl TextComponentBase {
                     serde_json::Value::String(text.to_string()),
                 );
             }
+            TextContent::Number(number) => {
+                map.insert(
+                    "text".to_string(),
+                    serde_json::Value::String(number.to_string()),
+                );
+            }
             TextContent::Translate {
                 translate,
                 fallback,
@@ -275,7 +295,12 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
-                        .map(|w| w.to_json_value_for_version(&version))
+                        .map(|w| {
+                            w.as_number().map_or_else(
+                                || w.to_json_value_for_version(&version),
+                                TextNumber::to_json,
+                            )
+                        })
                         .collect();
                     map.insert("with".to_string(), serde_json::Value::Array(list));
                 }
@@ -309,7 +334,12 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
-                        .map(|w| w.to_json_value_for_version(&version))
+                        .map(|w| {
+                            w.as_number().map_or_else(
+                                || w.to_json_value_for_version(&version),
+                                TextNumber::to_json,
+                            )
+                        })
                         .collect();
                     map.insert("with".to_string(), serde_json::Value::Array(list));
                 }
@@ -1055,6 +1085,7 @@ impl TextComponentBase {
 
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
+            TextContent::Number(number) => number.to_string(),
             TextContent::Translate {
                 translate,
                 fallback,
@@ -1117,6 +1148,7 @@ impl TextComponentBase {
 
         match &*self.content {
             TextContent::Text { text: t } => text.push_str(t),
+            TextContent::Number(number) => text.push_str(&number.to_string()),
             TextContent::Translate {
                 translate,
                 bedrock_translate,
@@ -1217,6 +1249,7 @@ impl TextComponentBase {
         // 2. Resolve Content
         match &*self.content {
             TextContent::Text { text: t } => text.push_str(t),
+            TextContent::Number(number) => text.push_str(&number.to_string()),
             TextContent::Translate {
                 translate,
                 bedrock_translate,
@@ -1273,6 +1306,7 @@ impl TextComponentBase {
     pub fn get_text(self, locale: Locale) -> String {
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
+            TextContent::Number(number) => number.to_string(),
             TextContent::Translate {
                 translate,
                 bedrock_translate,
@@ -1369,7 +1403,11 @@ impl TextComponentBase {
             } => {
                 let mut translated_with = vec![];
                 for w in with {
-                    translated_with.push(w.to_translated());
+                    translated_with.push(if w.as_number().is_some() {
+                        w
+                    } else {
+                        w.to_translated()
+                    });
                 }
                 Self {
                     content: Box::new(TextContent::Translate {
@@ -1382,6 +1420,14 @@ impl TextComponentBase {
                     extra: self.extra,
                 }
             }
+            // Only a translation argument is a plain number.
+            TextContent::Number(number) => Self {
+                content: Box::new(TextContent::Text {
+                    text: Cow::Owned(number.to_string()),
+                }),
+                style: self.style,
+                extra: self.extra,
+            },
             TextContent::Custom { key, with, locale } => {
                 let translation = get_translation(&key, locale);
                 let mut translation_parent = translation.clone();
@@ -1474,7 +1520,7 @@ impl TextComponent {
         if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
             return None;
         }
-        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+        number::from_nbt(|| Self::deserialize(nbt_de::TagDeserializer(tag))).ok()
     }
 
     /// Reads a saved text component. A style field that a vanilla client does not decode is left
@@ -2349,6 +2395,7 @@ pub enum TextContent {
         #[serde(
             default,
             skip_serializing_if = "Vec::is_empty",
+            serialize_with = "short_form::serialize_arguments",
             deserialize_with = "short_form::arguments"
         )]
         with: Vec<TextComponentBase>,
@@ -2368,6 +2415,9 @@ pub enum TextContent {
         /// The keybind identifier (e.g., "key.forward").
         keybind: Cow<'static, str>,
     },
+    /// A plain number or flag among the arguments of a translation. Anywhere else it is text.
+    #[serde(skip)]
+    Number(TextNumber),
     /// A custom translation key for modded content.
     ///
     /// This variant is not serialized directly; translations are resolved

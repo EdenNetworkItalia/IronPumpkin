@@ -272,7 +272,32 @@ pub fn codec_nbt(value: &NbtTag) -> u32 {
 /// The hash of a `ComponentSerialization.CODEC` value, from the NBT that the client gets.
 #[must_use]
 pub fn text(component: &TextComponent) -> u32 {
-    codec_nbt(&component.to_nbt_tag_for_version(&TEXT_VERSION))
+    text_tag(&component.to_nbt_tag_for_version(&TEXT_VERSION))
+}
+
+/// [`codec_nbt`] of a text, where a byte in a `with` list is a number and not a flag.
+fn text_tag(value: &NbtTag) -> u32 {
+    let argument = |value: &NbtTag| match value {
+        NbtTag::Byte(value) => byte(*value),
+        value => text_tag(value),
+    };
+    match value {
+        NbtTag::Compound(compound) => map(compound
+            .child_tags
+            .iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    NbtTag::List(arguments) if &**key == "with" => {
+                        list(arguments.iter().map(argument))
+                    }
+                    value => text_tag(value),
+                };
+                (string(key), value)
+            })
+            .collect()),
+        NbtTag::List(values) => list(values.iter().map(text_tag)),
+        value => codec_nbt(value),
+    }
 }
 
 /// The text encoding that the component codecs send and hash. A component codec does not know
