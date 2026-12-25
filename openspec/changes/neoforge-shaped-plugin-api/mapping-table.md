@@ -190,7 +190,7 @@ How to read it:
 | `GameShuttingDownEvent` | 3 | event class | `event-bus.event::game-shutting-down-event` | supported |
 | `GrindstoneEvent` | 3 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `GrindstoneEvent.OnPlaceItem` | 3 | event class | `pumpkin_core::plugin::inventory::PrepareGrindstoneEvent` (fires outside the screen lock on every result update; applies if the inputs did not change) | supported |
-| `GrindstoneEvent.OnTakeItem` | 3 | event class | `pumpkin_core::plugin::inventory::GrindstoneEventOnTakeItem` (fires outside the screen lock on every take; a cancel gives no experience, puts the inputs back and keeps the result from the player) | supported |
+| `GrindstoneEvent.OnTakeItem` | 3 | event class | `pumpkin_core::plugin::inventory::GrindstoneEventOnTakeItem` (fires outside the screen lock on every take; the player gets the result with or without a cancel; a cancel gives no experience; the inputs become `new_top` and `new_bottom`) | supported |
 | `EntityEvent.Size` | 3 | event class | `event-bus` doc, not supported | planned |
 | `EntityMobGriefingEvent` | 3 | event class | `pumpkin_core::plugin::level::EntityMobGriefingEvent` | supported |
 | `ArmorHurtEvent` | 3 | event class | `event-bus.event::armor-hurt-event` | supported |
@@ -282,7 +282,7 @@ How to read it:
 | `LivingSwapItemsEvent` | 0 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LivingSwapItemsEvent.Hands` | 0 | event class | `event-bus.event::living-swap-items-event-hands` | supported |
 | `SpawnClusterSizeEvent` | 0 | event class | `pumpkin_core::plugin::level::SpawnClusterSizeEvent` | supported |
-| `AnvilCraftEvent.Pre` | 0 | event class | `pumpkin_core::plugin::player::AnvilCraftEventPre` (fires outside the screen lock; a cancel puts the inputs back and keeps the output from the player) | supported |
+| `AnvilCraftEvent.Pre` | 0 | event class | `pumpkin_core::plugin::player::AnvilCraftEventPre` (fires outside the screen lock; the player gets the output with or without a cancel; a cancel skips the cost and the Post, and the inputs become `new_left` and `new_right`) | supported |
 | `ClientInformationUpdatedEvent` | 0 | event class | `pumpkin_core::plugin::player::ClientInformationUpdatedEvent` | supported |
 | `CustomClickActionEvent` | 0 | event class | `event-bus.event::custom-click-action-event` | supported |
 | `FluidTooltipEvent` | 0 | event class | `event-bus` doc, not supported | not supported |

@@ -74,6 +74,21 @@ A cancellable event SHALL carry `cancelled` (the Pumpkin `Cancellable` trait). W
 - **WHEN** a `BlockBreakEvent` handler (NeoForge `BreakBlockEvent`) sets `cancelled` to true
 - **THEN** the block stays and no later handler without receive-canceled runs
 
+### Requirement: Cancel of an anvil or grindstone take
+The inputs and the result of a take SHALL be in no slot while the handlers of `AnvilCraftEventPre` or `GrindstoneEventOnTakeItem` run. The player SHALL get the result once, with or without a cancel. A cancel SHALL skip the vanilla end of the take: the levels, the damage of the anvil and `AnvilCraftEventPost`, or the experience and the sound of the grindstone. After a cancel the inputs SHALL become the stacks that the handlers set in the event (`new_left` and `new_right`, `new_top` and `new_bottom`), which are empty by default. When the menu closed meanwhile, the result and these stacks SHALL go to the player, and to the ground when the player left the server. Status: supported (#287).
+
+#### Scenario: A handler cancels and sets nothing
+- **WHEN** an `AnvilCraftEventPre` handler sets `cancelled` to true and changes nothing else
+- **THEN** the player gets the output once and pays no levels, both input slots are empty, and `AnvilCraftEventPost` does not fire
+
+#### Scenario: A handler cancels and puts a part of the inputs back
+- **WHEN** an `AnvilCraftEventPre` handler cancels a repair with 3 diamonds and sets `new_right` to 2 diamonds
+- **THEN** the player gets the output, the left slot is empty and the right slot has 2 diamonds
+
+#### Scenario: The menu closes during the event
+- **WHEN** a handler of a cancelled take sets a stack to put back and closes the menu
+- **THEN** the player gets the result and that stack in its inventory
+
 ### Requirement: Results
 An event with a NeoForge result setter SHALL carry the result as a settable field of an enum type (`TriState`, `InteractionResult` or the event's own result enum), and the host SHALL apply the set value as NeoForge does. Status: supported (the `TriState` and `InteractionResult` events, #112; `MobEffectEvent.Applicable`, #137; the despawn and spawn checks, #138).
 

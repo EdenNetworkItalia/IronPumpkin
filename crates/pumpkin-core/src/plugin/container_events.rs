@@ -194,26 +194,19 @@ fn fire_grindstone_take<'a>(
         take.xp,
     );
     event = server.plugin_manager.fire_blocking(&server, event);
-    let (top, bottom, output) = if event.cancelled || player.is_leaving() {
-        (event.top, event.bottom, None)
-    } else {
-        // As `use_grindstone`: no orbs and no sound without a known grindstone position.
-        if let Some(pos) = pos {
-            let world = player.world();
-            if event.xp > 0 {
-                ExperienceOrbEntity::spawn(&world, pos.to_centered_f64(), event.xp.cast_unsigned());
-            }
-            world.sync_world_event(WorldEvent::SoundGrindstoneUsed, pos, 0);
+    // As `use_grindstone`: no orbs and no sound without a known grindstone position.
+    if !event.cancelled
+        && let Some(pos) = pos
+    {
+        let world = player.world();
+        if event.xp > 0 {
+            ExperienceOrbEntity::spawn(&world, pos.to_centered_f64(), event.xp.cast_unsigned());
         }
-        (
-            event.new_top,
-            event.new_bottom,
-            Some((take.target, take.output)),
-        )
-    };
+        world.sync_world_event(WorldEvent::SoundGrindstoneUsed, pos, 0);
+    }
     let mut guard = lock(handler);
     if let Some(grindstone) = guard.as_any_mut().downcast_mut::<GrindstoneScreenHandler>() {
-        grindstone.end_take(top, bottom, output, player.as_ref());
+        grindstone.end_take(take, event.new_top, event.new_bottom, player.as_ref());
     }
     guard
 }

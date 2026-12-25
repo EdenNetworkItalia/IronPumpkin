@@ -611,14 +611,20 @@ interface neoforge-events {
     // native mods saw before.
 
     /// NeoForge `AnvilCraftEvent.Pre`: a player takes the result of an anvil, before the cost is
-    /// paid. The inputs and the output are in no slot while the handlers run. A cancel gives the
-    /// inputs back, and the player pays no levels and does not get the output. In NeoForge the
-    /// player keeps the output of a cancelled take.
+    /// paid. Settable: `new-left` and `new-right`. The inputs and the output are in no slot while
+    /// the handlers run, and the player gets the output after them. A cancel skips the end of the
+    /// take: no levels, no damage of the anvil and no Post. The inputs are used up then, unless a
+    /// handler puts stacks back with `new-left` and `new-right`. In NeoForge the inputs stay in the
+    /// anvil after a cancel. The original inputs together with the output are a copy.
     record anvil-craft-event-pre-data {
         player: player,
         left: item-stack,
         right: item-stack,
         output: item-stack,
+        /// The stack that goes into the left slot after a cancel, empty by default.
+        new-left: item-stack,
+        /// The stack that goes into the right slot after a cancel, empty by default.
+        new-right: item-stack,
         cancelled: bool,
     }
 
@@ -862,8 +868,10 @@ interface neoforge-events {
 
     /// NeoForge `GrindstoneEvent.OnTakeItem`: a player takes the result of a grindstone.
     /// Settable: `xp`, `new-top` and `new-bottom`. The inputs and the result are in no slot while
-    /// the handlers run. A cancel gives no experience and puts `top` and `bottom` back, and the
-    /// player does not get the result. In NeoForge the player keeps the result of a cancelled take.
+    /// the handlers run, and the player gets the result after them. A cancel gives no experience.
+    /// The inputs are used up with or without a cancel, unless a handler puts stacks back with
+    /// `new-top` and `new-bottom`. In NeoForge the inputs stay in the grindstone after a cancel.
+    /// The original inputs together with the result are a copy.
     record grindstone-event-on-take-item-data {
         player: player,
         /// The zero position when the player has no open container.

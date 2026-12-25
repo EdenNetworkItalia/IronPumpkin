@@ -546,10 +546,10 @@ pub fn listens_to_anvil_craft(player: &Player) -> bool {
 /// that the last click on `handler` left pending (`AnvilMenu#onTake` of `NeoForge`). It
 /// releases `guard` while the handlers run and returns the guard it locks again.
 ///
-/// The inputs and the output are in no slot while the handlers run. After a Pre without a cancel
-/// the player pays the levels and gets the output, then the anvil update event of the new inputs
-/// and the Post fire. A cancel gives the inputs back without the output, and the Post does not
-/// fire. The inputs of a player that left during the event fall to the ground.
+/// The inputs and the output are in no slot while the handlers run, and the player gets the output
+/// after them. Without a cancel the player pays the levels, then the anvil update event of the new
+/// inputs and the Post fire. After a cancel the player pays nothing, the handlers of the Pre decide
+/// what goes back into the input slots, and the Post does not fire.
 pub fn fire_anvil_take<'a>(
     player: &Arc<Player>,
     handler: &'a Handler,
@@ -563,7 +563,7 @@ pub fn fire_anvil_take<'a>(
         return guard;
     };
     drop(guard);
-    let cancelled = fire_shared(player, |shared| {
+    let returned = fire_shared(player, |shared| {
         AnvilCraftEventPre::new(
             shared,
             take.left.clone(),
@@ -571,13 +571,14 @@ pub fn fire_anvil_take<'a>(
             take.output.clone(),
         )
     })
-    .is_some_and(|event| event.cancelled)
-        || player.is_leaving();
+    .filter(|event| event.cancelled)
+    .map(|event| [event.new_left, event.new_right]);
+    let cancelled = returned.is_some();
     let mut guard = lock(handler);
     let Some(anvil) = guard.as_any_mut().downcast_mut::<AnvilScreenHandler>() else {
         return guard;
     };
-    anvil.end_take(take.clone(), player.as_ref(), !cancelled);
+    anvil.end_take(take.clone(), player.as_ref(), returned);
     if !anvil.get_behaviour().closed {
         anvil.update_result(player.as_ref());
         anvil.send_content_updates();

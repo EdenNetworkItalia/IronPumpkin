@@ -73,8 +73,8 @@ impl GrindstoneScreenHandler {
         true
     }
 
-    /// Takes the inputs and the output out of their slots, for the grindstone take event. They come
-    /// back or go to the player in [`Self::end_take`].
+    /// Takes the inputs and the output out of their slots, for the grindstone take event. The take
+    /// ends in [`Self::end_take`].
     pub(super) fn begin_take(&mut self, target: ResultTarget) {
         let top = self.inventory.remove_stack(Self::INPUT_SLOT);
         let bottom = self.inventory.remove_stack(Self::ADDITIONAL_SLOT);
@@ -92,22 +92,19 @@ impl GrindstoneScreenHandler {
         self.take.take()
     }
 
-    /// Ends a take after the grindstone take event. `top` and `bottom` are the inputs that the
-    /// event decided. `output` is the result for the player, or `None` after a cancel. The player
-    /// gets the stacks of a grindstone that closed while the event fired.
+    /// Ends `take` after the grindstone take event: the player gets the output. `top` and `bottom`
+    /// are the inputs that the event decided.
     pub fn end_take(
         &mut self,
+        take: GrindstoneTake,
         top: ItemStack,
         bottom: ItemStack,
-        output: Option<(ResultTarget, ItemStack)>,
         player: &dyn InventoryPlayer,
     ) {
         return_input(self, Self::INPUT_SLOT, top, player);
         return_input(self, Self::ADDITIONAL_SLOT, bottom, player);
-        if let Some((target, output)) = output {
-            let slots = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END);
-            give_result(self, target, slots, output, player);
-        }
+        let slots = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END);
+        give_result(self, take.target, slots, take.output, player);
         if !self.get_behaviour().closed {
             self.update_result();
             self.send_content_updates();

@@ -10,14 +10,19 @@ use crate::entity::player::Player;
 ///
 /// Fires for a click that takes the anvil result, before the cost is paid, after the click
 /// released the screen-handler lock. The inputs and the output are in no slot while the handlers
-/// run: read them from the event. A handler can close the screen.
+/// run: read them from the event. The player gets the output after the event, with or without a
+/// cancel.
 ///
-/// A cancel gives the inputs back to the anvil, or to the player when the anvil closed. The player
-/// does not get the output and pays no levels, the anvil takes no damage and the Post does not
-/// fire. This differs from `NeoForge`, where the player keeps the output of a cancelled take and
-/// the inputs stay in the anvil, so that a handler which does not use them up makes a second copy.
+/// A cancel skips the vanilla end of the take, as in `NeoForge`: the player pays no levels, the
+/// anvil takes no damage and the Post does not fire. The handler does that work itself. The inputs
+/// are used up, unless a handler puts stacks back with `new_left` and `new_right`. In `NeoForge`
+/// the inputs stay in the anvil after a cancel, so a handler that leaves them makes a second copy.
 ///
-/// Without a cancel the player gets the output, also when a handler closed the anvil.
+/// What a handler puts back is its own decision, like each item that a plugin creates: the
+/// original inputs together with the output are a copy.
+///
+/// A handler can close the screen. The output and the returned stacks go to the player then, and
+/// to the ground when the player left the server.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct AnvilCraftEventPre {
@@ -25,21 +30,26 @@ pub struct AnvilCraftEventPre {
     pub left: ItemStack,
     pub right: ItemStack,
     pub output: ItemStack,
+
+    /// The stack that goes into the left slot after a cancel, empty by default. Without a cancel
+    /// the server does not read it.
+    pub new_left: ItemStack,
+
+    /// The stack that goes into the right slot after a cancel, empty by default. Without a cancel
+    /// the server does not read it.
+    pub new_right: ItemStack,
 }
 
 impl AnvilCraftEventPre {
     #[must_use]
-    pub const fn new(
-        player: Arc<Player>,
-        left: ItemStack,
-        right: ItemStack,
-        output: ItemStack,
-    ) -> Self {
+    pub fn new(player: Arc<Player>, left: ItemStack, right: ItemStack, output: ItemStack) -> Self {
         Self {
             player,
             left,
             right,
             output,
+            new_left: ItemStack::EMPTY.clone(),
+            new_right: ItemStack::EMPTY.clone(),
             cancelled: false,
         }
     }

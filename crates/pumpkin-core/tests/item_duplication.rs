@@ -18,7 +18,7 @@ use pumpkin_core::{
     entity::{EntityBase, item::ItemEntity, player::Player},
     net::java::JavaClient,
     plugin::{
-        BoxFuture, EventHandler, EventPriority, Payload,
+        BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
         inventory::inventory_open::InventoryOpenEvent,
         living::DamageSource,
         player::{
@@ -361,32 +361,43 @@ fn a_player_that_leaves_during_a_drop_has_the_stack_once() {
     assert_eq!((saved, ground), (64, 0));
 }
 
-/// The connection ends while a handler of the anvil event runs. The inputs are in no slot then, so
-/// the file does not hold them, and they fall to the ground without the output.
+/// The connection ends while a handler of the anvil event runs, and the file is saved then. The
+/// output falls to the ground, with the stack that a cancelled event puts back.
 #[test]
-fn a_player_that_leaves_during_an_anvil_take_drops_the_inputs() {
+fn a_player_that_leaves_during_an_anvil_take_drops_the_output() {
     let _serial = support::serial();
-    let player = player_at("AnvilAndLeaves", 3550.0);
     on::<AnvilCraftEventPre, _>(|event| {
-        if named(&event.player, "AnvilAndLeaves") {
+        let cancels = named(&event.player, "AnvilCancelsLeaves");
+        if cancels {
+            event.set_cancelled(true);
+            event.new_right = event.right.copy_with_count(2);
+        }
+        if cancels || named(&event.player, "AnvilAndLeaves") {
             leave(&event.player);
         }
     });
-    let inventory = Arc::new(SimpleInventory::new(3));
-    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
-    sword.set_damage(1000);
-    inventory.set_stack(0, sword);
-    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
-    open(
-        &player,
-        AnvilScreenHandler::new(1, &player.inventory, inventory),
-    );
-    player.add_experience_levels(30);
-    click(&player, 1, 2, 0, SlotActionType::Pickup);
-    click(&player, 1, 2, 0, SlotActionType::Pickup);
-    for (item, count) in [(&Item::DIAMOND_SWORD, 1), (&Item::DIAMOND, 3)] {
-        let total = saved(&player, item) + on_the_ground(3550.0, item) + carried(&player, item);
-        assert_eq!(total, count, "{}", item.registry_key);
+    for (name, x, diamonds) in [
+        ("AnvilAndLeaves", 3550.0, 0),
+        ("AnvilCancelsLeaves", 3570.0, 2),
+    ] {
+        let player = player_at(name, x);
+        let inventory = Arc::new(SimpleInventory::new(3));
+        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        sword.set_damage(1000);
+        inventory.set_stack(0, sword);
+        inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
+        open(
+            &player,
+            AnvilScreenHandler::new(1, &player.inventory, inventory),
+        );
+        player.add_experience_levels(30);
+        click(&player, 1, 2, 0, SlotActionType::Pickup);
+        click(&player, 1, 2, 0, SlotActionType::Pickup);
+        for (item, count) in [(&Item::DIAMOND_SWORD, 1), (&Item::DIAMOND, diamonds)] {
+            assert_eq!(on_the_ground(x, item), count, "{name}");
+            let kept = saved(&player, item) + carried(&player, item);
+            assert_eq!(kept, 0, "{name}, {}", item.registry_key);
+        }
     }
 }
 
@@ -409,10 +420,10 @@ fn a_drop_handler_that_moves_the_stack_makes_no_copy() {
     assert_eq!(total, 64);
 }
 
-/// The screen closes while the handlers of `AnvilCraftEventPre` run: a handler closes it, or the
-/// connection ends. The close gives the inputs back, so the take must not give the result too.
+/// A handler of `AnvilCraftEventPre` closes the screen. The inputs are in no slot, so the close
+/// gives nothing back, and the player gets the output only.
 #[test]
-fn an_anvil_that_closes_in_its_event_gives_the_inputs_or_the_result() {
+fn an_anvil_that_closes_in_its_event_gives_the_output_once() {
     let _serial = support::serial();
     let player = player_at("AnvilCloser", 3500.0);
     on::<AnvilCraftEventPre, _>(|event| {

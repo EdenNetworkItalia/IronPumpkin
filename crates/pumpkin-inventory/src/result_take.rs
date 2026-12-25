@@ -1,7 +1,8 @@
 //! A take of a result (anvil, grindstone) that waits for the handlers of an event.
 //!
-//! The inputs and the result leave their slots before the event fires, and the player gets either
-//! the result or the inputs after it. No handler and no close of the screen can make both.
+//! The inputs and the result leave their slots before the event fires. The player gets the result
+//! after it, and the inputs are used up. Only a handler that puts stacks back through the event
+//! fills the input slots again, so a handler or a close of the screen makes no second copy.
 
 use std::sync::PoisonError;
 
@@ -67,8 +68,10 @@ pub fn result_target(
     }
 }
 
-/// Gives a result that is in no slot to the player, where the click wanted it. The player gets it
-/// in the inventory when the screen closed or the place is taken.
+/// Gives a result that is in no slot to the player, where the click wanted it.
+///
+/// The player gets it in the inventory when the screen closed or the place is taken. The result of
+/// a player that left falls to the ground: its data can be saved already.
 pub fn give_result(
     menu: &mut impl ScreenHandler,
     target: ResultTarget,
@@ -76,6 +79,10 @@ pub fn give_result(
     mut output: ItemStack,
     player: &dyn InventoryPlayer,
 ) {
+    if player.is_leaving() {
+        player.drop_item(output, false);
+        return;
+    }
     match target {
         ResultTarget::World => player.drop_item(output, true),
         ResultTarget::Hotbar(slot) => {

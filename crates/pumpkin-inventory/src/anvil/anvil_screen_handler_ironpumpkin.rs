@@ -28,8 +28,8 @@ impl AnvilScreenHandler {
         std::mem::replace(&mut self.update_event_pending, false)
     }
 
-    /// Takes the inputs and the output out of their slots, for the anvil craft events. They come
-    /// back or go to the player in [`Self::end_take`].
+    /// Takes the inputs and the output out of their slots, for the anvil craft events. The take
+    /// ends in [`Self::end_take`].
     pub(super) fn begin_take(&mut self, target: ResultTarget) {
         self.craft_take = Some(AnvilTake {
             left: self.inventory.remove_stack(0),
@@ -47,19 +47,22 @@ impl AnvilScreenHandler {
         self.craft_take.take()
     }
 
-    /// Ends `take` after `AnvilCraftEvent.Pre`. An accepted take pays the levels, uses the inputs,
-    /// damages the anvil and gives the output to the player. A cancelled one gives the inputs
-    /// back, and the output vanishes. The player gets the stacks of an anvil that closed while
-    /// the event fired.
-    pub fn end_take(&mut self, take: AnvilTake, player: &dyn InventoryPlayer, accepted: bool) {
-        if accepted {
-            let rest = take.pay(player);
-            return_input(self, 1, rest, player);
-            give_result(self, take.target, (3, 39), take.output, player);
-        } else {
-            return_input(self, 0, take.left, player);
-            return_input(self, 1, take.right, player);
+    /// Ends `take` after `AnvilCraftEvent.Pre`: the player gets the output.
+    ///
+    /// `returned` is `None` for the vanilla end, which pays the levels, uses the inputs and damages
+    /// the anvil. A cancelled event skips that end, and `returned` holds the stacks that its
+    /// handlers put back into the left and the right slot.
+    pub fn end_take(
+        &mut self,
+        take: AnvilTake,
+        player: &dyn InventoryPlayer,
+        returned: Option<[ItemStack; 2]>,
+    ) {
+        let inputs = returned.unwrap_or_else(|| [ItemStack::EMPTY.clone(), take.pay(player)]);
+        for (slot, input) in inputs.into_iter().enumerate() {
+            return_input(self, slot, input, player);
         }
+        give_result(self, take.target, (3, 39), take.output, player);
     }
 
     /// The current inputs and result for the anvil update event. `None` when the left input is

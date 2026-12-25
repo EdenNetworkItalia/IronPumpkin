@@ -107,7 +107,11 @@ fn a_plugin_cancels_an_anvil_take_and_reads_the_post() {
         assert_eq!(item_id(state, &data.left), Item::IRON_SWORD.id);
         assert_eq!(item_id(state, &data.right), Item::IRON_INGOT.id);
         assert_eq!(item_id(state, &data.output), Item::IRON_SWORD.id);
+        assert_eq!(item_id(state, &data.new_left), Item::AIR.id);
         assert!(!data.cancelled);
+        // The inputs of the event are not settable.
+        replace_stack(state, &mut data.left, &Item::BOOK);
+        replace_stack(state, &mut data.new_right, &Item::STICK);
         data.cancelled = true;
     });
     let event = fire(
@@ -120,6 +124,9 @@ fn a_plugin_cancels_an_anvil_take_and_reads_the_post() {
         ),
     );
     assert!(event.cancelled);
+    assert_eq!(event.left.item.id, Item::IRON_SWORD.id);
+    assert!(event.new_left.is_empty());
+    assert_eq!(event.new_right.item.id, Item::STICK.id);
 
     let post = plugin::<AnvilCraftEventPost, _>(|data, state| {
         assert_eq!(item_id(state, &data.output), Item::IRON_SWORD.id);
