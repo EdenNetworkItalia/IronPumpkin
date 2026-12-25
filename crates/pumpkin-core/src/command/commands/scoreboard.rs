@@ -16,7 +16,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, is_known_criterion,
 };
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_data::translation;
@@ -42,6 +42,11 @@ const ARG_SOURCE_OBJECTIVE: &str = "sourceObjective";
 const NO_SCORE_ERROR: CommandErrorType<2> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_GET_NULL,
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_GET_NULL,
+);
+
+const UNKNOWN_CRITERION_ERROR: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::ARGUMENT_CRITERIA_INVALID,
+    translation::java::ARGUMENT_CRITERIA_INVALID,
 );
 
 const DUPLICATE_OBJECTIVE_ERROR: CommandErrorType<0> = CommandErrorType::new(
@@ -207,6 +212,11 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let objective_name_owned = objective_name.to_string();
         let criterion_owned = criterion.to_string();
         let display_name_clone = display_name;
+
+        if !is_known_criterion(&criterion_owned) {
+            return Err(UNKNOWN_CRITERION_ERROR
+                .create_without_context(TextComponent::text(criterion_owned)));
+        }
 
         let mut scoreboard = world
             .scoreboard

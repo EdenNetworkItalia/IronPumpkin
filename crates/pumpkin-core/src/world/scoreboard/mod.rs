@@ -1,7 +1,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use pumpkin_data::Block;
+use pumpkin_data::entity::EntityType;
+use pumpkin_data::item::Item;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
     bedrock::client::{
@@ -132,6 +136,51 @@ impl ScoreboardTarget for crate::server::Server {
             client.try_enqueue_scoreboard_packet(be_packet);
         }
     }
+}
+
+/// Whether vanilla `ObjectiveCriteria.byName` knows `name`. A statistic criterion is
+/// `<type>:<value>` with `.` for `:` in both, such as `minecraft.mined:minecraft.stone`.
+#[must_use]
+pub fn is_known_criterion(name: &str) -> bool {
+    if let Some(color) = name
+        .strip_prefix("teamkill.")
+        .or_else(|| name.strip_prefix("killedByTeam."))
+    {
+        return NamedColor::try_from(color).is_ok_and(|parsed| parsed.name() == color);
+    }
+    let Some((category, value)) = name.split_once(':') else {
+        return matches!(
+            name,
+            "dummy"
+                | "trigger"
+                | "deathCount"
+                | "playerKillCount"
+                | "totalKillCount"
+                | "health"
+                | "food"
+                | "air"
+                | "armor"
+                | "xp"
+                | "level"
+        );
+    };
+    let category = category
+        .strip_prefix("minecraft.")
+        .and_then(StatisticCategory::from_registry_key);
+    let value = value.replacen('.', ":", 1);
+    category.is_some_and(|category| match category {
+        StatisticCategory::Mined => Block::from_name(&value).is_some(),
+        StatisticCategory::Crafted
+        | StatisticCategory::Used
+        | StatisticCategory::Broken
+        | StatisticCategory::PickedUp
+        | StatisticCategory::Dropped => Item::from_registry_key(&value).is_some(),
+        StatisticCategory::Killed | StatisticCategory::KilledBy => {
+            EntityType::from_name(&value).is_some()
+        }
+        // The server has no table of the names of the custom statistics.
+        StatisticCategory::Custom => value.starts_with("minecraft:"),
+    })
 }
 
 #[derive(Clone, Debug, Default)]
