@@ -161,7 +161,11 @@ impl Entity {
 
     /// Keeps a saved passenger that cannot join the world. It stays with this vehicle in every
     /// save, and becomes a record of its own when the vehicle is destroyed.
-    pub(crate) fn keep_unread_passenger(&self, passenger: NbtCompound) {
+    pub(crate) fn keep_unread_passenger(&self, mut passenger: NbtCompound) {
+        if passenger.get_uuid("UUID").is_none() {
+            // As a loaded entity without one. The saves count the copies by it.
+            passenger.put_uuid("UUID", uuid::Uuid::new_v4());
+        }
         self.unread_passengers().keep(NbtTag::Compound(passenger));
     }
 
@@ -179,6 +183,25 @@ impl Entity {
     pub(crate) fn move_unread_passengers(&self, to: &Self) {
         let passengers = std::mem::take(&mut *self.unread_passengers());
         *to.unread_passengers() = passengers;
+    }
+
+    pub(crate) fn has_unread_passengers(&self) -> bool {
+        !self.unread_passengers().is_empty()
+    }
+
+    /// Drops the inactive passengers in `held`: a player file holds them.
+    pub(crate) fn forget_unread_passengers(&self, held: &[uuid::Uuid]) {
+        let mut passengers = Vec::new();
+        let mut unread = self.unread_passengers();
+        std::mem::take(&mut *unread).write_into(&mut passengers);
+        for passenger in passengers {
+            let uuid = passenger
+                .extract_compound()
+                .and_then(|passenger| passenger.get_uuid("UUID"));
+            if uuid.is_none_or(|uuid| !held.contains(&uuid)) {
+                unread.keep(passenger);
+            }
+        }
     }
 
     /// Adds the UUIDs of the entities of the inactive passengers to `uuids`.

@@ -362,19 +362,19 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// The live data of the entity, for commands, predicates and plugins. A save uses
     /// [`Self::save_nbt`].
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_own_nbt(nbt);
+        self.write_nbt_alone(nbt);
         self.get_entity().write_passengers(nbt, false);
     }
 
     /// [`Self::write_nbt`] with the inactive data that this server read and does not know.
     fn save_nbt(&self, nbt: &mut NbtCompound) {
-        self.save_own_nbt(nbt);
+        self.save_nbt_alone(nbt);
         self.get_entity().write_passengers(nbt, true);
     }
 
     /// [`Self::save_nbt`] without the passengers.
-    fn save_own_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_own_nbt(nbt);
+    fn save_nbt_alone(&self, nbt: &mut NbtCompound) {
+        self.write_nbt_alone(nbt);
         if let Some(living) = self.get_living_entity() {
             living.write_unread(nbt);
         }
@@ -383,8 +383,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
-    #[doc(hidden)]
-    fn write_own_nbt(&self, nbt: &mut NbtCompound) {
+    /// [`Self::write_nbt`] without the passengers, and without the ride of a player.
+    fn write_nbt_alone(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
         if let Some(living) = self.get_living_entity() {
             living.write_living_nbt(nbt);
@@ -5984,6 +5984,7 @@ impl Entity {
             crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
         else {
             leave_source_list();
+            source_world.keep_unread_passengers(self);
             // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
             for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
             {
@@ -6014,6 +6015,9 @@ impl Entity {
             leave_source_list();
             added
         });
+        if !added {
+            source_world.keep_unread_passengers(self);
+        }
         for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
             if added && let Some(player) = passenger.get_player() {
                 player.teleport_world_and_mount(

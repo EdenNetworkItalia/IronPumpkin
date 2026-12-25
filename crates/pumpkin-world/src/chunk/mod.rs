@@ -264,6 +264,20 @@ pub fn entity_record_uuids(record: &NbtCompound, uuids: &mut Vec<Uuid>) {
     }
 }
 
+/// The record of an entity among `records` and their passengers.
+#[must_use]
+pub fn entity_record(records: &[NbtCompound], uuid: Uuid) -> Option<&NbtCompound> {
+    records.iter().find_map(|record| {
+        if record.get_uuid("UUID") == Some(uuid) {
+            return Some(record);
+        }
+        let passengers = record.get_list("Passengers").into_iter().flatten();
+        passengers
+            .filter_map(NbtTag::extract_compound)
+            .find_map(|passenger| entity_record(std::slice::from_ref(passenger), uuid))
+    })
+}
+
 #[derive(Default)]
 struct StoredRecords {
     count: usize,

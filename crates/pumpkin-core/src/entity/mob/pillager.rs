@@ -416,8 +416,8 @@ impl Raider for PillagerEntity {
         Sound::EntityPillagerCelebrate
     }
 
-    fn apply_raid_buffs(&self, raid: &Raid, wave: i32, _is_captain: bool) {
-        if self.get_random().random::<f32>() > raid.get_enchant_odds() {
+    fn apply_raid_buffs(&self, enchant_odds: f32, wave: i32, _is_captain: bool) {
+        if self.get_random().random::<f32>() > enchant_odds {
             return;
         }
         let provider = if wave > Raid::get_num_groups(Difficulty::Normal) {

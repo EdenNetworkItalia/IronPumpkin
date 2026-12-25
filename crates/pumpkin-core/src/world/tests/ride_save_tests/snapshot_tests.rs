@@ -6,6 +6,8 @@ use crate::entity::RemovalReason;
 use crate::entity::player::Player;
 use std::time::{Duration, Instant};
 
+mod fault_tests;
+
 const PAUSE: Duration = Duration::from_millis(500);
 
 async fn started(
@@ -549,6 +551,17 @@ pub(super) fn ticker(
     server: &Arc<Server>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
 ) -> std::thread::JoinHandle<Vec<Duration>> {
+    ticker_of(server, stop, |server| {
+        server.simulation_pool.install(|| server.saves.serve());
+    })
+}
+
+/// [`ticker`] with another tick.
+fn ticker_of(
+    server: &Arc<Server>,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    tick: fn(&Arc<Server>),
+) -> std::thread::JoinHandle<Vec<Duration>> {
     let (server, stop) = (server.clone(), stop.clone());
     let (started, ready) = std::sync::mpsc::channel();
     let ticker = std::thread::spawn(move || {
@@ -558,7 +571,7 @@ pub(super) fn ticker(
         while !stop.load(std::sync::atomic::Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
             let start = Instant::now();
-            server.simulation_pool.install(|| server.saves.serve());
+            tick(&server);
             pauses.push(start.elapsed());
         }
         drop(serves);
@@ -574,39 +587,76 @@ async fn leave(server: &Arc<Server>, player: &Arc<Player>) {
     server.remove_player(player);
 }
 
-/// With a ticker, a leave, a world save and an unload run at the end of a tick.
+/// The jobs of a leave and of a save run at the end of `Server::tick`, on the simulation pool, also
+/// while the game is frozen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_jobs_of_a_running_ticker_run_at_the_end_of_a_tick() -> TestResult {
-    let (folder, server, world) = started(&[HERE]).await?;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
-    let boat = board_boat(&world, &player);
+    for frozen in [false, true] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        let boat = board_boat(&world, &player);
+        let cow = entity(&world, &EntityType::COW);
+        assert!(world.spawn_entity(cow.clone()));
+        let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+        let id = player.gameprofile.id;
+        server.tick_rate_manager.set_frozen(&server, frozen);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ticker = ticker_of(&server, &stop, |server| {
+            let _runtime = server.runtime.enter();
+            // As the ticker: the freeze takes effect here.
+            server.tick_rate_manager.tick();
+            server.tick();
+        });
+        let ticks = world.get_world_age();
+        let on_pool = server
+            .saves
+            .at_tick_point(|parallel| {
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or_default();
+                parallel && name.starts_with("Simulation")
+            })
+            .await?;
+        leave(&server, &player).await;
+        server.save_all().await?;
+        let copies = [
+            copies_after_a_crash(&folder, id, uuids[0]).await?,
+            copies_after_a_crash(&folder, id, uuids[1]).await?,
+        ];
+        let ticked = world.get_world_age() > ticks;
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        assert!(!ticker.join().unwrap().is_empty());
+        server.shutdown().await;
+        assert!(on_pool, "frozen: {frozen}");
+        assert_eq!(ticked, !frozen, "the world ticked, frozen: {frozen}");
+        assert_eq!(copies, [(1, 0), (0, 1)], "(file, chunk): boat, cow");
+    }
+    Ok(())
+}
+
+/// Two links that a save reads at different times can form a circle: each vehicle rides the other.
+#[tokio::test]
+async fn two_boats_that_ride_each_other_have_one_copy_each() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let boats = [(); 2].map(|()| entity(&world, &EntityType::OAK_BOAT));
     let cow = entity(&world, &EntityType::COW);
-    assert!(world.spawn_entity(cow.clone()));
-    let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
-    let id = player.gameprofile.id;
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ticker = ticker(&server, &stop);
-    let thread = std::sync::Arc::new(Mutex::new(None));
-    let seen = thread.clone();
-    server
-        .saves
-        .at_tick_point(move |parallel| {
-            *seen.lock().unwrap() =
-                Some((parallel, std::thread::current().name().map(str::to_owned)));
-        })
-        .await?;
-    leave(&server, &player).await;
-    server.save_all().await?;
-    let copies = [
-        copies_after_a_crash(&folder, id, uuids[0]).await?,
-        copies_after_a_crash(&folder, id, uuids[1]).await?,
-    ];
-    stop.store(true, std::sync::atomic::Ordering::Release);
-    assert!(!ticker.join().unwrap().is_empty());
+    for entity in boats.iter().chain([&cow]) {
+        assert!(world.spawn_entity(entity.clone()));
+    }
+    let ride = |rider: &Arc<dyn EntityBase>, vehicle: &Arc<dyn EntityBase>| {
+        *rider.get_entity().vehicle.lock().unwrap() = Some(Arc::downgrade(vehicle));
+    };
+    ride(&boats[0], &boats[1]);
+    ride(&boats[1], &boats[0]);
+    ride(&cow, &boats[1]);
+    world.save_live_entities().await?;
+    let chunk = world.level.get_entity_chunk(HERE).await;
+    let copies = [&boats[0], &boats[1], &cow]
+        .map(|entity| copies_in(&chunk, entity.get_entity().entity_uuid));
+    for entity in boats.iter().chain([&cow]) {
+        *entity.get_entity().vehicle.lock().unwrap() = None;
+    }
     server.shutdown().await;
-    let (parallel, name) = thread.lock().unwrap().take().ok_or("the job did not run")?;
-    assert!(parallel && name.is_some_and(|name| name.starts_with("Simulation")));
-    assert_eq!(copies, [(1, 0), (0, 1)], "(file, chunk): boat, cow");
+    assert_eq!(copies, [1, 1, 1]);
     Ok(())
 }
 

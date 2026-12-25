@@ -6,16 +6,19 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicU8;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_world::chunk::entity_record_uuids;
+use pumpkin_world::chunk::{entity_record, entity_record_uuids};
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use rayon::prelude::*;
 use tokio::sync::oneshot;
 use tracing::{error, warn};
+
+use crate::plugin::player_events::Deferral;
 
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
@@ -56,10 +59,19 @@ struct Ticker {
     served: Instant,
 }
 
+impl Ticker {
+    /// Whether the current thread is part of the tick.
+    fn is_current(&self) -> bool {
+        self.thread == std::thread::current().id() || self.pool.current_thread_index().is_some()
+    }
+}
+
 #[derive(Default)]
 struct Jobs {
     ticker: Option<Ticker>,
     waiting: Vec<Slot>,
+    /// How many threads of the tick wait for a plugin.
+    in_plugins: usize,
 }
 
 /// The snapshots of a server: when they run, and the order of their writes. A world without a
@@ -73,10 +85,47 @@ pub struct Saves {
     world_change: RwLock<()>,
     queue: Mutex<Queue>,
     writer: tokio::sync::Mutex<()>,
+    /// The state of each [`Periodic`] save.
+    periodic: [AtomicU8; 2],
     /// What the files will hold after the writes that have not ended.
     unwritten: Mutex<Vec<Weak<Contents>>>,
     /// The players whose saved ride goes live now.
     joining: Mutex<Vec<Arc<Player>>>,
+    /// The entities whose last write panicked, in the code of a mod or in ours. Each one stays
+    /// live, and its last stored record stays saved.
+    unwritable: Mutex<FxHashSet<Uuid>>,
+}
+
+/// The saves that a timer starts.
+#[derive(Clone, Copy)]
+pub enum Periodic {
+    Entities,
+    Players,
+}
+
+/// The time in which a [`Periodic`] save runs.
+pub struct PeriodicSave(Arc<Saves>, Periodic);
+
+const IDLE: u8 = 0;
+const RUNS: u8 = 1;
+/// A later save was skipped, and the log says so.
+const BLOCKS: u8 = 2;
+
+impl Drop for PeriodicSave {
+    fn drop(&mut self) {
+        self.0.periodic[self.1 as usize].store(IDLE, Ordering::Release);
+    }
+}
+
+/// The time in which a thread of the tick waits for a plugin.
+pub struct TickWaits(Option<Arc<Saves>>);
+
+impl Drop for TickWaits {
+    fn drop(&mut self) {
+        if let Some(saves) = &self.0 {
+            lock(&saves.jobs).in_plugins -= 1;
+        }
+    }
 }
 
 /// Runs the jobs at the end of each tick as long as it lives, and the last ones when it drops.
@@ -122,8 +171,17 @@ impl Saves {
         }
     }
 
-    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the caller is
-    /// part of the tick, as a plugin handler that saves the server. A tick that does not end
+    /// Marks that this thread waits for a plugin. A Wasm guest runs its calls on another thread, so
+    /// a save that comes from it must not wait for the end of this tick.
+    pub(crate) fn tick_waits(self: &Arc<Self>) -> TickWaits {
+        let mut jobs = lock(&self.jobs);
+        let in_tick = jobs.ticker.as_ref().is_some_and(Ticker::is_current);
+        jobs.in_plugins += usize::from(in_tick);
+        TickWaits(in_tick.then(|| self.clone()))
+    }
+
+    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the tick waits for
+    /// a plugin, whose handler can be the caller. A tick that does not end
     /// delays the job for [`STUCK_TICK`]. The argument tells whether the job may use the
     /// simulation pool. The job fires no event and waits for nothing.
     pub(crate) async fn at_tick_point<R: Send + 'static>(
@@ -151,10 +209,7 @@ impl Saves {
         let mut jobs = lock(&self.jobs);
         let ticker = jobs.ticker.as_ref()?;
         let deadline = ticker.served + STUCK_TICK;
-        if ticker.thread == std::thread::current().id()
-            || ticker.pool.current_thread_index().is_some()
-            || deadline <= Instant::now()
-        {
+        if jobs.in_plugins > 0 || ticker.is_current() || deadline <= Instant::now() {
             return None;
         }
         jobs.waiting.push(job.clone());
@@ -178,9 +233,10 @@ impl Saves {
         f()
     }
 
-    /// Runs `f`, which takes an entity from the list of one world to the list of another one. `f`
-    /// fires no event.
+    /// Runs `f`, which takes an entity from the list of one world to the list of another one. The
+    /// tracking events of `f` fire after the lock: a handler can save.
     pub(crate) fn change_world<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _deferral = Deferral::start();
         let _change = self
             .world_change
             .read()
@@ -198,6 +254,29 @@ impl Saves {
         if let Some(index) = joining.iter().position(|other| Arc::ptr_eq(other, player)) {
             joining.swap_remove(index);
         }
+    }
+
+    /// Starts a periodic save. `None` while the last one is not written: the snapshots of a disk that
+    /// is slower than the timer would fill the memory.
+    pub(crate) fn start_periodic(self: &Arc<Self>, save: Periodic) -> Option<PeriodicSave> {
+        let state = &self.periodic[save as usize];
+        let (acquire, relaxed) = (Ordering::AcqRel, Ordering::Acquire);
+        if state.compare_exchange(IDLE, RUNS, acquire, relaxed).is_ok() {
+            return Some(PeriodicSave(self.clone(), save));
+        }
+        if state
+            .compare_exchange(RUNS, BLOCKS, acquire, relaxed)
+            .is_ok()
+        {
+            let what = match save {
+                Periodic::Entities => "entities",
+                Periodic::Players => "players",
+            };
+            warn!(
+                "The last periodic save of the {what} is not written yet. The next ones are skipped until it is"
+            );
+        }
+        None
     }
 
     /// Takes a snapshot at the end of the tick and waits for its write.
@@ -228,7 +307,9 @@ impl Saves {
     /// `PlayerList.remove` for the ride of a player that leaves: the player data with the ride,
     /// the chunks that change with it, and the removal of the ride from the world are one step.
     /// Returns the entities of the ride once the player file holds them. `None` when the player
-    /// has no ride of its own, or when the file cannot hold it: the ride is in the world then.
+    /// has no ride of its own, or when the file cannot hold it: the ride is in the world then. A
+    /// file that cannot be written still holds the ride of its last save, and only what it lacks
+    /// is in the world then.
     pub(crate) async fn take_ride(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -238,26 +319,31 @@ impl Saves {
         let request = Request::of_players(server, vec![player.clone()]);
         let (ride, write) = self
             .at_tick_point(move |parallel| {
+                let id = leaving.gameprofile.id;
                 let online = request.online();
-                let parts = request.parts();
-                let forest = saves.forest(&request.worlds, &online);
-                let ride = forest.ride_of(&leaving)?;
-                let file = Place::File(leaving.gameprofile.id);
-                if forest.place(ride, server_storage(&request)) != file {
-                    return None;
+                loop {
+                    let parts = request.parts();
+                    let forest = saves.forest(&request.worlds, &online);
+                    let ride = forest.ride_of(&leaving)?;
+                    if forest.place(ride, server_storage(&request)) != Place::File(id) {
+                        return None;
+                    }
+                    // Before the claim: a snapshot that fails leaves the ride in the world.
+                    let snapshot = saves.snapshot(&request, parts, &forest, &online, parallel);
+                    if forest.is_ride_unwritable(ride) {
+                        return None;
+                    }
+                    let members = forest.members(ride);
+                    let claimed = claim(members.clone(), RemovalReason::UnloadedWithPlayer);
+                    if claimed.len() < members.len() {
+                        // Something removed one of them since the read.
+                        return_to_world(&claimed);
+                        continue;
+                    }
+                    let part = snapshot.players.iter().find(|part| part.uuid == id);
+                    leaving.keep_ride(part.and_then(|part| part.root_vehicle.clone()));
+                    return Some((claimed, saves.write(&request.runtime, snapshot)));
                 }
-                let members = ride.members.iter().map(|&i| forest.nodes[i].entity.clone());
-                let ride = claim_ride(members.collect());
-                if ride.is_empty() {
-                    return None;
-                }
-                let snapshot = saves.snapshot(&request, parts, &forest, &online, parallel);
-                leaving.keep_ride(snapshot.players.iter().find_map(|part| {
-                    (part.uuid == leaving.gameprofile.id)
-                        .then(|| part.data.get_compound("RootVehicle").cloned())
-                        .flatten()
-                }));
-                Some((ride, saves.write(&request.runtime, snapshot)))
             })
             .await
             .ok()
@@ -266,11 +352,23 @@ impl Saves {
         if outcome.player(&player.gameprofile.id).is_ok() {
             return Some(ride);
         }
-        self.between_passes(|| {
-            player.keep_ride(None);
-            return_to_world(&ride);
-        });
-        None
+        let held = server.player_data_storage.file_rides();
+        let held = held.get(&player.gameprofile.id);
+        let held = held.map(|held| held.clone()).unwrap_or_default();
+        let (mut taken, lacking): (Vec<_>, Vec<_>) = ride
+            .into_iter()
+            .partition(|entity| held.contains(&entity.get_entity().entity_uuid));
+        if !lacking.is_empty() {
+            self.between_passes(|| {
+                let kept = player.kept_ride();
+                player.keep_ride(kept.and_then(|ride| held_root_vehicle(&ride, &held)));
+                for entity in &lacking {
+                    entity.get_entity().forget_unread_passengers(&held);
+                }
+                taken.extend(return_to_world(&lacking));
+            });
+        }
+        (!taken.is_empty()).then_some(taken)
     }
 
     /// Takes the entities of the chunks out of the world, and returns them once the chunks hold
@@ -286,45 +384,63 @@ impl Saves {
         let (saves, world) = (self.clone(), world.clone());
         let unloaded = self
             .at_tick_point(move |parallel| {
-                let worlds = [world.clone()];
-                let online: Vec<_> = world.players.load().iter().cloned().collect();
-                let mut part = WorldPart::new(world, PartKind::Unload);
-                let forest = saves.forest(&worlds, &online);
-                let rides: Vec<_> = forest
-                    .rides
-                    .iter()
-                    .filter(|ride| {
-                        let root = &forest.nodes[ride.root];
-                        // Not an entity on its way to another world.
-                        root.entity.get_entity().removal_reason.load().is_none()
-                            && root.parent.is_none()
-                            && ride.players.is_empty()
-                            && chunks.contains(&root.chunk)
-                    })
-                    .collect();
-                part.records = chunks
-                    .iter()
-                    .map(|pos| (*pos, (true, Vec::new())))
-                    .collect();
-                let written = map(parallel, &rides, |ride| forest.record(ride.root));
-                for (ride, record) in rides.iter().zip(written) {
-                    let chunk = forest.nodes[ride.root].chunk;
-                    if let Some((_, records)) = part.records.get_mut(&chunk) {
-                        records.push(record);
-                    }
-                }
-                let unloaded: Vec<_> = rides
-                    .iter()
-                    .flat_map(|ride| {
+                loop {
+                    let worlds = [world.clone()];
+                    let online: Vec<_> = world.players.load().iter().cloned().collect();
+                    let mut part = WorldPart::new(world.clone(), PartKind::Unload);
+                    let forest = saves.forest(&worlds, &online);
+                    let mut rides: Vec<_> = forest
+                        .rides
+                        .iter()
+                        .filter(|ride| {
+                            let root = &forest.nodes[ride.root];
+                            // Not an entity on its way to another world.
+                            root.entity.get_entity().removal_reason.load().is_none()
+                                && root.parent.is_none()
+                                && ride.players.is_empty()
+                                && chunks.contains(&root.chunk)
+                        })
+                        .collect();
+                    part.records = chunks
+                        .iter()
+                        .map(|pos| (*pos, (true, Vec::new())))
+                        .collect();
+                    let written = map(parallel, &rides, |ride| forest.records(ride.root));
+                    // A ride with an entity that cannot be written stays live, and its records too.
+                    let mut stay = WorldPart::new(world.clone(), PartKind::Chunks);
+                    for (ride, written) in rides.iter().zip(written) {
                         let chunk = forest.nodes[ride.root].chunk;
-                        ride.members.iter().map(move |&index| (chunk, index))
-                    })
-                    .map(|(chunk, index)| (chunk, forest.nodes[index].entity.clone()))
-                    .collect();
-                part.unread.collect(&part.records);
-                remove_from_lists(unloaded.iter().map(|(_, entity)| entity));
-                let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
-                (unloaded, saves.write(&runtime, snapshot))
+                        if forest.is_ride_unwritable(ride) {
+                            stay.records.entry(chunk).or_default().1.extend(written);
+                        } else if let Some((_, records)) = part.records.get_mut(&chunk) {
+                            records.extend(written);
+                        }
+                    }
+                    saves.note_unwritable(false, &forest);
+                    rides.retain(|ride| !forest.is_ride_unwritable(ride));
+                    // As `Entity.setRemoved` in the same step as the record: nothing else removes an
+                    // entity that waits for the disk in its chunk.
+                    let members: Vec<_> =
+                        rides.iter().flat_map(|ride| forest.members(ride)).collect();
+                    let claimed = claim(members.clone(), RemovalReason::UnloadedToChunk);
+                    if claimed.len() < members.len() {
+                        // Something removed one of them since the read.
+                        return_to_world(&claimed);
+                        continue;
+                    }
+                    part.unread.collect(&part.records, |_| false);
+                    let placed: Vec<_> = rides
+                        .iter()
+                        .flat_map(|ride| {
+                            let chunk = forest.nodes[ride.root].chunk;
+                            ride.members.iter().map(move |_| chunk)
+                        })
+                        .zip(claimed)
+                        .collect();
+                    let mut snapshot = Snapshot::new(Vec::new(), None, vec![part, stay]);
+                    snapshot.unwritable = forest.unwritable_places(&worlds);
+                    return (placed, saves.write(&runtime, snapshot));
+                }
             })
             .await;
         let Ok((unloaded, write)) = unloaded else {
@@ -340,8 +456,9 @@ impl Saves {
                 .as_ref()
                 .is_none_or(|refused| refused.contains(chunk))
         });
-        return_to_world(&entities(stay));
-        entities(unloaded)
+        let mut unloaded = entities(unloaded);
+        unloaded.extend(self.between_passes(|| return_to_world(&entities(stay))));
+        unloaded
     }
 
     /// Queues the snapshot. The writes run in the order of the snapshots. Player saves that wait
@@ -459,6 +576,8 @@ impl Saves {
             players: FxHashMap::default(),
             live,
             saved,
+            unwritable: lock(&self.unwritable).clone(),
+            tried: Mutex::default(),
         };
         let mut moving = Vec::new();
         let mut listed = FxHashSet::default();
@@ -496,6 +615,44 @@ impl Saves {
     }
 
     fn snapshot(
+        &self,
+        request: &Request,
+        worlds: FxHashMap<usize, WorldPart>,
+        forest: &Forest,
+        online: &[Arc<Player>],
+        parallel: bool,
+    ) -> Snapshot {
+        let mut in_chunks = forest.unwritable_player_rides();
+        let mut snapshot = self.build(request, worlds, forest, online, parallel);
+        while forest.unwritable_player_rides() != in_chunks {
+            // An entity of a ride did not write, so the ride belongs to its chunk.
+            in_chunks = forest.unwritable_player_rides();
+            let worlds = std::mem::take(&mut snapshot.worlds).into_iter();
+            let worlds = worlds.map(|part| (key(&part.world), part.cleared()));
+            snapshot = self.build(request, worlds.collect(), forest, online, parallel);
+        }
+        self.note_unwritable(request.all, forest);
+        snapshot.unwritable = forest.unwritable_places(&request.worlds);
+        snapshot
+    }
+
+    /// Remembers which entities this pass could not write.
+    fn note_unwritable(&self, all: bool, forest: &Forest) {
+        let mut unwritable = lock(&self.unwritable);
+        for (&uuid, &written) in lock(&forest.tried).iter() {
+            if written {
+                unwritable.remove(&uuid);
+            } else {
+                unwritable.insert(uuid);
+            }
+        }
+        if all && !unwritable.is_empty() {
+            let live: FxHashSet<_> = forest.nodes.iter().map(|node| node.uuid).collect();
+            unwritable.retain(|uuid| live.contains(uuid));
+        }
+    }
+
+    fn build(
         &self,
         request: &Request,
         mut worlds: FxHashMap<usize, WorldPart>,
@@ -537,20 +694,14 @@ impl Saves {
                 _ => None,
             })
             .collect();
-        let records = map(parallel, &rides, |(ride, ..)| forest.record(ride.root));
-        for ((_, world, pos), record) in rides.iter().zip(records) {
+        let of_rides = map(parallel, &rides, |(ride, ..)| forest.records(ride.root));
+        for ((_, world, pos), of_ride) in rides.iter().zip(of_rides) {
             if let Some((_, records)) = worlds
                 .get_mut(world)
                 .and_then(|part| part.records.get_mut(pos))
             {
-                records.push(record);
+                records.extend(of_ride);
             }
-        }
-
-        // After the records: a vehicle that is destroyed meanwhile left its passengers in one of
-        // both.
-        for part in worlds.values_mut() {
-            part.unread.collect(&part.records);
         }
 
         let mut seen = FxHashSet::default();
@@ -564,6 +715,12 @@ impl Saves {
                     && seen.insert(player.gameprofile.id)
             })
             .collect();
+        // After the records: a vehicle that is destroyed meanwhile left its passengers in one of
+        // both.
+        for part in worlds.values_mut() {
+            part.unread
+                .collect(&part.records, |player| seen.contains(player));
+        }
         let players = map(parallel, &players, |player| {
             forest.player_part(player, storage, request)
         });
@@ -865,6 +1022,9 @@ enum Place {
     File(Uuid),
 }
 
+/// The world and the chunk of each entity that cannot be written, and its inactive passengers.
+type Unwritable = FxHashMap<Uuid, (Arc<World>, Vector2<i32>, Vec<NbtTag>)>;
+
 type Contents = Vec<(Place, Vec<Uuid>)>;
 
 /// The rides of joining players that the player data holds.
@@ -949,6 +1109,10 @@ struct Forest {
     players: FxHashMap<usize, (usize, Option<usize>)>,
     live: FxHashMap<usize, FxHashSet<Vector2<i32>>>,
     saved: SavedRides,
+    /// The entities that the last pass could not write.
+    unwritable: FxHashSet<Uuid>,
+    /// The ones of `unwritable` that write again now, and the ones that newly do not.
+    tried: Mutex<FxHashMap<Uuid, bool>>,
 }
 
 impl Forest {
@@ -1063,6 +1227,37 @@ impl Forest {
         ride.map(|ride| &self.rides[ride])
     }
 
+    /// The chunk where each entity is that cannot be written.
+    fn unwritable_places(&self, worlds: &[Arc<World>]) -> Unwritable {
+        if self.unwritable.is_empty() && lock(&self.tried).is_empty() {
+            return Unwritable::default();
+        }
+        let tried = lock(&self.tried);
+        let fails = |uuid: &Uuid| {
+            let written = tried.get(uuid).copied();
+            !written.unwrap_or_else(|| !self.unwritable.contains(uuid))
+        };
+        self.nodes
+            .iter()
+            .filter(|node| node.player.is_none() && fails(&node.uuid))
+            .filter_map(|node| {
+                let world = worlds.iter().find(|world| key(world) == node.world)?;
+                let mut unread = Vec::new();
+                node.entity
+                    .get_entity()
+                    .write_unread_passengers(&mut unread);
+                Some((node.uuid, (world.clone(), node.chunk, unread)))
+            })
+            .collect()
+    }
+
+    fn members(&self, ride: &Ride) -> Vec<Arc<dyn EntityBase>> {
+        ride.members
+            .iter()
+            .map(|&index| self.nodes[index].entity.clone())
+            .collect()
+    }
+
     fn uuids(&self, ride: &Ride) -> Vec<Uuid> {
         let mut uuids = Vec::new();
         for &index in &ride.members {
@@ -1083,6 +1278,8 @@ impl Forest {
     ) -> Place {
         let root = &self.nodes[ride.root];
         self.only_player(ride)
+            .filter(|_| !self.is_ride_unwritable(ride))
+            // The file of a player that still joins takes the saved ride.
             .filter(|player| {
                 can_save(storage, player) && !self.saved.data.contains_key(&player.gameprofile.id)
             })
@@ -1091,23 +1288,76 @@ impl Forest {
             })
     }
 
-    fn record(&self, index: usize) -> NbtCompound {
+    /// The records of an entity with its passengers. The passengers of an entity that does not write
+    /// have their own ones.
+    fn records(&self, index: usize) -> Vec<NbtCompound> {
         let node = &self.nodes[index];
-        let mut record = NbtCompound::new();
-        node.entity.save_own_nbt(&mut record);
-        let mut passengers: Vec<_> = node
+        let mut passengers = node
             .children
             .iter()
             .filter(|&&child| self.nodes[child].player.is_none())
-            .map(|&child| NbtTag::Compound(self.record(child)))
-            .collect();
+            .flat_map(|&child| self.records(child))
+            .map(NbtTag::Compound)
+            .collect::<Vec<_>>();
+        let Some(mut record) = self.write(node) else {
+            // The last stored record keeps the inactive passengers.
+            return passengers
+                .into_iter()
+                .filter_map(|passenger| match passenger {
+                    NbtTag::Compound(passenger) => Some(passenger),
+                    _ => None,
+                })
+                .collect();
+        };
         node.entity
             .get_entity()
             .write_unread_passengers(&mut passengers);
         if !passengers.is_empty() {
             record.put_list("Passengers", passengers);
         }
-        record
+        vec![record]
+    }
+
+    /// The record of the entity alone. The write can call a mod: `None` when it panics.
+    fn write(&self, node: &Node) -> Option<NbtCompound> {
+        let mut nbt = NbtCompound::new();
+        let write = AssertUnwindSafe(|| node.entity.save_nbt_alone(&mut nbt));
+        let written = catch_unwind(write).is_ok();
+        if written == self.unwritable.contains(&node.uuid) {
+            lock(&self.tried).insert(node.uuid, written);
+        }
+        if !written && !self.unwritable.contains(&node.uuid) {
+            let base = node.entity.get_entity();
+            let pos = base.pos.load();
+            error!(
+                "The {} {} at ({}, {}, {}) in {} cannot be saved. It stays in the world with its last saved data, and the other entities are saved",
+                base.entity_type.resource_name,
+                node.uuid,
+                pos.x,
+                pos.y,
+                pos.z,
+                base.world.load().get_world_name(),
+            );
+        }
+        written.then_some(nbt)
+    }
+
+    /// Whether the entity cannot be written, in this pass or in the last one.
+    fn is_unwritable(&self, index: usize) -> bool {
+        let uuid = &self.nodes[index].uuid;
+        self.unwritable.contains(uuid) || lock(&self.tried).get(uuid) == Some(&false)
+    }
+
+    /// A ride stays whole and in the world while one of its entities cannot be written.
+    fn is_ride_unwritable(&self, ride: &Ride) -> bool {
+        ride.members.iter().any(|&index| self.is_unwritable(index))
+    }
+
+    fn unwritable_player_rides(&self) -> usize {
+        let rides = self.rides.iter();
+        rides
+            .filter(|ride| self.only_player(ride).is_some() && self.is_ride_unwritable(ride))
+            .count()
     }
 
     fn player_part(
@@ -1117,23 +1367,20 @@ impl Forest {
         request: &Request,
     ) -> PlayerPart {
         let uuid = player.gameprofile.id;
-        let mut data = NbtCompound::new();
-        player.save_own_nbt(&mut data);
-        data.child_tags.remove("RootVehicle");
+        let node = self.players.get(&player_key(player));
+        let node = node.map(|(node, _)| &self.nodes[*node]);
+        let data = node.and_then(|node| self.write(node));
         let mut fallback = None;
-        let vehicle = self
-            .players
-            .get(&player_key(player))
-            .and_then(|(node, _)| self.nodes[*node].parent);
+        let vehicle = node.and_then(|node| node.parent);
         let root_vehicle = match (vehicle, self.saved.data.get(&uuid)) {
             (Some(vehicle), None) => self
                 .ride_of(player)
                 .filter(|ride| self.place(ride, storage) == Place::File(uuid))
-                .map(|ride| {
+                .and_then(|ride| {
+                    let mut entity = self.records(ride.root).pop()?;
                     let root = &self.nodes[ride.root];
-                    let mut record = self.record(ride.root);
                     let position = player.absent_position().map(|position| {
-                        place_record(&mut record, position);
+                        place_record(&mut entity, position);
                         root.entity.get_entity().pos.load()
                     });
                     fallback = request
@@ -1147,71 +1394,75 @@ impl Forest {
                         });
                     let mut root_vehicle = NbtCompound::new();
                     root_vehicle.put_uuid("Attach", self.nodes[vehicle].uuid);
-                    root_vehicle.put_compound("Entity", record);
-                    root_vehicle
+                    root_vehicle.put_compound("Entity", entity);
+                    Some(root_vehicle)
                 }),
             (_, Some(saved)) => Some(saved.clone()),
             (None, None) => player.saved_attach(),
         };
         let ride = root_vehicle.as_ref().map(ride_uuids).unwrap_or_default();
-        if let Some(root_vehicle) = root_vehicle {
-            data.put_compound("RootVehicle", root_vehicle);
-        }
         PlayerPart {
             uuid,
             data,
+            root_vehicle,
             ride,
             fallback,
+            moved: Vec::new(),
         }
     }
 }
 
-/// Claims the entities for the player that takes them along and removes them from the lists of
-/// their worlds. Returns none when something else removed the root, the first one, before.
-/// [`World::finish_ride_removal`] does the rest, which fires events.
-pub(super) fn claim_ride(mut ride: Vec<Arc<dyn EntityBase>>) -> Vec<Arc<dyn EntityBase>> {
-    let claim = |entity: &Arc<dyn EntityBase>| {
+/// Claims the entities for a removal and takes them out of the lists of their worlds. Returns the
+/// claimed ones: something else removed the others before. The caller does the rest of the removal,
+/// which fires events.
+pub(super) fn claim(
+    mut entities: Vec<Arc<dyn EntityBase>>,
+    reason: RemovalReason,
+) -> Vec<Arc<dyn EntityBase>> {
+    entities.retain(|entity| {
         let base = entity.get_entity();
-        base.removal_reason
-            .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
-            .is_ok()
-    };
-    let Some(root) = ride.first().cloned() else {
-        return ride;
-    };
-    if !claim(&root) {
-        return Vec::new();
-    }
-    ride.retain(|entity| Arc::ptr_eq(entity, &root) || claim(entity));
-    for entity in &ride {
-        entity.get_entity().removed.store(true, Ordering::Release);
-    }
-    remove_from_lists(&ride);
-    ride
-}
-
-/// Puts entities back into the lists of their worlds, unless something removed them meanwhile.
-fn return_to_world(entities: &[Arc<dyn EntityBase>]) {
-    for entity in entities {
-        let base = entity.get_entity();
-        if base
+        let claimed = base
             .removal_reason
-            .compare_exchange(Some(RemovalReason::UnloadedWithPlayer), None)
-            .is_ok()
-        {
-            base.removed.store(false, Ordering::Release);
+            .compare_exchange(None, Some(reason))
+            .is_ok();
+        if claimed {
+            base.removed.store(true, Ordering::Release);
         }
-    }
-    let live = entities
-        .iter()
-        .filter(|entity| entity.get_entity().removal_reason.load().is_none());
-    for (world, entities) in by_world(live) {
+        claimed
+    });
+    remove_from_lists(&entities);
+    entities
+}
+
+/// Puts claimed entities back into the lists of their worlds. Returns the ones that stay out: a
+/// copy with the same UUID went live meanwhile.
+fn return_to_world(entities: &[Arc<dyn EntityBase>]) -> Vec<Arc<dyn EntityBase>> {
+    let mut replaced = Vec::new();
+    for (world, entities) in by_world(entities) {
+        let mut returned = Vec::new();
         world.entities.rcu(|list| {
+            let live: FxHashSet<_> = list
+                .iter()
+                .map(|entity| entity.get_entity().entity_uuid)
+                .collect();
+            returned.clone_from(&entities);
+            returned.retain(|entity| !live.contains(&entity.get_entity().entity_uuid));
             let mut list = (**list).clone();
-            list.extend(entities.iter().cloned());
+            list.extend(returned.iter().cloned());
             list
         });
+        for entity in &returned {
+            let base = entity.get_entity();
+            base.removed.store(false, Ordering::Release);
+            base.removal_reason.store(None);
+        }
+        replaced.extend(
+            entities
+                .into_iter()
+                .filter(|entity| !returned.iter().any(|other| Arc::ptr_eq(other, entity))),
+        );
     }
+    replaced
 }
 
 fn remove_from_lists<'a>(removed: impl IntoIterator<Item = &'a Arc<dyn EntityBase>>) {
@@ -1275,6 +1526,8 @@ struct WorldPart {
     unread: UnreadEntities,
     dimension: Option<DimensionData>,
     kind: PartKind,
+    /// The chunks whose stored records are needed and do not read.
+    unreadable: Vec<Vector2<i32>>,
     saving: Vec<Saving>,
 }
 
@@ -1285,9 +1538,18 @@ impl WorldPart {
             unread: UnreadEntities::new(world.clone()),
             dimension: None,
             kind,
+            unreadable: Vec::new(),
             saving: vec![Saving::start(&world)],
             world,
         }
+    }
+
+    fn cleared(mut self) -> Self {
+        self.records.clear();
+        // The records go back to the world, where the next build finds them.
+        self.unread = UnreadEntities::new(self.world.clone());
+        self.dimension = None;
+        self
     }
 
     async fn write(self) -> WorldOutcome {
@@ -1297,6 +1559,7 @@ impl WorldPart {
             mut unread,
             dimension,
             kind,
+            unreadable,
             saving,
         } = self;
         let positions: Vec<_> = records.keys().copied().collect();
@@ -1304,10 +1567,11 @@ impl WorldPart {
         if kind == PartKind::Unload {
             super::tests::pause_unload(&world.level, &positions).await;
         }
-        let refused = world
+        let mut refused = world
             .save_entities_by_chunk(records, &mut unread, kind == PartKind::Unload)
             .await;
         drop(unread);
+        refused.extend(unreadable);
         let written = match kind {
             PartKind::All => world.level.save_dirty_entity_chunks(true).await,
             PartKind::Chunks => world.level.save_entity_chunks(&positions).await,
@@ -1338,11 +1602,15 @@ impl WorldPart {
 
 struct PlayerPart {
     uuid: Uuid,
-    data: NbtCompound,
-    /// The entities of the ride in `data`.
+    /// `None` when the player cannot be written. Its file stays as it is.
+    data: Option<NbtCompound>,
+    root_vehicle: Option<NbtCompound>,
+    /// The entities of `root_vehicle`.
     ride: Vec<Uuid>,
     /// The chunk that holds the ride when the write of the file fails.
     fallback: Option<Fallback>,
+    /// The stored records of entities that cannot be written, which leave the file with this write.
+    moved: Vec<Kept>,
 }
 
 struct Fallback {
@@ -1359,6 +1627,8 @@ struct Snapshot {
     contents: Arc<Contents>,
     /// The contents of the merged snapshots.
     merged: Vec<Arc<Contents>>,
+    /// The entities without a record in this snapshot. Their last stored records stay.
+    unwritable: Unwritable,
 }
 
 impl Snapshot {
@@ -1387,6 +1657,65 @@ impl Snapshot {
             worlds,
             contents: Arc::new(contents),
             merged: Vec::new(),
+            unwritable: Unwritable::default(),
+        }
+    }
+
+    /// Puts the last stored records of the entities that cannot be written back into the snapshot:
+    /// in the chunk where the entity is, or where the record is when that chunk leaves memory.
+    async fn keep_stored(&mut self) {
+        if self.unwritable.is_empty() {
+            return;
+        }
+        let unwritable = std::mem::take(&mut self.unwritable);
+        let mut found = Vec::new();
+        for part in &mut self.worlds {
+            let positions: Vec<_> = part.records.keys().copied().collect();
+            for pos in positions {
+                let wanted = |uuid: &Uuid| unwritable.contains_key(uuid);
+                let level = &part.world.level;
+                let Ok(records) = level.stored_entity_records(pos, wanted).await else {
+                    // Nothing replaces a record that does not read.
+                    part.records.remove(&pos);
+                    part.unreadable.push(pos);
+                    continue;
+                };
+                let home = (part.kind == PartKind::Unload).then(|| (part.world.clone(), pos));
+                found.extend(records.into_iter().map(|record| (home.clone(), record)));
+            }
+        }
+        for (home, record) in found {
+            if let Some((world, chunk, record)) = place_stored(&unwritable, home, record) {
+                self.keep_in_chunk(world, chunk, record);
+            }
+        }
+        let Some((storage, rides)) = &self.storage else {
+            return;
+        };
+        for part in &mut self.players {
+            let leaves = |uuid: &Uuid| unwritable.contains_key(uuid) && !part.ride.contains(uuid);
+            let held = rides.get(&part.uuid);
+            let leaving: Vec<_> = held.into_iter().flat_map(|held| held.clone()).collect();
+            let leaving: Vec<_> = leaving.into_iter().filter(leaves).collect();
+            if leaving.is_empty() || part.data.is_none() {
+                continue;
+            }
+            let (storage, player) = (storage.clone(), part.uuid);
+            let read = tokio::task::spawn_blocking(move || storage.load_player_data(&player));
+            let Ok(Ok((_, data))) = read.await else {
+                // The file holds the only record, so nothing replaces it.
+                part.data = None;
+                continue;
+            };
+            let ride = data
+                .get_compound("RootVehicle")
+                .and_then(|root_vehicle| root_vehicle.get_compound("Entity"));
+            let records = ride.map(std::slice::from_ref).unwrap_or_default();
+            part.moved = leaving
+                .iter()
+                .filter_map(|uuid| entity_record(records, *uuid))
+                .filter_map(|record| place_stored(&unwritable, None, record.clone()))
+                .collect();
         }
     }
 
@@ -1403,12 +1732,14 @@ impl Snapshot {
     fn merge(mut self, later: Self) -> Self {
         self.players.extend(later.players);
         self.storage = self.storage.or(later.storage);
+        self.unwritable.extend(later.unwritable);
         self.merged.push(later.contents);
         for part in later.worlds {
             let mut worlds = self.worlds.iter_mut();
             if let Some(world) = worlds.find(|world| Arc::ptr_eq(&world.world, &part.world)) {
                 world.records.extend(part.records);
                 world.unread.merge(part.unread);
+                world.unreadable.extend(part.unreadable);
                 world.saving.extend(part.saving);
             } else {
                 self.worlds.push(part);
@@ -1419,6 +1750,7 @@ impl Snapshot {
 
     /// Writes the player files, then the chunks, as `MinecraftServer.saveEverything`.
     async fn write(mut self) -> Outcome {
+        self.keep_stored().await;
         let mut outcome = Outcome::default();
         if let Some(storage) = self.storage.take()
             && !self.players.is_empty()
@@ -1446,8 +1778,15 @@ impl Snapshot {
                 return Outcome::failed();
             }
             for (uuid, error, kept) in written {
+                if error.is_some()
+                    && let Some(held) = storage.1.get(&uuid)
+                {
+                    for part in &mut self.worlds {
+                        part.unread.give_back(&held);
+                    }
+                }
                 outcome.players.push((uuid, error));
-                if let Some((world, chunk, ride)) = kept {
+                for (world, chunk, ride) in kept {
                     self.keep_in_chunk(world, chunk, ride);
                 }
             }
@@ -1463,7 +1802,7 @@ impl Snapshot {
         let index = self
             .worlds
             .iter()
-            .position(|part| Arc::ptr_eq(&part.world, &world))
+            .position(|part| Arc::ptr_eq(&part.world, &world) && part.kind != PartKind::Unload)
             .unwrap_or_else(|| {
                 self.worlds.push(WorldPart::new(world, PartKind::Chunks));
                 self.worlds.len() - 1
@@ -1473,37 +1812,116 @@ impl Snapshot {
     }
 }
 
-type KeptRide = Option<(Arc<World>, Vector2<i32>, NbtCompound)>;
+/// A record that a chunk takes.
+type Kept = (Arc<World>, Vector2<i32>, NbtCompound);
 
-/// Writes the files, and returns for each player the error and the ride that the file does not
+/// The stored record for the chunk `home` or the one where the entity is. Its live passengers have
+/// their own records, and only the inactive ones stay in it.
+fn place_stored(
+    unwritable: &Unwritable,
+    home: Option<(Arc<World>, Vector2<i32>)>,
+    mut record: NbtCompound,
+) -> Option<Kept> {
+    let (world, chunk, unread) = unwritable.get(&record.get_uuid("UUID")?)?;
+    let (world, chunk) = home.unwrap_or_else(|| (world.clone(), *chunk));
+    record.child_tags.remove("Passengers");
+    if !unread.is_empty() {
+        record.put_list("Passengers", unread.clone());
+    }
+    Some((world, chunk, record))
+}
+
+/// Splits a ride into the parts whose entities are in `held`, and the other parts.
+fn split_ride(mut record: NbtCompound, held: &[Uuid]) -> (Vec<NbtCompound>, Vec<NbtCompound>) {
+    let (mut kept, mut lacking) = (Vec::new(), Vec::new());
+    if let Some(NbtTag::List(passengers)) = record.child_tags.remove("Passengers") {
+        for passenger in passengers {
+            if let NbtTag::Compound(passenger) = passenger {
+                let (kept_part, lacking_part) = split_ride(passenger, held);
+                kept.extend(kept_part);
+                lacking.extend(lacking_part);
+            }
+        }
+    }
+    let is_held = record
+        .get_uuid("UUID")
+        .is_some_and(|uuid| held.contains(&uuid));
+    let own = if is_held { &mut kept } else { &mut lacking };
+    let passengers = std::mem::take(own);
+    if !passengers.is_empty() {
+        let passengers = passengers.into_iter().map(NbtTag::Compound).collect();
+        record.put_list("Passengers", passengers);
+    }
+    own.push(record);
+    (kept, lacking)
+}
+
+/// The `RootVehicle` tag with only the entities in `held`. The first one is the root, and carries
+/// the ones that lost their vehicle.
+fn held_root_vehicle(root_vehicle: &NbtCompound, held: &[Uuid]) -> Option<NbtCompound> {
+    let (kept, _) = split_ride(root_vehicle.get_compound("Entity")?.clone(), held);
+    let mut kept = kept.into_iter();
+    let mut root = kept.next()?;
+    let mut passengers = root.get_list("Passengers").unwrap_or_default().to_vec();
+    passengers.extend(kept.map(NbtTag::Compound));
+    let uuid = root.get_uuid("UUID")?;
+    if !passengers.is_empty() {
+        root.put_list("Passengers", passengers);
+    }
+    let attach = root_vehicle.get_uuid("Attach");
+    let mut held_vehicle = NbtCompound::new();
+    let attach = attach
+        .filter(|attach| held.contains(attach))
+        .unwrap_or(uuid);
+    held_vehicle.put_uuid("Attach", attach);
+    held_vehicle.put_compound("Entity", root);
+    Some(held_vehicle)
+}
+
+/// Writes the files, and returns for each player the error and the records that the file does not
 /// hold.
 fn write_players(
     (storage, rides): &(Arc<PlayerDataStorage>, Arc<FileRides>),
     players: Vec<PlayerPart>,
-) -> Vec<(Uuid, Option<PlayerDataError>, KeptRide)> {
+) -> Vec<(Uuid, Option<PlayerDataError>, Vec<Kept>)> {
     let write = |part: PlayerPart| {
-        // A file that is not written still holds its last ride.
-        let held = rides
-            .get(&part.uuid)
-            .is_some_and(|held| part.ride.iter().all(|uuid| held.contains(uuid)));
-        let fallback = part.fallback.filter(|_| !held);
-        let ride = fallback.and_then(|fallback| {
-            let root_vehicle = part.data.get_compound("RootVehicle")?;
-            let mut ride = root_vehicle.get_compound("Entity")?.clone();
-            if let Some(position) = fallback.position {
-                place_record(&mut ride, position);
+        let written = match part.data {
+            Some(mut data) => {
+                if let Some(root_vehicle) = &part.root_vehicle {
+                    data.put_compound("RootVehicle", root_vehicle.clone());
+                }
+                storage.save_player_data(&part.uuid, data)
             }
-            Some((fallback.world, fallback.chunk, ride))
-        });
-        if let Err(err) = storage.save_player_data(&part.uuid, part.data) {
-            return (part.uuid, Some(err), ride);
+            None => Err(PlayerDataError::Nbt(
+                "the player cannot be written".to_owned(),
+            )),
+        };
+        if let Err(err) = written {
+            // The file still holds the ride of its last save. A chunk takes the rest.
+            let held = rides.get(&part.uuid);
+            let held = held.map(|held| held.clone()).unwrap_or_default();
+            let ride = part.root_vehicle.as_ref();
+            let lacking = part.fallback.zip(ride).map(|(fallback, ride)| {
+                let ride = ride.get_compound("Entity").cloned();
+                let lacking = ride.map(|ride| split_ride(ride, &held).1);
+                let lacking = lacking.into_iter().flatten();
+                lacking
+                    .map(|mut record| {
+                        if let Some(position) = fallback.position {
+                            place_record(&mut record, position);
+                        }
+                        (fallback.world.clone(), fallback.chunk, record)
+                    })
+                    .collect()
+            });
+            return (part.uuid, Some(err), lacking.unwrap_or_default());
         }
         if part.ride.is_empty() {
             rides.remove(&part.uuid);
         } else {
             rides.insert(part.uuid, part.ride);
         }
-        (part.uuid, None, None)
+        (part.uuid, None, part.moved)
     };
     players.into_iter().map(write).collect()
 }

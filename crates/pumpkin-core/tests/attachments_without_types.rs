@@ -103,9 +103,12 @@ fn attachments_survive_without_types_on_a_player() {
         .get_entity()
         .read_nbt_non_mut(&with_attachments(&value));
     support::RUNTIME.block_on(world.respawn_player(&player, false));
-    let storage = &support::server().player_data_storage;
     support::RUNTIME
-        .block_on(storage.handle_player_leave(&player))
+        .block_on(
+            support::server()
+                .player_data_storage
+                .handle_player_leave(&player),
+        )
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
     let data = support::server()
