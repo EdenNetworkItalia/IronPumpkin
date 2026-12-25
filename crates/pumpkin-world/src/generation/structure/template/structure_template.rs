@@ -236,10 +236,16 @@ pub struct PaletteEntry {
 
     /// Pre-resolved unrotated/unmirrored block state ID, if known.
     pub state_id: Option<pumpkin_data::BlockStateId>,
+
+    /// The saved form of a captured block that this server cannot read in full.
+    pub unread: Option<NbtTag>,
 }
 
 impl PartialEq for PaletteEntry {
     fn eq(&self, other: &Self) -> bool {
+        if self.unread != other.unread {
+            return false;
+        }
         if let (Some(a), Some(b)) = (self.state_id, other.state_id) {
             return a == b;
         }
@@ -264,6 +270,7 @@ impl PaletteEntry {
             name,
             properties: Vec::new(),
             state_id: None,
+            unread: None,
         }
     }
 
@@ -274,6 +281,7 @@ impl PaletteEntry {
             name,
             properties,
             state_id: None,
+            unread: None,
         }
     }
 
@@ -284,6 +292,7 @@ impl PaletteEntry {
             name: entry.name.to_string(),
             properties: entry.properties.to_vec(),
             state_id: Some(entry.state_id),
+            unread: None,
         }
     }
 
@@ -295,6 +304,7 @@ impl PaletteEntry {
                 name: s.to_string(),
                 properties: Vec::new(),
                 state_id: Some(pumpkin_data::Block::AIR.default_state.id),
+                unread: None,
             };
         }
         s.find('[').map_or_else(
@@ -316,6 +326,7 @@ impl PaletteEntry {
                     name,
                     properties,
                     state_id: None,
+                    unread: None,
                 }
             },
         )
@@ -351,12 +362,18 @@ impl PaletteEntry {
             name: self.name.clone(),
             properties,
             state_id: None,
+            unread: None,
         }
     }
 
     /// Converts this palette entry to an NBT compound tag.
     #[must_use]
     pub fn to_nbt_compound(&self) -> NbtCompound {
+        match &self.unread {
+            Some(NbtTag::Compound(unread)) => return unread.clone(),
+            Some(NbtTag::String(name)) => return Self::new(name.to_string()).to_nbt_compound(),
+            _ => {}
+        }
         let mut compound = NbtCompound::new();
         compound.put_string("id", self.name.clone());
         if !self.properties.is_empty() {
@@ -400,6 +417,7 @@ impl PaletteEntry {
             name,
             properties,
             state_id: None,
+            unread: None,
         })
     }
 }

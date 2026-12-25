@@ -35,10 +35,10 @@ use pumpkin_world::generation::structure::structures::jigsaw_placement::{
 };
 use pumpkin_world::generation::structure::template::BlockPlacer;
 
-use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::random::legacy_rand::LegacyRand;
 use pumpkin_util::random::{RandomGenerator, get_seed};
+use pumpkin_util::{HeightMap, PermissionLvl};
 
 const DESCRIPTION: &str = "Places a structure template in the world.";
 const PERMISSION: &str = "minecraft:command.place";
@@ -513,6 +513,16 @@ impl CommandExecutor for PlaceStructureExecutor {
                                     continue;
                                 }
                                 if piece.bounding_box().intersects(&chunk_box) {
+                                    piece.adjust_to_ground(
+                                        &|x, z| {
+                                            chunk.get_top_y(
+                                                &HeightMap::MotionBlockingNoLeaves,
+                                                x,
+                                                z,
+                                            )
+                                        },
+                                        &mut rng,
+                                    );
                                     piece.place(
                                         &mut chunk,
                                         &reg,
@@ -534,7 +544,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                             );
 
                             for nbt in chunk.take_pending_block_entities() {
-                                placer.block_entity_nbts.push(nbt);
+                                BlockPlacer::add_block_entity(&mut placer, nbt);
                             }
                             for (nbt, finalize) in chunk.take_pending_structure_entities() {
                                 placer.structure_entity_nbts.push((nbt, finalize));

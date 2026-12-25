@@ -29,8 +29,8 @@ pub mod partial;
 mod ironpumpkin;
 
 pub use ironpumpkin::{
-    AttributeModifiersHook, EnchantmentLevelHook, EnchantmentLevels, set_attribute_modifiers_hook,
-    set_enchantment_level_hook,
+    ATTACHMENTS_NBT_KEY, AttributeModifiersHook, CLIENT_ATTACHMENT, EnchantmentLevelHook,
+    EnchantmentLevels, REPLACED_NBT_KEY, set_attribute_modifiers_hook, set_enchantment_level_hook,
 };
 
 /// The outcome of a [`ItemStack::damage_item`] call.
@@ -221,7 +221,8 @@ impl ItemStack {
     }
 
     /// The stack as a client has it after it decodes and cleans the patch: without an entry that
-    /// the patch keeps only for its saved form.
+    /// the patch keeps only for its saved form, and without the saved attachments that no type
+    /// reads in the holder data of a component.
     #[must_use]
     pub fn client_form(&self) -> Cow<'_, Self> {
         let only_saved = |(id, value): &PatchEntry| {
@@ -230,12 +231,17 @@ impl ItemStack {
                     && default_component(self.item, *id).is_some_and(|default| value.equal(default))
             })
         };
-        if !self.patch.iter().any(only_saved) {
-            return Cow::Borrowed(self);
+        let mut stack = Cow::Borrowed(self);
+        if self.patch.iter().any(only_saved) {
+            stack.to_mut().patch.retain(|entry| !only_saved(entry));
         }
-        let mut stack = self.clone();
-        stack.patch.retain(|entry| !only_saved(entry));
-        Cow::Owned(stack)
+        for index in 0..stack.patch.len() {
+            let value = stack.patch[index].1.as_deref();
+            if let Some(value) = value.and_then(ironpumpkin::client_component) {
+                stack.to_mut().patch[index].1 = Some(value);
+            }
+        }
+        stack
     }
 
     /// Vanilla `ItemStackTemplate.create`: the stack built from a template has its patch cleaned

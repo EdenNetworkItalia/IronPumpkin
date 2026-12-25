@@ -1612,7 +1612,7 @@ impl GameTestWorld for ServerGameTestWorld {
         };
 
         self.world.remove_block_entity(position);
-        self.world.add_block_entity(entity);
+        self.world.add_block_entity_from_nbt(entity, &nbt);
         Ok(())
     }
 

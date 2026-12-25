@@ -80,6 +80,7 @@ use pumpkin_core::block::entities::trapped_chest::TrappedChestBlockEntity as Int
 use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as InternalTrialSpawnerBlockEntity;
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
 use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
+use pumpkin_core::plugin::attachments::{ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY};
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
@@ -1474,6 +1475,10 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             })
             .flatten()
         {
+            // As for a live block entity: no saved attachment reaches a plugin.
+            let mut pending = pending;
+            pending.child_tags.remove(ATTACHMENTS_NBT_KEY);
+            pending.child_tags.remove(REPLACED_NBT_KEY);
             pending
         } else {
             return Ok(None);
@@ -1562,7 +1567,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
                 // Open screens hold the old block entity's inventory, and clicks
                 // there would no longer reach the block.
                 world_ref.close_container_screens_at(&internal_pos);
-                world_ref.add_block_entity(block_entity);
+                world_ref.add_block_entity_from_nbt(block_entity, &nbt);
                 // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
                 world_ref.update_neighbour_for_output_signal(
                     &internal_pos,
@@ -1571,7 +1576,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
                 return;
             }
 
-            world_ref.add_block_entity(block_entity);
+            world_ref.add_block_entity_from_nbt(block_entity, &nbt);
             // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
             // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
             world_ref.add_block_entity_nbt(internal_pos, &nbt);

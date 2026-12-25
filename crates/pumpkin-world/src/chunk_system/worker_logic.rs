@@ -3,11 +3,13 @@ use super::generation_cache::Cache;
 use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
-use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::io::{Dirtiable, FileIO, LoadedData, TaskFailed, run_cpu};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
+use crate::generation::structure::placement::continues_structures;
+use crate::generation::structure::start::StructureStart;
 use crate::level::{Level, SyncChunk};
 use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::chunk::ChunkStatus;
+use pumpkin_data::{chunk::ChunkStatus, structures::StructureKeys};
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -147,6 +149,146 @@ fn receive_failure(pos: ChunkPos, err: Option<ChunkReadingError>, level: &Level)
     }
 }
 
+/// The saved starts of the structures that a half generated chunk continues. Their height decides
+/// where the pieces go, so the chunk does not go on without an answer for each of them.
+struct StartReads {
+    chunk: SyncChunk,
+    results: tokio::sync::mpsc::Receiver<LoadedData<SyncChunk, ChunkReadingError>>,
+    wanted: Vec<(StructureKeys, ChunkPos)>,
+    /// The start chunks without an answer.
+    waiting: Vec<ChunkPos>,
+    /// The start chunks with stored data, which can be broken.
+    stored: Vec<ChunkPos>,
+    starts: Vec<StructureStart>,
+    /// A start chunk is refused, with `true` when a later read can work.
+    refused: Option<bool>,
+}
+
+impl StartReads {
+    /// Reads the start chunks that this run has not loaded. The answers that come after a copy of
+    /// damaged data are still open. A generator can panic, so only `run_cpu` asks it.
+    async fn begin(chunk: SyncChunk, level: &Arc<Level>) -> Result<Self, TaskFailed> {
+        let wanted = if continues_structures(&chunk) {
+            let (chunk, level) = (chunk.clone(), level.clone());
+            run_cpu(move || {
+                let world_gen = level.world_gen.load();
+                let cache = world_gen.global_structure_cache();
+                cache.map(|cache| cache.unread_starts(&chunk))
+            })
+            .await?
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut waiting = Vec::new();
+        for (_, pos) in &wanted {
+            if !waiting.contains(pos) {
+                waiting.push(*pos);
+            }
+        }
+        let (send, results) = tokio::sync::mpsc::channel(waiting.len().max(1));
+        if !waiting.is_empty() {
+            level
+                .chunk_saver
+                .fetch_chunks(&level.level_folder, &waiting, send)
+                .await;
+        }
+        let mut reads = Self {
+            chunk,
+            results,
+            wanted,
+            waiting,
+            stored: Vec::new(),
+            starts: Vec::new(),
+            refused: None,
+        };
+        while let Ok(data) = reads.results.try_recv() {
+            reads.receive(data);
+        }
+        Ok(reads)
+    }
+
+    fn receive(&mut self, data: LoadedData<SyncChunk, ChunkReadingError>) {
+        let pos = match data {
+            LoadedData::Loaded(chunk) => {
+                let pos = ChunkPos::new(chunk.x, chunk.z);
+                self.starts.extend(chunk.structure_starts());
+                self.stored.push(pos);
+                pos
+            }
+            // No stored data contradicts the start that the generator computes.
+            LoadedData::Missing(pos) => pos,
+            LoadedData::Error((pos, err)) => {
+                if err.may_replace() {
+                    self.stored.push(pos);
+                } else {
+                    self.refuse(err.can_pass());
+                }
+                pos
+            }
+        };
+        self.waiting.retain(|waiting| *waiting != pos);
+    }
+
+    fn refuse(&mut self, retry: bool) {
+        self.refused = Some(self.refused.unwrap_or(true) && retry);
+    }
+
+    /// The answer to the scheduler for the chunk, once each start chunk has its answer.
+    async fn finish(mut self, level: &Arc<Level>) -> Result<RecvChunk, TaskFailed> {
+        while !self.waiting.is_empty() {
+            if let Some(data) = self.results.recv().await {
+                self.receive(data);
+            } else {
+                self.waiting.clear();
+                self.refuse(true);
+            }
+        }
+        if let Some(retry) = self.refused {
+            let (x, z) = (self.chunk.x, self.chunk.z);
+            debug!("Chunk ({x}, {z}) waits: the start of one of its structures does not read");
+            return Ok(RecvChunk::Refused { retry });
+        }
+        let level = level.clone();
+        run_cpu(move || {
+            let lost_structures = self.apply(&level);
+            let mut chunk = process_loaded_chunk(self.chunk, &level);
+            if let Chunk::Proto(proto) = &mut chunk {
+                proto.lost_structures = lost_structures;
+            }
+            RecvChunk::IO(chunk)
+        })
+        .await
+    }
+
+    /// Records the starts, and gives the structures whose stored start is lost.
+    fn apply(&mut self, level: &Level) -> Vec<StructureKeys> {
+        if self.wanted.is_empty() {
+            return Vec::new();
+        }
+        let world_gen = level.world_gen.load();
+        let Some(cache) = world_gen.global_structure_cache() else {
+            return Vec::new();
+        };
+        for start in self.starts.drain(..) {
+            cache.add_saved_start(start);
+        }
+        let mut lost = Vec::new();
+        for &(structure, start) in &self.wanted {
+            if self.stored.contains(&start) && !cache.has_saved_start(structure, start) {
+                error!(
+                    "Chunk ({}, {}) generates without its part of minecraft:{}: the saved start in chunk {start:?} is lost",
+                    self.chunk.x,
+                    self.chunk.z,
+                    structure.to_name()
+                );
+                lost.push(structure);
+            }
+        }
+        lost
+    }
+}
+
 /// Sends a read chunk to the scheduler. `Err`: the scheduler has stopped.
 async fn deliver(
     data: LoadedData<SyncChunk, ChunkReadingError>,
@@ -156,14 +298,25 @@ async fn deliver(
     let (pos, received) = match data {
         LoadedData::Loaded(chunk) => {
             let pos = ChunkPos::new(chunk.x, chunk.z);
-            let level = level.clone();
-            let received = match run_cpu(move || process_loaded_chunk(chunk, &level)).await {
-                Ok(processed) => RecvChunk::IO(processed),
-                Err(err) => RecvChunk::GenerationFailure {
-                    pos,
-                    stage: StagedChunkEnum::Empty,
-                    error: err.to_string(),
-                },
+            let failed = move |err: TaskFailed| RecvChunk::GenerationFailure {
+                pos,
+                stage: StagedChunkEnum::Empty,
+                error: err.to_string(),
+            };
+            let received = match StartReads::begin(chunk, level).await {
+                Ok(starts) if !starts.waiting.is_empty() => {
+                    // As for the chunk itself: no reader waits for a copy.
+                    send.send((pos, RecvChunk::WaitsForCopy)).map_err(|_| ())?;
+                    let (send, level) = (send.clone(), level.clone());
+                    let tasks = level.chunk_system_tasks.clone();
+                    tasks.spawn(async move {
+                        let received = starts.finish(&level).await.unwrap_or_else(failed);
+                        let _ = send.send((pos, received));
+                    });
+                    return Ok(pos);
+                }
+                Ok(starts) => starts.finish(level).await.unwrap_or_else(failed),
+                Err(err) => failed(err),
             };
             (pos, received)
         }
@@ -226,7 +379,9 @@ pub async fn io_read_work(
             }
         }
 
-        let (t_send, mut t_recv) = tokio::sync::mpsc::channel(1000);
+        // Room for every chunk: `StartReads::begin` can wait for a region that the fetch task holds
+        // while it sends.
+        let (t_send, mut t_recv) = tokio::sync::mpsc::channel(batch.len().max(1));
 
         let mut waiting = batch.clone();
         let level_clone = level.clone();
@@ -448,6 +603,182 @@ mod tests {
         assert!(!needs_relighting(
             &lit_chunk(true),
             LightingEngineConfig::Default
+        ));
+    }
+
+    const MANSION_CHUNK: ChunkPos = ChunkPos::new(3, 4);
+
+    /// A finished chunk with the start of a mansion whose lowest block is at y 71.
+    fn mansion_start_chunk() -> ChunkData {
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+        let mut piece = NbtCompound::new();
+        piece.put_string("id", "minecraft:wmp".to_string());
+        piece.put("BB", NbtTag::IntArray(vec![40, 71, 60, 100, 90, 120]));
+        let mut start = NbtCompound::new();
+        start.put_int("ChunkX", MANSION_CHUNK.x);
+        start.put_int("ChunkZ", MANSION_CHUNK.y);
+        start.put_list("Children", vec![NbtTag::Compound(piece)]);
+        let mut starts = NbtCompound::new();
+        starts.put_compound("minecraft:mansion", start);
+        let mut chunk = ChunkData::empty(MANSION_CHUNK.x, MANSION_CHUNK.y);
+        chunk.status = ChunkStatus::Full;
+        chunk.structures.put_compound("starts", starts);
+        chunk
+    }
+
+    /// A chunk that refers to the mansion.
+    fn mansion_part_chunk(status: ChunkStatus) -> ChunkData {
+        use crate::generation::structure::start::pack_chunk_pos;
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+        let mut references = NbtCompound::new();
+        references.put(
+            "minecraft:mansion",
+            NbtTag::LongArray(vec![pack_chunk_pos(MANSION_CHUNK.x, MANSION_CHUNK.y)]),
+        );
+        let mut chunk = ChunkData::empty(5, 4);
+        chunk.status = status;
+        chunk.structures.put_compound("References", references);
+        chunk
+    }
+
+    /// Every answer to the scheduler for a read of `chunk`.
+    async fn answers(level: &Arc<Level>, chunk: ChunkData) -> Vec<RecvChunk> {
+        let (send, recv) = crossbeam::channel::unbounded();
+        deliver(LoadedData::Loaded(Arc::new(chunk)), &send, level)
+            .await
+            .expect("the scheduler listens");
+        drop(send);
+        // Ends when the task that waits for a copy has dropped its sender.
+        tokio::task::spawn_blocking(move || recv.iter().map(|(_, answer)| answer).collect())
+            .await
+            .expect("the answers come")
+    }
+
+    async fn save_mansion_start(level: &Level) -> std::path::PathBuf {
+        let chunk = Arc::new(mansion_start_chunk());
+        chunk.mark_dirty(true);
+        level
+            .chunk_saver
+            .save_chunks(&level.level_folder, vec![(MANSION_CHUNK, chunk)])
+            .await
+            .expect("the start chunk saves");
+        level.chunk_saver.flush_all().await;
+        level.level_folder.region_folder.join("r.0.0.mca")
+    }
+
+    /// Changes one byte of the stored start chunk: 0 to 3 is its length, 4 its compression type.
+    fn break_start_chunk(region: &std::path::Path, offset: usize, byte: u8) {
+        let mut bytes = std::fs::read(region).unwrap();
+        let index = (MANSION_CHUNK.x + MANSION_CHUNK.y * 32) as usize * 4;
+        let sector = u32::from_be_bytes(bytes[index..index + 4].try_into().unwrap()) >> 8;
+        bytes[sector as usize * 4096 + offset] = byte;
+        std::fs::write(region, bytes).unwrap();
+    }
+
+    fn mansion_height(level: &Level) -> Option<i32> {
+        let world_gen = level.world_gen.load_full();
+        let cache = world_gen.global_structure_cache().expect("a noise world");
+        cache.saved_height(StructureKeys::Mansion, MANSION_CHUNK)
+    }
+
+    /// A chunk saved between the carvers and the features does not wait for the start chunk of its
+    /// mansion, so the load reads the height of the start from disk.
+    #[tokio::test]
+    async fn a_half_generated_chunk_reads_the_height_of_its_mansion() {
+        let (level, _dir) = overworld_level();
+        save_mansion_start(&level).await;
+
+        // A finished chunk needs no start.
+        answers(&level, mansion_part_chunk(ChunkStatus::Full)).await;
+        assert_eq!(mansion_height(&level), None);
+
+        let answers = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        let [RecvChunk::IO(Chunk::Proto(chunk))] = &answers[..] else {
+            panic!("one answer with the chunk");
+        };
+        assert!(chunk.lost_structures.is_empty());
+        assert_eq!(mansion_height(&level), Some(71));
+    }
+
+    /// A start chunk that is not on disk says nothing against the start that the generator computes.
+    #[tokio::test]
+    async fn a_half_generated_chunk_goes_on_without_a_stored_start_chunk() {
+        let (level, _dir) = overworld_level();
+        let answers = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        let [RecvChunk::IO(Chunk::Proto(chunk))] = &answers[..] else {
+            panic!("one answer with the chunk");
+        };
+        assert!(chunk.lost_structures.is_empty());
+    }
+
+    /// The chunk reader serves the whole level, so a panic of the generator must not reach it.
+    #[tokio::test]
+    async fn a_panic_of_the_generator_does_not_stop_the_reader() {
+        use crate::generation::generator::{CustomChunkGenerator, WorldGenerator};
+        use crate::generation::structure::placement::GlobalStructureCache;
+        use pumpkin_data::dimension::Dimension;
+
+        struct Panics;
+
+        impl CustomChunkGenerator for Panics {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+
+            fn global_structure_cache(&self) -> Option<&GlobalStructureCache> {
+                std::panic::resume_unwind(Box::new("the generator fails"));
+            }
+        }
+
+        let (level, _dir) = overworld_level();
+        level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(Panics))));
+        let answers = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        assert!(matches!(
+            &answers[..],
+            [RecvChunk::GenerationFailure { .. }]
+        ));
+    }
+
+    /// The reader is free during the copy of the damaged start chunk, and the chunk then generates
+    /// without a guess about its part of the mansion.
+    #[tokio::test]
+    async fn a_half_generated_chunk_does_not_guess_a_damaged_start() {
+        let (level, _dir) = overworld_level();
+        let region = save_mansion_start(&level).await;
+        break_start_chunk(&region, 5, 0);
+
+        let answers = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        let [RecvChunk::WaitsForCopy, RecvChunk::IO(Chunk::Proto(chunk))] = &answers[..] else {
+            panic!("the chunk comes after the copy");
+        };
+        assert_eq!(chunk.lost_structures, [StructureKeys::Mansion]);
+        assert_eq!(mansion_height(&level), None);
+    }
+
+    /// Another server or a later read can give the height, so the chunk stays as it is.
+    #[tokio::test]
+    async fn a_half_generated_chunk_waits_for_a_start_that_can_still_read() {
+        let (level, _dir) = overworld_level();
+        let region = save_mansion_start(&level).await;
+        break_start_chunk(&region, 4, 100);
+        let unknown_format = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        assert!(matches!(
+            unknown_format.last(),
+            Some(RecvChunk::Refused { retry: false })
+        ));
+
+        let (level, _dir) = overworld_level();
+        std::fs::create_dir_all(level.level_folder.region_folder.join("r.0.0.mca")).unwrap();
+        let io_error = answers(&level, mansion_part_chunk(ChunkStatus::Terrain)).await;
+        assert!(matches!(
+            io_error.last(),
+            Some(RecvChunk::Refused { retry: true })
         ));
     }
 

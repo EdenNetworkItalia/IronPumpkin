@@ -3,9 +3,6 @@
 //! The chunk palette writer and the entities that save a block state use these functions, so this
 //! file is the only place that writes the keys.
 
-use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
-
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use tracing::warn;
@@ -39,7 +36,7 @@ pub fn block_state_to_nbt(id: BlockStateId) -> NbtCompound {
 
 /// The block name and the properties compound of a block state compound, with the keys of 26.3 or
 /// of 26.2.
-fn state_compound_parts(compound: &NbtCompound) -> (Option<&str>, Option<&NbtCompound>) {
+pub(crate) fn state_compound_parts(compound: &NbtCompound) -> (Option<&str>, Option<&NbtCompound>) {
     let name = compound
         .get_string(ID_TAG)
         .or_else(|| compound.get_string(LEGACY_ID_TAG));
@@ -78,46 +75,69 @@ pub fn block_state_from_compound(compound: &NbtCompound) -> Option<BlockStateId>
     Some(state.id)
 }
 
-/// Block names the chunk palette reader has warned about. A world copied from another server
-/// references the same missing block in many sections and chunks; one warning per name is enough.
-pub(crate) static UNKNOWN_PALETTE_BLOCKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-static UNKNOWN_PALETTE_PROPERTIES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-#[cold]
-pub(crate) fn first_report(reported: &Mutex<BTreeSet<String>>, name: &str) -> bool {
-    let mut reported = reported.lock().unwrap_or_else(PoisonError::into_inner);
-    !reported.contains(name) && reported.insert(name.to_owned())
+/// What stands in the world for a saved block that this server does not have. Before the content
+/// registry freezes there is no placeholder, and the block reads as air.
+pub(crate) fn unknown_block_state() -> BlockStateId {
+    pumpkin_data::dynamic::unknown_block().map_or(BlockStateId::AIR, |block| block.default_state.id)
 }
 
-/// Warns once per name for the whole process that a palette block name is not registered.
-pub(crate) fn report_unknown_palette_block(name: &str) {
-    if first_report(&UNKNOWN_PALETTE_BLOCKS, name) {
-        warn!(
-            "Block {name} in a chunk palette is not registered: it loads as air. Other references to it are not logged"
-        );
-    }
-}
-
-/// Reads one entry of a chunk section's block palette.
+/// Reads one entry of a chunk section's block palette, and whether the state holds everything that
+/// the entry says. The caller keeps the raw entry when it does not.
 ///
 /// A block name the registry does not know (in neither the generated data, the registered
-/// content nor the content manifest) loads as air. A property the block does not have is ignored,
-/// and a value the block does not allow keeps the default of that property. Each case warns once
-/// per block name for the whole process.
-pub(crate) fn palette_entry_to_state(compound: &NbtCompound) -> BlockStateId {
-    let (Some(name), properties) = state_compound_parts(compound) else {
-        return BlockStateId::AIR;
+/// content nor the content manifest) gives [`unknown_block_state`]. A property the block does not
+/// have is left out, and a value the block does not allow gives the default of that property.
+#[must_use]
+pub fn read_palette_entry(tag: &NbtTag) -> (BlockStateId, bool) {
+    let compound = match tag {
+        NbtTag::String(name) => return palette_state(name, &[]),
+        NbtTag::Compound(compound) => compound,
+        // Pumpkin wrote raw state ids before it used compounds.
+        NbtTag::Byte(id) => return numeric_palette_state(i64::from(*id)),
+        NbtTag::Short(id) => return numeric_palette_state(i64::from(*id as u16)),
+        NbtTag::Int(id) => return numeric_palette_state(i64::from(*id)),
+        NbtTag::Long(id) => return numeric_palette_state(*id),
+        _ => return (unknown_block_state(), false),
     };
-    let properties: Vec<(&str, &str)> = properties
-        .map(|properties| {
-            properties
-                .child_tags
-                .iter()
-                .filter_map(|(name, value)| Some((name.as_ref(), value.extract_string()?)))
-                .collect()
-        })
-        .unwrap_or_default();
-    palette_state(name, &properties)
+    let (Some(name), properties) = state_compound_parts(compound) else {
+        return (unknown_block_state(), false);
+    };
+    let Some(properties) = properties else {
+        let has_other_shape = compound.has(PROPERTIES_TAG) || compound.has(LEGACY_PROPERTIES_TAG);
+        let (state, complete) = palette_state(name, &[]);
+        return (state, complete && !has_other_shape);
+    };
+    let strings: Vec<(&str, &str)> = properties
+        .child_tags
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_ref(), value.extract_string()?)))
+        .collect();
+    let (state, complete) = palette_state(name, &strings);
+    (
+        state,
+        complete && strings.len() == properties.child_tags.len(),
+    )
+}
+
+fn numeric_palette_state(id: i64) -> (BlockStateId, bool) {
+    u16::try_from(id)
+        .ok()
+        .and_then(BlockStateId::new)
+        .map_or_else(|| (unknown_block_state(), false), |state| (state, true))
+}
+
+/// The entry that a block name and its properties have in a palette.
+pub(crate) fn palette_entry(name: &str, properties: &[(&str, &str)]) -> NbtTag {
+    let mut compound = NbtCompound::new();
+    compound.put_string(ID_TAG, name.to_string());
+    if !properties.is_empty() {
+        let mut tag = NbtCompound::new();
+        for (key, value) in properties {
+            tag.put_string(key, (*value).to_string());
+        }
+        compound.put_compound(PROPERTIES_TAG, tag);
+    }
+    NbtTag::Compound(compound)
 }
 
 /// The block name of a palette entry, which is a compound or the bare name of a default state.
@@ -129,38 +149,29 @@ pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
     }
 }
 
-/// Whether `name` is a block outside the vanilla namespace that the registry does not know.
+/// Whether `name` is a block outside the vanilla namespace that the registry does not know. No mod
+/// registers the placeholder: the file has the entries that it stands for.
 pub(crate) fn is_unregistered_mod_block(name: &str) -> bool {
     name.split_once(':')
         .is_some_and(|(namespace, _)| namespace != "minecraft")
+        && name != pumpkin_data::dynamic::UNKNOWN_BLOCK
         && Block::from_name(name).is_none()
 }
 
-/// The state of a palette entry, by the rules of [`palette_entry_to_state`].
-pub(crate) fn palette_state(name: &str, properties: &[(&str, &str)]) -> BlockStateId {
+/// The state of a palette entry, by the rules of [`read_palette_entry`].
+pub(crate) fn palette_state(name: &str, properties: &[(&str, &str)]) -> (BlockStateId, bool) {
     let Some(block) = Block::from_name(name) else {
-        report_unknown_palette_block(name);
-        return BlockStateId::AIR;
+        return (unknown_block_state(), false);
     };
     if properties.is_empty() {
-        return block.default_state.id;
+        return (block.default_state.id, true);
     }
     let id = block.from_string_properties(properties).to_state_id(block);
     let state_properties = block.string_properties(id).unwrap_or_default();
-    let mut unknown = properties
+    let complete = properties
         .iter()
-        .filter(|(name, value)| !state_properties.contains(&(*name, *value)))
-        .peekable();
-    if unknown.peek().is_some() && first_report(&UNKNOWN_PALETTE_PROPERTIES, name) {
-        let unknown: Vec<String> = unknown
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect();
-        warn!(
-            "Block {name} in a chunk palette has properties its schema does not know ({}): they load as their default values. Other references to it are not logged",
-            unknown.join(", ")
-        );
-    }
-    id
+        .all(|(name, value)| state_properties.contains(&(*name, *value)));
+    (id, complete)
 }
 
 fn known_block(name: &str) -> Option<&'static Block> {
@@ -400,7 +411,7 @@ mod tests {
 
     #[test]
     fn palette_entries_decode_like_the_template_resolver_for_every_vanilla_state() {
-        use super::palette_entry_to_state;
+        use super::read_palette_entry;
         use crate::generation::structure::template::{BlockStateResolver, PaletteEntry};
 
         for raw in 0..BlockStateId::COUNT {
@@ -411,31 +422,30 @@ mod tests {
             )
             .unwrap()
             .id;
-            assert_eq!(palette_entry_to_state(&compound), id);
+            assert_eq!(read_palette_entry(&NbtTag::Compound(compound)), (id, true));
             assert_eq!(resolver, id);
         }
     }
 
     #[test]
-    fn unknown_palette_blocks_load_as_air_and_warn_once() {
-        use super::{UNKNOWN_PALETTE_BLOCKS, first_report, palette_entry_to_state};
+    fn unknown_palette_blocks_are_not_complete() {
+        use super::{read_palette_entry, unknown_block_state};
 
-        let name = "test:missing";
         let mut compound = NbtCompound::new();
-        compound.put_string("Name", name.to_string());
-        for _ in 0..3 {
-            assert_eq!(palette_entry_to_state(&compound), BlockStateId::AIR);
+        compound.put_string("Name", "test:missing".to_string());
+        for entry in [
+            NbtTag::Compound(compound),
+            NbtTag::Compound(NbtCompound::new()),
+            NbtTag::String("test:missing".into()),
+            NbtTag::Double(1.0),
+        ] {
+            assert_eq!(read_palette_entry(&entry), (unknown_block_state(), false));
         }
-        assert!(!first_report(&UNKNOWN_PALETTE_BLOCKS, name));
-        assert_eq!(
-            palette_entry_to_state(&NbtCompound::new()),
-            BlockStateId::AIR
-        );
     }
 
     #[test]
     fn palette_entries_ignore_properties_the_block_does_not_have() {
-        use super::palette_entry_to_state;
+        use super::read_palette_entry;
 
         let mut properties = NbtCompound::new();
         properties.put_string("lit", "true".to_string());
@@ -443,15 +453,16 @@ mod tests {
         stone.put_string("Name", "minecraft:stone".to_string());
         stone.put_compound("Properties", properties.clone());
         assert_eq!(
-            palette_entry_to_state(&stone),
-            Block::STONE.default_state.id
+            read_palette_entry(&NbtTag::Compound(stone)),
+            (Block::STONE.default_state.id, false)
         );
 
         properties.put_string("facing", "west".to_string());
         let mut repeater = NbtCompound::new();
         repeater.put_string("Name", "minecraft:repeater".to_string());
         repeater.put_compound("Properties", properties);
-        let id = palette_entry_to_state(&repeater);
+        let (id, complete) = read_palette_entry(&NbtTag::Compound(repeater));
+        assert!(!complete, "a repeater is not lit");
         assert_eq!(Block::from_state_id(id), &Block::REPEATER);
         let mut expected = properties_of(Block::REPEATER.default_state.id);
         for (name, value) in &mut expected {
@@ -464,7 +475,7 @@ mod tests {
 
     #[test]
     fn palette_entries_keep_the_default_for_an_unknown_value() {
-        use super::palette_entry_to_state;
+        use super::read_palette_entry;
 
         let entry = |name: &str, pairs: &[(&str, &str)]| {
             let mut properties = NbtCompound::new();
@@ -474,14 +485,15 @@ mod tests {
             let mut compound = NbtCompound::new();
             compound.put_string("Name", name.to_string());
             compound.put_compound("Properties", properties);
-            compound
+            NbtTag::Compound(compound)
         };
 
         // The default level of a light block is 15.
-        let light = palette_entry_to_state(&entry(
+        let (light, complete) = read_palette_entry(&entry(
             "minecraft:light",
             &[("level", "99"), ("waterlogged", "true")],
         ));
+        assert!(!complete);
         assert_eq!(Block::from_state_id(light), &Block::LIGHT);
         assert_eq!(
             properties_of(light),
@@ -489,11 +501,11 @@ mod tests {
         );
 
         // The default of a hopper's `enabled` is true, and an unknown facing keeps its default.
-        let hopper = palette_entry_to_state(&entry(
+        let hopper = read_palette_entry(&entry(
             "minecraft:hopper",
             &[("enabled", "maybe"), ("facing", "sideways")],
         ));
-        assert_eq!(hopper, Block::HOPPER.default_state.id);
+        assert_eq!(hopper, (Block::HOPPER.default_state.id, false));
     }
 
     #[test]

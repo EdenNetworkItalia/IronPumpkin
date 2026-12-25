@@ -43,6 +43,11 @@ while :; do
             if [ -z "${CARGO_BUILD_JOBS_SET:-}" ] && flock -n "$locks/slot$other" true; then
                 export CARGO_BUILD_JOBS=8
             fi
+            # rustc keeps one incremental cache per crate and feature set for ever: 60 GB of old ones
+            # in one worktree. The lock keeps them while another cargo builds here.
+            [ -d target/debug/incremental ] && flock -n target/debug/.cargo-build-lock \
+                find target/debug/incremental -mindepth 1 -maxdepth 1 -type d -mtime +0 \
+                -exec rm -rf {} + 2>/dev/null 9<&-
             cargo "$@" 9<&-
             exit $?
         fi

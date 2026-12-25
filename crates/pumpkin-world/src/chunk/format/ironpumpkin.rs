@@ -1,4 +1,5 @@
-use super::{ChunkData, StructureKeys, StructureStart, Vector2, error, unpack_chunk_pos, warn};
+use super::unread::report_unread_once;
+use super::{ChunkData, StructureKeys, StructureStart, Vector2, unpack_chunk_pos, warn};
 
 impl ChunkData {
     /// Vanilla `SerializableChunkData.unpackStructureStart`: the valid starts this chunk owns.
@@ -12,7 +13,7 @@ impl ChunkData {
             .iter()
             .filter_map(|(key, tag)| {
                 let Some(structure) = StructureKeys::from_name(key) else {
-                    error!("Unknown structure start: {key}");
+                    report_unread_once((self.x, self.z), "structure start", key, "");
                     return None;
                 };
                 StructureStart::load(structure, tag.extract_compound()?)
@@ -30,10 +31,7 @@ impl ChunkData {
         let mut out = Vec::new();
         for (key, tag) in &references.child_tags {
             let Some(structure) = StructureKeys::from_name(key) else {
-                warn!(
-                    "Found reference to unknown structure '{key}' in chunk [{}, {}], discarding",
-                    self.x, self.z
-                );
+                report_unread_once((self.x, self.z), "structure reference", key, "");
                 continue;
             };
             for &packed in tag.extract_long_array().unwrap_or_default() {

@@ -6,7 +6,7 @@ use crate::chunk::{
     io::{RegionFile, file_manager::COPYING},
 };
 use pumpkin_config::chunk::AnvilChunkConfig;
-use std::{fs, path::Path, time::Instant};
+use std::{fs, path::Path};
 
 const SPAWN: Vector2<i32> = Vector2::new(0, 0);
 /// In another region file than the spawn chunk.
@@ -87,6 +87,7 @@ async fn fetch(level: &Arc<Level>, pos: Vector2<i32>) -> Option<SyncChunk> {
 }
 
 /// A read that began before the end of an error can still answer the first request.
+#[cfg(unix)]
 async fn fetch_after_error(level: &Arc<Level>, pos: Vector2<i32>) -> Option<SyncChunk> {
     match fetch(level, pos).await {
         None => fetch(level, pos).await,
@@ -404,6 +405,46 @@ async fn a_broken_entity_chunk_is_copied() {
     level.shutdown().await;
 }
 
+/// A chunk whose record does not read counts as one without a record: it has no saved entity, and
+/// the first new entity makes a write. The copy of the broken record comes before that write, and
+/// a later write makes no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_entities_replace_a_broken_record_after_its_copy() {
+    let (pos, other) = (Vector2::new(0, 0), Vector2::new(32, 0));
+    let (folder, entities) = saved_entities(pos, other).await;
+    let region = entities.join("r.0.0.mca");
+    let record = break_first_chunk(&region);
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(pos).await.unwrap();
+    assert!(chunk.data.lock().unwrap().is_empty());
+    assert!(chunk.stored.is_empty() && !chunk.has_snapshot());
+    let copy = kept_records(&region);
+    assert_eq!(copy.len(), 1);
+    assert!(copy[0].1 == record);
+
+    let mut dog = NbtCompound::new();
+    dog.put_string("id", "minecraft:wolf".to_string());
+    dog.put_uuid("UUID", uuid::Uuid::from_u128(7));
+    chunk.data.lock().unwrap().push(dog.clone());
+    for _ in 0..2 {
+        chunk.mark_dirty(true);
+        level.write_entity_chunks(vec![(pos, chunk.clone())]).await;
+        assert!(!chunk.stored.is_empty());
+        let saved = std::iter::once(uuid::Uuid::from_u128(7)).collect();
+        assert!(chunk.stored.holds_any(&saved));
+    }
+    assert!(kept_records(&region) == copy, "the copy changed");
+    drop(chunk);
+    level.shutdown().await;
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(pos).await.unwrap();
+    assert_eq!(*chunk.data.lock().unwrap(), [dog]);
+    assert!(kept_records(&region) == copy, "the copy changed");
+    level.shutdown().await;
+}
+
 /// The reader of refused entities waits as long as their chunk is watched, and a world that closes
 /// waits for its tasks.
 #[cfg(unix)]
@@ -485,7 +526,7 @@ async fn load_beside_a_view(refused: bool) -> Duration {
     tokio::time::sleep(Duration::from_secs(12)).await;
     let mut worst = Duration::ZERO;
     for i in 0..8 {
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let pos = Vector2::new(-300 - i * 30, -300);
         fetch(&level, pos).await;
         worst = worst.max(start.elapsed());

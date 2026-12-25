@@ -1,37 +1,33 @@
 //! The engine side of attachments: saving, the player clone, the initial syncs and the deferred
 //! block entity syncs.
 
-use std::{
-    fs::File,
-    io::{BufReader, BufWriter},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use pumpkin_core::{
     block::entities::BlockEntity,
     entity::{Entity, EntityBase, player::Player},
     plugin::attachments::{
         ATTACHMENT_HOOKS, ATTACHMENTS_NBT_KEY, AttachmentHooks, AttachmentValue, Attachments,
-        new_cell,
+        REPLACED_NBT_KEY, new_cell,
     },
     world::World,
 };
+use pumpkin_data::item_stack::CLIENT_ATTACHMENT;
 use pumpkin_nbt::{
-    compound::NbtCompound,
-    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag},
+    compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes, tag::NbtTag,
 };
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::{
     CURRENT_MC_DATA_VERSION,
     attachments::{CHUNK_ATTACHMENT_CODEC, ChunkAttachmentCodec},
     chunk::ChunkData,
+    data::safe_file::{keep_unreadable, read_gzip_or_old, try_exists_with_old, write_replacing},
 };
 use tracing::error;
 
 use super::{
     AttachmentHolder, sync,
-    types::{ErasedType, TYPES, Types},
+    types::{ErasedType, ReadEntries, TYPES, Types, log_replaced},
 };
 
 struct Hooks;
@@ -42,6 +38,13 @@ static HOOKS: Hooks = Hooks;
 pub(super) fn install() {
     let _ = ATTACHMENT_HOOKS.set(&HOOKS);
     let _ = CHUNK_ATTACHMENT_CODEC.set(&HOOKS);
+    // An item carries saved holder data to a client: only the entries of a type with a
+    // serializer go with it.
+    let _ = CLIENT_ATTACHMENT.set(|name| {
+        types()
+            .and_then(|types| types.by_name(name))
+            .is_some_and(ErasedType::has_serializer)
+    });
 }
 
 fn types() -> Option<&'static Types> {
@@ -59,17 +62,61 @@ fn read_into(slot: &Attachments, holder: &AttachmentHolder<'_>, nbt: &NbtCompoun
     let Some(types) = types() else {
         return;
     };
-    store(slot, types.read_map(holder, nbt));
+    store_read(slot, holder, types, types.read_map(holder, nbt));
 }
 
-fn store(slot: &Attachments, values: Vec<(u32, AttachmentValue)>) {
+fn store_read(
+    slot: &Attachments,
+    holder: &AttachmentHolder<'_>,
+    types: &Types,
+    read: ReadEntries<'_>,
+) {
+    store(slot, holder, types, read.values);
+    if read.unread.is_empty() {
+        return;
+    }
+    let mut replaced = Vec::new();
+    {
+        let mut guard = slot.lock();
+        let map = guard.get_or_insert_with(Box::default);
+        for (name, tag, unreadable) in read.unread {
+            map.unread.keep(name, tag.clone());
+            // A value that is there, of an `EntityConstructing` handler for example, replaces
+            // a saved entry that does not read.
+            if unreadable.is_some_and(|index| map.contains(index)) && map.replace_unread(name) {
+                replaced.push(name);
+            }
+        }
+    }
+    for name in replaced {
+        log_replaced(name, holder);
+    }
+}
+
+fn store(
+    slot: &Attachments,
+    holder: &AttachmentHolder<'_>,
+    types: &Types,
+    values: Vec<(u32, AttachmentValue)>,
+) {
     if values.is_empty() {
         return;
     }
-    let mut guard = slot.lock();
-    let map = guard.get_or_insert_with(Box::default);
-    for (index, value) in values {
-        map.insert(index, new_cell(value));
+    let mut replaced = Vec::new();
+    {
+        let mut guard = slot.lock();
+        let map = guard.get_or_insert_with(Box::default);
+        for (index, value) in values {
+            if let Some(entry) = types.get(index)
+                && map.replace_unread(entry.name())
+            {
+                replaced.push(entry);
+            }
+            map.insert(index, new_cell(value));
+        }
+    }
+    for entry in replaced {
+        log_replaced(entry.name(), holder);
     }
 }
 
@@ -131,56 +178,74 @@ impl AttachmentHooks for Hooks {
         else {
             return;
         };
-        let values = types.read_map(
+        let read = types.read_map(
             &AttachmentHolder::BlockEntity(block_entity.as_ref()),
             attachments,
         );
-        if !values.is_empty() {
-            store(
+        if !read.values.is_empty() || !read.unread.is_empty() {
+            store_read(
                 &world.attachments.block_entity_or_insert(block_entity),
-                values,
+                &AttachmentHolder::BlockEntity(block_entity.as_ref()),
+                types,
+                read,
             );
         }
     }
 
+    fn readable_block_entity(
+        &self,
+        block_entity: &dyn BlockEntity,
+        attachments: &NbtCompound,
+    ) -> Option<NbtCompound> {
+        types()?.readable(&AttachmentHolder::BlockEntity(block_entity), attachments)
+    }
+
     fn load_level(&self, world: &World) {
         let path = level_file(world);
-        let Ok(file) = File::open(&path) else {
+        // A file that does not read is logged and copied there.
+        let Ok(Some(root)) = read_gzip_or_old(&path) else {
             return;
         };
-        match read_gzip_compound_tag(BufReader::new(file)) {
-            Ok(root) => {
-                if let Some(data) = root.get_compound("data") {
-                    read_into(
-                        &world.attachments.level,
-                        &AttachmentHolder::Level(world),
-                        data,
-                    );
-                }
-            }
-            Err(err) => error!("Failed to read {}: {err}", path.display()),
+        if let Some(replaced) = root.get(REPLACED_NBT_KEY) {
+            world.attachments.level.keep_replaced(replaced);
+        }
+        match root.get_compound("data") {
+            Some(data) => read_into(
+                &world.attachments.level,
+                &AttachmentHolder::Level(world),
+                data,
+            ),
+            None => keep_unreadable(&path, &"it has no data compound"),
         }
     }
 
     fn save_level(&self, world: &World) {
         let path = level_file(world);
-        let data = write_slot(&world.attachments.level);
+        let data = world
+            .attachments
+            .level
+            .saved(write_slot(&world.attachments.level));
+        let replaced = world.attachments.level.saved_replaced();
         // `LevelAttachmentsSavedData` is always dirty; a level that never had a saved
         // attachment writes no file.
-        if data.is_none() && !path.exists() {
+        if data.is_none() && replaced.is_none() && matches!(try_exists_with_old(&path), Ok(false)) {
             return;
         }
         let mut root = NbtCompound::new();
-        root.put_compound("data", data.unwrap_or_default());
+        root.put(
+            "data",
+            data.unwrap_or_else(|| NbtTag::Compound(NbtCompound::new())),
+        );
+        if let Some(replaced) = replaced {
+            root.put(REPLACED_NBT_KEY, replaced);
+        }
         root.put_int("DataVersion", CURRENT_MC_DATA_VERSION);
         let write = || -> std::io::Result<()> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let temp = path.with_extension("dat_tmp");
-            write_gzip_compound_tag(root, BufWriter::new(File::create(&temp)?))
-                .map_err(std::io::Error::other)?;
-            std::fs::rename(&temp, &path)
+            let bytes = write_gzip_compound_tag_to_bytes(root).map_err(std::io::Error::other)?;
+            write_replacing(&path, &bytes)
         };
         if let Err(err) = write() {
             error!("Failed to save {}: {err}", path.display());
@@ -194,13 +259,26 @@ impl AttachmentHooks for Hooks {
         let entity = player.get_entity();
         // Pumpkin keeps the player, so the old attachments leave the holder first and the copy
         // handlers see the new player as `NeoForge` shows them the fresh `ServerPlayer`.
-        let Some(old) = entity.attachments.take() else {
+        let Some(mut old) = entity.attachments.take() else {
             return Attachments::default();
         };
-        let cells = old.cells();
+        if was_death {
+            types.forget_not_copied(&mut old.unread);
+        }
+        let cells = old.take_cells();
+        // The saved entries go to the new player before the copy handlers run, so a removal by
+        // one of them holds.
+        if !old.is_bare() {
+            entity.attachments.replace(Some(old));
+        }
         let kept = |entry: &dyn ErasedType| !was_death || entry.copy_on_death();
         let copies = types.copy_map(&cells, &AttachmentHolder::Entity(entity), kept);
-        store(&entity.attachments, copies);
+        store(
+            &entity.attachments,
+            &AttachmentHolder::Entity(entity),
+            types,
+            copies,
+        );
         if !keep_dropped || !was_death {
             return Attachments::default();
         }
@@ -221,12 +299,24 @@ impl AttachmentHooks for Hooks {
         let Some(types) = types() else {
             return;
         };
+        let replaced = to.attachments.lock().as_mut().map_or_else(Vec::new, |map| {
+            types.forget_not_copied(&mut map.unread);
+            types.replace_under_values(map)
+        });
+        for name in replaced {
+            log_replaced(name, &AttachmentHolder::Entity(to));
+        }
         let copies = types.copy_map(
             &from.attachments.cells(),
             &AttachmentHolder::Entity(to),
             |entry| entry.copy_on_death(),
         );
-        store(&to.attachments, copies);
+        store(
+            &to.attachments,
+            &AttachmentHolder::Entity(to),
+            types,
+            copies,
+        );
     }
 
     fn sync_player(&self, player: &Arc<Player>) {

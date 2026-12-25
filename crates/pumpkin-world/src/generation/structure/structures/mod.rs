@@ -65,6 +65,19 @@ pub trait StructurePieceBase: Send + Sync {
     /// after the common ones.
     fn add_additional_save_data(&self, _tag: &mut NbtCompound) {}
 
+    /// Moves the piece to the ground before `place`, for a piece whose vanilla `postProcess`
+    /// reads the heights of every chunk that it reaches. `top_y` gives the first free block above
+    /// `MOTION_BLOCKING_NO_LEAVES`.
+    fn adjust_to_ground(
+        &mut self,
+        _top_y: &dyn Fn(i32, i32) -> i32,
+        _random: &mut RandomGenerator,
+    ) {
+    }
+
+    /// Takes the height of the saved piece, for a piece that finds its height at placement.
+    fn restore_height(&mut self, _min_y: i32) {}
+
     /// Places the blocks for this piece into the chunk.
     fn place(
         &mut self,
@@ -670,7 +683,7 @@ impl StructurePiece {
         let mut props = DispenserLikeProperties::default(&Block::DISPENSER);
         props.facing = facing;
         let state = BlockState::from_id(props.to_state_id(&Block::DISPENSER));
-        chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+        self.add_block(chunk, state, x, y, z, bb);
 
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", "minecraft:dispenser".to_string());
@@ -792,6 +805,10 @@ impl StructurePiecesCollector {
                         pool.pos,
                     );
                 } else {
+                    piece.adjust_to_ground(
+                        &|x, z| cache.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z),
+                        random,
+                    );
                     piece.place(
                         cache.get_center_chunk_mut(),
                         block_registry,
@@ -896,7 +913,52 @@ pub struct StructurePosition {
     pub collector: Arc<Mutex<StructurePiecesCollector>>,
 }
 
+/// The ground under a mansion that was saved with its lowest block at this y.
+struct SavedGround(i32);
+
+impl HeightSampler for SavedGround {
+    fn estimate_height(&mut self, _block_x: i32, _block_z: i32) -> i32 {
+        self.0 + 1
+    }
+}
+
 impl StructurePosition {
+    /// Builds a start with `compute`, at the height that its saved pieces have.
+    pub(crate) fn compute_at_saved_height(
+        saved_height: Option<i32>,
+        structure: pumpkin_data::structures::StructureKeys,
+        height_sampler: &mut dyn HeightSampler,
+        compute: impl FnOnce(&mut dyn HeightSampler) -> Option<Self>,
+    ) -> Option<Self> {
+        let Some(min_y) = saved_height else {
+            return compute(height_sampler);
+        };
+        if structure == pumpkin_data::structures::StructureKeys::Mansion {
+            return compute(&mut SavedGround(min_y));
+        }
+        let position = compute(height_sampler)?;
+        for piece in &mut position
+            .collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pieces
+        {
+            piece.restore_height(min_y);
+        }
+        Some(position)
+    }
+
+    /// The lowest y of the pieces now. A piece can move at its placement.
+    pub(crate) fn min_y(&self) -> Option<i32> {
+        self.collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pieces
+            .iter()
+            .map(|piece| piece.bounding_box().min.y)
+            .min()
+    }
+
     #[must_use]
     pub fn get_bounding_box(&self) -> BlockBox {
         self.collector

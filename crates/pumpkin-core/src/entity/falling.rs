@@ -158,7 +158,7 @@ impl FallingEntity {
             }
         }
         if let Some(reloaded) = block_entity_from_nbt(&merged) {
-            world.add_block_entity(reloaded);
+            world.add_block_entity_from_nbt(reloaded, &merged);
         }
     }
 

@@ -108,9 +108,6 @@ fn transcode_payload(
             if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
                 match ChunkData::from_bytes_to_rewrite(&payload, chunk_pos) {
                     Ok(chunk) => {
-                        if crate::attachments::bytes_hold_attachments(&payload) {
-                            crate::attachments::warn_pump_drop((chunk_pos.x, chunk_pos.y));
-                        }
                         return chunk.internal_to_pump_bytes().map_err(|err| {
                             ChunkWritingError::ChunkSerializingError(err.to_string()).into()
                         });

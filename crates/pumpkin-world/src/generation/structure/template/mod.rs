@@ -241,7 +241,10 @@ pub(crate) fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
             | BlockId::DROPPER
     ) || block
         .id
-        .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+        || block
+            .id
+            .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
 }
 
 #[expect(clippy::too_many_arguments)]

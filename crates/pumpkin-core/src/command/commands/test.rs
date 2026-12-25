@@ -423,6 +423,7 @@ impl CommandExecutor for ResetExecutor {
                 world.get_block_entity(&position).map(|entity| {
                     let mut nbt = NbtCompound::new();
                     entity.write_internal(&mut nbt);
+                    crate::plugin::attachments::write_block_entity(&world, &entity, &mut nbt);
                     (position, nbt)
                 })
             })

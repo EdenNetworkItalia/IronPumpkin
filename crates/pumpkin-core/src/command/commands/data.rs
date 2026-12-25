@@ -310,6 +310,7 @@ impl DataAccessor for BlockDataAccessor {
         if let Some(block_entity) = self.world.get_block_entity(&self.pos) {
             let mut nbt = NbtCompound::new();
             block_entity.write_internal(&mut nbt);
+            crate::plugin::attachments::write_block_entity(&self.world, &block_entity, &mut nbt);
             Ok(nbt)
         } else {
             Err(ERROR_BLOCK_INVALID.create_without_context())
