@@ -406,25 +406,47 @@ fn entity_type_from_nbt(nbt: &NbtCompound) -> Option<&'static EntityType> {
     entity_type
 }
 
+/// Builds an entity from a template: data that can be used again, such as the one of a command.
+///
+/// As in vanilla, a passenger of an absent type is left out. With it, each use would leave one more
+/// inactive record in the world.
 pub fn load_entity(
     entity_type: &'static EntityType,
     position: Vector3<f64>,
     nbt: &NbtCompound,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
-    load_entity_with_passengers(entity_type, position, nbt, world, &|_| true)
+    load_entity_with_passengers(entity_type, position, nbt, world, false, &|_| true)
 }
 
+/// [`load_entity`] with the type that the template names.
+pub(crate) fn load_template_entity(
+    nbt: &NbtCompound,
+    position: Vector3<f64>,
+    world: &Arc<World>,
+) -> Option<Arc<dyn EntityBase>> {
+    Some(load_entity(
+        entity_type_from_nbt(nbt)?,
+        position,
+        nbt,
+        world,
+    ))
+}
+
+/// With `keep_unread`, the entity keeps its passengers of an absent type. Only for saved data that
+/// the entity replaces.
 pub(crate) fn load_entity_with_passengers(
     entity_type: &'static EntityType,
     position: Vector3<f64>,
     nbt: &NbtCompound,
     world: &Arc<World>,
+    keep_unread: bool,
     allowed: &impl Fn(&EntityType) -> bool,
 ) -> Arc<dyn EntityBase> {
     let entity = create_entity(entity_type, position, nbt, world);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
         if let Some(tag) = passenger.extract_compound()
+            && keep_unread
             && crate::content::is_inactive_record(tag)
         {
             crate::content::warn_unregistered_type(tag);
@@ -438,6 +460,7 @@ pub(crate) fn load_entity_with_passengers(
                 entity.get_entity().pos.load(),
                 tag,
                 world,
+                keep_unread,
                 allowed,
             );
             entity
@@ -448,16 +471,19 @@ pub(crate) fn load_entity_with_passengers(
     entity
 }
 
+/// Builds a saved entity, which replaces its record. For a template, see [`load_entity`].
 pub fn load_entity_from_nbt(
     nbt: &NbtCompound,
     position: Vector3<f64>,
     world: &Arc<World>,
 ) -> Option<Arc<dyn EntityBase>> {
-    Some(load_entity(
+    Some(load_entity_with_passengers(
         entity_type_from_nbt(nbt)?,
         position,
         nbt,
         world,
+        true,
+        &|_| true,
     ))
 }
 

@@ -1617,7 +1617,7 @@ impl GameTestWorld for ServerGameTestWorld {
     }
 
     async fn spawn_structure_entity(&self, nbt: &NbtCompound) -> GameTestResult<()> {
-        let Some(root) = crate::entity::r#type::load_entity_from_nbt(
+        let Some(root) = crate::entity::r#type::load_template_entity(
             nbt,
             pumpkin_util::math::vector3::Vector3::default(),
             &self.world,

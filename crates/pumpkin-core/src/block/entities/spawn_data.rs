@@ -22,8 +22,10 @@ pub(super) fn load_spawner_entity(
     let peaceful = world.level_info.load().difficulty == Difficulty::Peaceful;
     let allowed =
         |ty: &EntityType| ty != &EntityType::PLAYER && (!peaceful || ty.allowed_in_peaceful);
-    allowed(ty)
-        .then(|| crate::entity::r#type::load_entity_with_passengers(ty, pos, tag, world, &allowed))
+    // The data stays in the spawner for the next mob.
+    allowed(ty).then(|| {
+        crate::entity::r#type::load_entity_with_passengers(ty, pos, tag, world, false, &allowed)
+    })
 }
 
 #[derive(Clone, Debug, Default)]
