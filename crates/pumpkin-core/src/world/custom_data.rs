@@ -4,12 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
+use pumpkin_data::dimension::Dimension;
 use pumpkin_nbt::{Nbt, compound::NbtCompound};
 use pumpkin_world::data::safe_file::{
     ReadError, read_gzip_or_old, try_exists_with_old, write_replacing,
 };
 use pumpkin_world::level::Level;
-use tracing::error;
+use tracing::{error, info};
 
 use super::World;
 
@@ -18,8 +19,6 @@ const FILE_NAME: &str = "pumpkin_dimension_data.nbt";
 const SHARED_FILE_NAME: &str = "pumpkin_custom_data.nbt";
 /// The name of the shared file after its import.
 const IMPORTED_FILE_NAME: &str = "pumpkin_custom_data.nbt_imported";
-/// The folders of a dimension that hold its own files.
-const DATA_FOLDERS: [&str; 4] = ["region", "entities", "poi", "data"];
 
 fn path(level: &Level) -> PathBuf {
     level.level_folder.dim_folder.join(FILE_NAME)
@@ -49,54 +48,42 @@ fn read_file(path: &Path) -> io::Result<NbtCompound> {
     }
 }
 
-/// The folders of all dimensions on the disk, also of a dimension whose data pack is absent.
-fn dimension_folders(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut folders = vec![root.to_path_buf(), root.join("DIM-1"), root.join("DIM1")];
-    let mut open = vec![root.join("dimensions")];
-    while let Some(folder) = open.pop() {
-        if !folder.try_exists()? {
-            continue;
-        }
-        for entry in std::fs::read_dir(folder)? {
-            let entry = entry?;
-            let is_data = DATA_FOLDERS.iter().any(|name| entry.file_name() == *name);
-            if !is_data && entry.path().is_dir() {
-                open.push(entry.path());
-                folders.push(entry.path());
-            }
-        }
-    }
-    folders.retain(|folder| folder.join("region").is_dir());
-    Ok(folders)
-}
-
-/// Copies the data of the shared file to each dimension that exists and has no file of its own.
-///
-/// The new name of the shared file says that this is done, so a dimension that is added later
-/// starts empty. After a crash before that, the next start goes on.
-fn import_shared(root: &Path) -> io::Result<()> {
+/// Moves the data of the shared file to the overworld. A copy for each dimension would multiply what
+/// it holds, and the file does not say which dimension wrote it. A folder without an overworld
+/// belongs to a world of a plugin, which gets the data. Data that the dimension has already stays.
+/// The shared file keeps its bytes under its new name, which says that this is done.
+fn import_shared(level: &Level) -> io::Result<()> {
+    let root = &level.level_folder.root_folder;
     let shared = root.join(SHARED_FILE_NAME);
     if !shared.try_exists()? {
         return Ok(());
     }
     let data = read_file(&shared)?;
-    if !data.is_empty() {
-        let bytes = encode(data)?;
-        for folder in dimension_folders(root)? {
-            let path = folder.join(FILE_NAME);
-            if !try_exists_with_old(&path)? {
-                write_replacing(&path, &bytes)?;
-            }
-        }
+    let overworld = Level::dimension_folder(root, &Dimension::OVERWORLD);
+    let folder = if overworld.join("region").try_exists()? {
+        &overworld
+    } else {
+        &level.level_folder.dim_folder
+    };
+    let path = folder.join(FILE_NAME);
+    if !data.is_empty() && !try_exists_with_old(&path)? {
+        std::fs::create_dir_all(folder)?;
+        write_replacing(&path, &encode(data)?)?;
     }
-    std::fs::rename(shared, root.join(IMPORTED_FILE_NAME))
+    let imported = root.join(IMPORTED_FILE_NAME);
+    std::fs::rename(shared, &imported)?;
+    info!(
+        "The plugin data that all dimensions shared is in {} now. The old file stays as {}",
+        path.display(),
+        imported.display()
+    );
+    Ok(())
 }
 
 /// The saved data, and the error of the disk that kept it from loading. Nothing may be saved after
 /// an error.
 pub(super) fn load(level: &Level) -> (NbtCompound, Option<(io::ErrorKind, String)>) {
-    let read =
-        import_shared(&level.level_folder.root_folder).and_then(|()| read_file(&path(level)));
+    let read = import_shared(level).and_then(|()| read_file(&path(level)));
     match read {
         Ok(data) => (data, None),
         Err(e) => {

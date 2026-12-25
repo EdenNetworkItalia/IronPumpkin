@@ -928,8 +928,10 @@ async fn plugin_world_data_survives_a_restart_and_a_broken_file() -> TestResult 
     std::fs::remove_file(&file)?;
     std::fs::create_dir(&file)?;
     let unread = world(&dimensions[0]);
-    unread.set_custom_data("plugin", "value", NbtTag::Int(3));
     unread.save().await?;
+    unread.set_custom_data("plugin", "value", NbtTag::Int(3));
+    let failed = unread.save().await.err().ok_or("the change is lost")?;
+    assert!(failed.contains("plugin data"), "{failed}");
     assert!(file.is_dir());
     Ok(())
 }
@@ -944,8 +946,8 @@ fn shared_file(folder: &tempfile::TempDir, value: i32) -> TestResult {
     Ok(())
 }
 
-/// The file that all dimensions shared goes once to the dimensions that exist, in the old and in
-/// the new folders, also to one whose data pack is absent. A later dimension starts empty.
+/// The file that all dimensions shared goes once, and to the overworld only, in the old and in the
+/// new folders: a copy for each dimension would multiply what it holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shared_plugin_data_is_imported_once() -> TestResult {
     let value = |world: &World| world.get_custom_data("plugin", "value");
@@ -971,9 +973,9 @@ async fn the_shared_plugin_data_is_imported_once() -> TestResult {
         assert_eq!(value(&first), Some(NbtTag::Int(7)), "old: {old_layout}");
         first.set_custom_data("plugin", "value", NbtTag::Int(8));
         first.save().await?;
-        assert_eq!(value(&world(&Dimension::THE_NETHER)), Some(NbtTag::Int(7)));
-        assert_eq!(value(&world(&Dimension::THE_END)), None, "added later");
-        assert!(moon.join("pumpkin_dimension_data.nbt").exists());
+        assert_eq!(value(&world(&Dimension::THE_NETHER)), None);
+        assert_eq!(value(&world(&Dimension::THE_END)), None);
+        assert!(!moon.join("pumpkin_dimension_data.nbt").exists());
         assert_eq!(value(&world(&Dimension::OVERWORLD)), Some(NbtTag::Int(8)));
         let imported = folder.path().join("pumpkin_custom_data.nbt_imported");
         assert!(imported.exists(), "the original bytes stay");
@@ -981,39 +983,26 @@ async fn the_shared_plugin_data_is_imported_once() -> TestResult {
     Ok(())
 }
 
-/// The server crashed after the import to one dimension, which has newer data since.
-#[cfg(unix)]
+/// The server crashed after the import and before the new name of the shared file: the overworld
+/// keeps its newer data. The folder of a plugin world without an overworld gives it to that world.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_import_of_plugin_data_goes_on_after_a_crash() -> TestResult {
-    use std::os::unix::fs::PermissionsExt;
-
+async fn an_import_of_plugin_data_keeps_newer_data() -> TestResult {
+    let value = |world: &World| world.get_custom_data("plugin", "value");
     let folder = tempfile::tempdir()?;
     let world =
         |dimension: &Dimension| test_support::world_in_dimension(&folder, dimension.clone());
     let overworld = world(&Dimension::OVERWORLD);
+    std::fs::create_dir_all(overworld.level.level_folder.dim_folder.join("region"))?;
     overworld.set_custom_data("plugin", "value", NbtTag::Int(8));
     overworld.save().await?;
-    let nether = world(&Dimension::THE_NETHER);
-    let nether = nether.level.level_folder.dim_folder.clone();
     shared_file(&folder, 7)?;
-
-    // The disk does not write to the second dimension: nothing says that the import is done.
-    let blocked = nether.join("pumpkin_dimension_data.nbt");
-    let shared = folder.path().join("pumpkin_custom_data.nbt");
-    let mode = std::fs::metadata(&nether)?.permissions();
-    std::fs::set_permissions(&nether, std::fs::Permissions::from_mode(0o555))?;
-    if std::fs::write(nether.join("probe"), b"").is_err() {
-        let failed = world(&Dimension::OVERWORLD);
-        assert!(failed.custom_data_error().is_some());
-        assert!(shared.exists());
-    }
-    std::fs::set_permissions(&nether, mode)?;
-    assert!(!blocked.exists());
-
-    let value = |world: &World| world.get_custom_data("plugin", "value");
+    assert_eq!(value(&world(&Dimension::THE_NETHER)), None);
     assert_eq!(value(&world(&Dimension::OVERWORLD)), Some(NbtTag::Int(8)));
-    assert_eq!(value(&world(&Dimension::THE_NETHER)), Some(NbtTag::Int(7)));
-    assert!(!shared.exists());
+
+    let arena = tempfile::tempdir()?;
+    shared_file(&arena, 7)?;
+    let end = test_support::world_in_dimension(&arena, Dimension::THE_END);
+    assert_eq!(value(&end), Some(NbtTag::Int(7)));
     Ok(())
 }
 
