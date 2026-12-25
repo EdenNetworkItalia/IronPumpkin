@@ -2868,6 +2868,20 @@ impl World {
         block_entities
     }
 
+    /// Handles the queued packets of the players of this world, several players at once. Two of
+    /// them can use one block or one entity at the same time, so a use takes its source in one
+    /// step before it gives its result: [`Self::change_used_block`], [`Self::claim_block`],
+    /// [`Self::discard_entity`].
+    pub(crate) fn process_player_packets(&self) {
+        self.players
+            .load()
+            .par_iter()
+            .for_each(|player| player.process_inbound_packets(self));
+        for player in self.players_in_credits.load().iter() {
+            player.process_inbound_packets(self);
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
@@ -2880,12 +2894,7 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        self.players.load().par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
-        for player in self.players_in_credits.load().iter() {
-            player.process_inbound_packets();
-        }
+        self.process_player_packets();
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
         self.handling_tick.store(true, Ordering::Relaxed);
@@ -2935,6 +2944,9 @@ impl World {
 
         let tick_events = TickEventHandlers::read(server);
         let t_players = std::time::Instant::now();
+        for player in players.iter() {
+            player.tick_game_mode();
+        }
         players.par_iter().for_each(|player| {
             player.tick_with_events(server, tick_events);
         });

@@ -643,7 +643,7 @@ type Peer = TCPNetworkDecoder<tokio::io::BufReader<tokio::net::TcpStream>>;
 /// Sends the block change ack of `player` and reads its packets until the ack. Returns the
 /// state ids of the block updates at `pos` before the ack, and the acked sequence.
 fn block_updates_until_ack(player: &Player, peer: &mut Peer, pos: BlockPos) -> (Vec<u16>, i32) {
-    player.process_inbound_packets();
+    player.process_inbound_packets(&player.world());
     support::RUNTIME.block_on(async {
         let mut updates = Vec::new();
         loop {
@@ -929,7 +929,7 @@ fn use_item_on(player: &Arc<Player>, packet: &SUseItemOn) {
 /// Sends the block change ack of `player` and reads its packets until the ack. Returns the
 /// slots of the `CSetPlayerInventory` packets before the ack.
 fn slot_updates_until_ack(player: &Player, peer: &mut Peer) -> Vec<i32> {
-    player.process_inbound_packets();
+    player.process_inbound_packets(&player.world());
     support::RUNTIME.block_on(async {
         let mut slots = Vec::new();
         loop {

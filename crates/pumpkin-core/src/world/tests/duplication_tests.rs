@@ -6,6 +6,7 @@ use crate::entity::{
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
+use pumpkin_protocol::RawPacket;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -59,6 +60,35 @@ async fn an_item_taken_during_the_unload_of_its_chunk_is_not_saved_too()
         .len();
     world.level.shutdown().await;
     assert_eq!((taken, records), if taken == 0 { (0, 1) } else { (64, 0) });
+    Ok(())
+}
+
+/// A player who changed worlds belongs to the tick of the new world: the old one, whose tick can
+/// run at the same time, leaves the packets.
+#[tokio::test]
+async fn the_packets_of_a_player_wait_for_the_tick_of_its_world()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let server = test_support::server(&folders[0]).await?;
+    let new = server
+        .worlds
+        .load()
+        .first()
+        .cloned()
+        .ok_or("no overworld")?;
+    let old = test_support::world(&folders[1]);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &new, "Traveller")?;
+    player.inbound_packets.push(RawPacket {
+        id: -1,
+        payload: Vec::new().into(),
+    });
+
+    player.process_inbound_packets(&old);
+    assert_eq!(player.inbound_packets.len(), 1);
+    player.process_inbound_packets(&new);
+    assert_eq!(player.inbound_packets.len(), 0);
+    old.level.shutdown().await;
+    server.shutdown().await;
     Ok(())
 }
 

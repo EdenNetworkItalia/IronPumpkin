@@ -1770,3 +1770,33 @@ fn a_refused_entity_leaves_its_item_in_the_hand() {
     }
     assert!(lost.is_empty(), "(item, left of 1): {lost:?}");
 }
+
+/// Two worlds tick at the same time, and a player can change from one to the other. While one
+/// thread handles the packets of a player, another one leaves them alone.
+#[test]
+fn one_thread_at_a_time_handles_the_packets_of_a_player() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_800, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    set(pos, Block::TORCH.default_state.id);
+    let (player, _peer) = support::player_with_peer("Traveller", NegotiatedState::default());
+    place_player(&player, pos);
+    let left = Arc::new(Mutex::new(None));
+    let seen = left.clone();
+    on::<BlockDropItemEvent, _>(move |event| {
+        if event.block_pos != pos {
+            return;
+        }
+        let traveller = support::world().get_player_by_name("Traveller").unwrap();
+        let before = traveller.inbound_packets.len();
+        std::thread::scope(|scope| {
+            scope.spawn(|| traveller.process_inbound_packets(&support::world()));
+        });
+        *seen.lock().unwrap() = Some((before, traveller.inbound_packets.len()));
+    });
+    let players = [player.clone(), player.clone()];
+    start_digging(&players, pos);
+    player.process_inbound_packets(&support::world());
+    assert_eq!(*left.lock().unwrap(), Some((1, 1)), "(queued, left)");
+}

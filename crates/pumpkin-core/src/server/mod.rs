@@ -2144,11 +2144,9 @@ impl Server {
 
             let players = world.players.load();
             let tick_events = TickEventHandlers::read(self);
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            for player in world.players_in_credits.load().iter() {
-                player.process_inbound_packets();
+            world.process_player_packets();
+            for player in players.iter() {
+                player.tick_game_mode();
             }
             players.par_iter().for_each(|player| {
                 player.tick_with_events(self, tick_events);

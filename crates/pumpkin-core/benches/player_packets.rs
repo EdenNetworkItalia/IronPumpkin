@@ -1,0 +1,267 @@
+//! The packet phase of one world tick, with the players one after another as `World::tick` runs
+//! it and with all of them in parallel. 200 players move, look and swing, once all in one place
+//! and once in groups of ten that do not see each other, and once they move without a swing.
+//! 50 players break and place a torch.
+//!
+//! `cargo bench -p pumpkin-core --bench player_packets` prints the times of each phase. With
+//! `-- moves`, `-- near`, `-- far` or `-- builders` only that group runs.
+#![expect(
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    reason = "a bench stops on a setup failure and prints its result"
+)]
+
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use pumpkin_core::{
+    entity::{EntityBase, item::ItemEntity, player::Player},
+    net::java::neoforge::NegotiatedState,
+};
+use pumpkin_data::{Block, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
+use pumpkin_inventory::Inventory;
+use pumpkin_protocol::{
+    RawPacket,
+    java::server::play::{SPlayerAction, SPlayerPositionRotation, SSwingArm, SUseItemOn},
+    packet::MultiVersionJavaPacket,
+};
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::world::BlockFlags;
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use tokio::io::AsyncReadExt;
+
+const WARM_UP: usize = 20;
+const TICKS: usize = 80;
+const FLOOR: i32 = 100;
+
+fn load_chunk(pos: BlockPos) {
+    let world = support::world();
+    let chunk = pos.chunk_position();
+    let mut loading = world.level.chunk_loading.lock().unwrap();
+    loading.add_force_ticket(chunk);
+    loading.send_change();
+    drop(loading);
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Joins a player who stands on a stone floor at `pos`. A task reads what the server sends.
+fn join(name: &str, pos: BlockPos) -> Arc<Player> {
+    let (player, mut peer) = support::player_with_peer(name, NegotiatedState::default());
+    support::server().runtime.spawn(async move {
+        let mut buffer = vec![0; 64 * 1024];
+        while peer.read(&mut buffer).await.is_ok_and(|read| read > 0) {}
+    });
+    let world = support::world();
+    for x in -1..=2 {
+        for z in -1..=1 {
+            let floor = pos.add(x, -1, z);
+            load_chunk(floor);
+            world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
+        }
+    }
+    player.set_client_loaded(true);
+    player.get_entity().set_pos(pos.to_f64());
+    player
+}
+
+fn queue(player: &Player, id: i32, payload: Vec<u8>) {
+    player.inbound_packets.push(RawPacket {
+        id,
+        payload: payload.into(),
+    });
+}
+
+fn position(pos: BlockPos) -> [u8; 8] {
+    let [x, y, z] = [pos.0.x, pos.0.y, pos.0.z].map(i64::from);
+    (((x & 0x3FF_FFFF) << 38) | ((z & 0x3FF_FFFF) << 12) | (y & 0xFFF)).to_be_bytes()
+}
+
+fn queue_move(player: &Player, home: BlockPos, tick: usize) {
+    let step = if tick.is_multiple_of(2) { 0.1 } else { -0.1 };
+    let pos = home.to_f64();
+    let mut payload = Vec::new();
+    for value in [pos.x + 0.5 + step, pos.y, pos.z + 0.5] {
+        payload.extend_from_slice(&value.to_be_bytes());
+    }
+    let yaw = (tick % 36) as f32 * 10.0;
+    payload.extend_from_slice(&yaw.to_be_bytes());
+    payload.extend_from_slice(&0.0f32.to_be_bytes());
+    payload.push(1);
+    queue(
+        player,
+        SPlayerPositionRotation::to_id(CURRENT_MC_VERSION),
+        payload,
+    );
+}
+
+fn queue_move_and_swing(player: &Player, home: BlockPos, tick: usize) {
+    queue_move(player, home, tick);
+    queue(player, SSwingArm::to_id(CURRENT_MC_VERSION), vec![0]);
+}
+
+/// Breaks the torch beside the player and places it again.
+fn queue_break_and_place(player: &Player, home: BlockPos) {
+    let torch = home.add(1, 0, 0);
+    let mut dig = vec![0];
+    dig.extend_from_slice(&position(torch));
+    dig.extend_from_slice(&[1, 1]);
+    queue(player, SPlayerAction::to_id(CURRENT_MC_VERSION), dig);
+    let mut place = vec![0];
+    place.extend_from_slice(&position(torch.down()));
+    place.push(1);
+    for value in [0.5f32, 1.0, 0.5] {
+        place.extend_from_slice(&value.to_be_bytes());
+    }
+    place.extend_from_slice(&[0, 0, 2]);
+    queue(player, SUseItemOn::to_id(CURRENT_MC_VERSION), place);
+}
+
+fn report(name: &str, mut times: Vec<Duration>) {
+    times.sort_unstable();
+    let mean = times.iter().sum::<Duration>() / times.len() as u32;
+    println!(
+        "{name:<44} mean {mean:>10.1?}  p50 {:>10.1?}  p99 {:>10.1?}",
+        times[times.len() / 2],
+        times[times.len() * 99 / 100],
+    );
+}
+
+/// Times the packets and the mining tick of `players`, in parallel and one after another.
+fn measure(
+    name: &str,
+    players: &[(Arc<Player>, BlockPos)],
+    work: impl Fn(&Player, BlockPos, usize),
+) {
+    let server = support::server();
+    let world = support::world();
+    for parallel in [true, false] {
+        let (mut packets, mut mining) = (Vec::new(), Vec::new());
+        for tick in 0..WARM_UP + TICKS {
+            for (player, home) in players {
+                work(player, *home, tick);
+            }
+            let (packet_time, mining_time) = server.simulation_pool.install(|| {
+                let start = Instant::now();
+                if parallel {
+                    players
+                        .par_iter()
+                        .for_each(|(player, _)| player.process_inbound_packets(&world));
+                } else {
+                    for (player, _) in players {
+                        player.process_inbound_packets(&world);
+                    }
+                }
+                let packet_time = start.elapsed();
+                let start = Instant::now();
+                if parallel {
+                    players
+                        .par_iter()
+                        .for_each(|(player, _)| player.tick_game_mode());
+                } else {
+                    for (player, _) in players {
+                        player.tick_game_mode();
+                    }
+                }
+                (packet_time, start.elapsed())
+            });
+            assert!(
+                players.iter().all(|(player, _)| !player.client.closed()),
+                "a player left"
+            );
+            for entity in world.entities.load().iter() {
+                if entity.cast_any().is::<ItemEntity>() {
+                    entity.get_entity().remove();
+                }
+            }
+            // Sends the block updates and moves the trackers, outside the measured time.
+            world.tick(server);
+            if tick >= WARM_UP {
+                packets.push(packet_time);
+                mining.push(mining_time);
+            }
+        }
+        let mode = if parallel { "parallel" } else { "serial" };
+        report(&format!("{name}, packets, {mode}"), packets);
+        report(&format!("{name}, mining tick, {mode}"), mining);
+    }
+    for (player, _) in players {
+        support::RUNTIME.block_on(world.remove_player(player, false));
+    }
+}
+
+fn join_in_one_place(name: &str) -> Vec<(Arc<Player>, BlockPos)> {
+    (0..200)
+        .map(|index| {
+            let home = BlockPos::new(8 + index % 20 * 4, FLOOR, 8 + index / 20 * 4);
+            (join(&format!("{name}{index}"), home), home)
+        })
+        .collect()
+}
+
+fn moves() {
+    let players = join_in_one_place("Mover");
+    measure("200 movers in one place, no swing", &players, queue_move);
+}
+
+fn near() {
+    let players = join_in_one_place("Near");
+    measure("200 movers in one place", &players, queue_move_and_swing);
+}
+
+fn far() {
+    let far: Vec<_> = (0..200)
+        .map(|index| {
+            let home = BlockPos::new(2_000 + index / 10 * 400 + index % 10 * 4, FLOOR, 8);
+            (join(&format!("Far{index}"), home), home)
+        })
+        .collect();
+    measure("200 movers in groups of 10", &far, queue_move_and_swing);
+}
+
+fn builders() {
+    let builders: Vec<_> = (0..50)
+        .map(|index| {
+            let home = BlockPos::new(20_008 + index % 10 * 6, FLOOR, 8 + index / 10 * 6);
+            let player = join(&format!("Builder{index}"), home);
+            support::world().set_block_state(
+                &home.add(1, 0, 0),
+                Block::TORCH.default_state.id,
+                BlockFlags::empty(),
+            );
+            (player, home)
+        })
+        .collect();
+    measure("50 who break and place", &builders, |player, home, _| {
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(64, &Item::TORCH));
+        queue_break_and_place(player, home);
+    });
+}
+
+fn main() {
+    let chosen: Vec<String> = std::env::args().skip(1).collect();
+    let groups: [(&str, fn()); 4] = [
+        ("moves", moves),
+        ("near", near),
+        ("far", far),
+        ("builders", builders),
+    ];
+    let any = groups
+        .iter()
+        .any(|(name, _)| chosen.iter().any(|arg| arg == name));
+    for (name, run) in groups {
+        if !any || chosen.iter().any(|arg| arg == name) {
+            run();
+        }
+    }
+}

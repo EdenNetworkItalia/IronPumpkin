@@ -875,6 +875,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
+    /// Held while a thread handles the packets of this player.
+    packet_guard: Mutex<()>,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1230,6 +1232,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            packet_guard: Mutex::new(()),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -3673,8 +3676,22 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
+    /// Handles the queued packets, a limited number in each tick.
+    ///
+    /// `world` is the world whose tick runs this. A player who changed worlds since belongs to the
+    /// tick of the new one, and its packets wait for that: two worlds tick at the same time.
+    pub fn process_inbound_packets(&self, world: &World) {
         const MAX_PACKETS_PER_TICK: usize = 64;
+
+        let _handling = match self.packet_guard.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let in_world = || std::ptr::eq(Arc::as_ptr(&self.world()), world);
+        if !in_world() {
+            return;
+        }
 
         // Both callers run this after the world's block-update flush. Acknowledge the previous
         // tick's predictions here so Java clients receive the authoritative block states before
@@ -3701,7 +3718,9 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        while in_world()
+            && let Some(mut packet) = self.inbound_packets.pop()
+        {
             if self.client.closed() {
                 break;
             }
@@ -3789,7 +3808,57 @@ impl Player {
     }
 
     pub fn tick(&self, server: &Server) {
+        self.tick_game_mode();
         self.tick_with_events(server, TickEventHandlers::read(server));
+    }
+
+    /// Vanilla `ServerPlayerGameMode.tick`, the first step of the player tick. It breaks blocks,
+    /// so the world runs it for one player after another, before the parallel player ticks.
+    pub fn tick_game_mode(&self) {
+        self.tick_counter.fetch_add(1, Ordering::Relaxed);
+        if self.living_entity.health.load() <= 0.0 {
+            self.reset_mining();
+        }
+
+        if self.has_delayed_destroy.load(Ordering::Relaxed)
+            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            p.tick_delayed_destroy();
+        } else if self.mining.load(Ordering::Relaxed)
+            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            let pos = *p
+                .mining_pos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let world = p.world();
+            let state = world.get_block_state(&pos);
+            // Is the block broken?
+            if state.is_air() {
+                p.stop_mining();
+            } else {
+                let start = p.start_mining_time.load(Ordering::Relaxed);
+                let finished = p.continue_mining(pos, &world, state, start);
+                // Vanilla ServerPlayerGameMode.tick: since 26.3 the server drives the mining
+                // particles, and every 4th tick also the hit sound, for everyone incl. the miner.
+                let event = if (p.tick_counter.load(Ordering::Relaxed) - start) % 4 == 0 {
+                    pumpkin_data::world::WorldEvent::ParticlesAndSoundDestroyProgress
+                } else {
+                    pumpkin_data::world::WorldEvent::ParticlesDestroyProgress
+                };
+                world.sync_world_event(
+                    event,
+                    pos,
+                    i32::from(p.mining_face.load(Ordering::Relaxed)),
+                );
+                if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
+                    p.stop_mining();
+                    if !p.break_block(&world, &pos) {
+                        p.sync_block_state(&world, pos);
+                    }
+                }
+            }
+        }
     }
 
     /// Ticks the player with the tick event handlers that the world tick read once. Inbound
@@ -4143,7 +4212,6 @@ impl Player {
         }
 
         self.try_bedrock_spawn();
-        self.tick_counter.fetch_add(1, Ordering::Relaxed);
         self.living_entity
             .entity
             .tick_count
@@ -4178,49 +4246,6 @@ impl Player {
             }
         }
 
-        if self.living_entity.health.load() <= 0.0 {
-            self.reset_mining();
-        }
-
-        if self.has_delayed_destroy.load(Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            p.tick_delayed_destroy();
-        } else if self.mining.load(Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            let pos = *p
-                .mining_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let world = p.world();
-            let state = world.get_block_state(&pos);
-            // Is the block broken?
-            if state.is_air() {
-                p.stop_mining();
-            } else {
-                let start = p.start_mining_time.load(Ordering::Relaxed);
-                let finished = p.continue_mining(pos, &world, state, start);
-                // Vanilla ServerPlayerGameMode.tick: since 26.3 the server drives the mining
-                // particles, and every 4th tick also the hit sound, for everyone incl. the miner.
-                let event = if (p.tick_counter.load(Ordering::Relaxed) - start) % 4 == 0 {
-                    pumpkin_data::world::WorldEvent::ParticlesAndSoundDestroyProgress
-                } else {
-                    pumpkin_data::world::WorldEvent::ParticlesDestroyProgress
-                };
-                world.sync_world_event(
-                    event,
-                    pos,
-                    i32::from(p.mining_face.load(Ordering::Relaxed)),
-                );
-                if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                    p.stop_mining();
-                    if !p.break_block(&world, &pos) {
-                        p.sync_block_state(&world, pos);
-                    }
-                }
-            }
-        }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
 
         self.living_entity.tick(self, server);

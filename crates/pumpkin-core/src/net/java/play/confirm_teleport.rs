@@ -1017,7 +1017,7 @@ mod view_tests {
             );
             received_packets(&player, &mut decoder).await?;
             player.sync_block_state(&world, pos);
-            player.process_inbound_packets();
+            player.process_inbound_packets(&player.world());
             let packets = received_packets(&player, &mut decoder).await?;
             resent.push((block.name, packets.iter().any(|(packet, _)| *packet == id)));
         }
