@@ -276,6 +276,8 @@ pub struct ProtoChunk {
     /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
     pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    /// The state of [`Self::take_region_random`] after its last user.
+    region_random: Option<RandomGenerator>,
     /// Vanilla `ProtoChunk.postProcessing`: the full chunk takes the marks.
     pub post_processing: crate::chunk::post_processing::PostProcessing,
     pub sky_light_height: u32,
@@ -625,6 +627,7 @@ impl ProtoChunk {
             packed_structure_references: FxHashMap::default(),
             saved_structure_data: None,
             unread_structures: NbtCompound::new(),
+            region_random: None,
             height,
             bottom_y,
             generation_height,
