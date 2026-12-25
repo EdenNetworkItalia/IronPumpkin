@@ -23,6 +23,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+use crate::result_take::finish_take;
 use crate::screen_handler::InventoryPlayer;
 
 use crate::inventory::Inventory;
@@ -101,8 +102,10 @@ pub trait Slot: Send + Sync {
     /// Sets the stack with previous stack reference.
     ///
     /// Some slots (like armor) need to know the previous stack for callbacks.
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
+    fn set_stack_prev(&self, _stack: ItemStack, _previous_stack: ItemStack) {
+        // The take emptied the slot already. A write here deletes what another thread put into the
+        // slot since then.
+        self.mark_dirty();
     }
 
     /// Sets the stack without calling callbacks.
@@ -112,21 +115,82 @@ pub trait Slot: Send + Sync {
         self.mark_dirty();
     }
 
-    /// Puts `new` in this slot when `is_old` holds for the stack there, in one step that no other
-    /// thread can cut in two. Returns whether it did.
-    fn exchange_stack(&self, is_old: &dyn Fn(&ItemStack) -> bool, new: &ItemStack) -> bool {
-        let update = &mut |stack: &mut ItemStack| {
-            let is_same = is_old(stack);
-            if is_same {
-                *stack = new.clone();
-            }
-            is_same
-        };
+    /// Runs `update` on the stack of this slot, in one step that no other thread can cut in two.
+    /// `true` from `update` keeps its change. Returns whether it did.
+    fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         let changed = self.get_inventory().update_stack(self.get_index(), update);
         if changed {
             self.mark_dirty();
         }
         changed
+    }
+
+    /// Puts `new` in this slot when `is_old` holds for the stack there, in one step. Returns
+    /// whether it did.
+    fn exchange_stack(&self, is_old: &dyn Fn(&ItemStack) -> bool, new: &ItemStack) -> bool {
+        self.update_stack(&mut |stack| {
+            let is_same = is_old(stack);
+            if is_same {
+                *stack = new.clone();
+            }
+            is_same
+        })
+    }
+
+    /// Takes up to `count` items out of this slot, in one step, when it still holds the item and
+    /// the components of `kind`.
+    fn take_matching(&self, kind: &ItemStack, count: u8) -> ItemStack {
+        let mut taken = ItemStack::EMPTY.clone();
+        self.update_stack(&mut |stack| {
+            if stack.are_items_and_components_equal(kind) {
+                taken = stack.split(count);
+            }
+            !taken.is_empty()
+        });
+        taken
+    }
+
+    /// Puts `stack` in this slot and takes the stack that was there, in one step, when the slot
+    /// still holds the item and the components of `expected`. Returns whether it did.
+    fn swap_stack(&self, expected: &ItemStack, stack: &mut ItemStack) -> bool {
+        self.update_stack(&mut |held| {
+            let is_same = held.are_items_and_components_equal(expected);
+            if is_same {
+                std::mem::swap(held, stack);
+            }
+            is_same
+        })
+    }
+
+    /// Moves up to `count` items of `stack` into this slot, in one step, as far as the slot is
+    /// empty or holds the same item. The rest stays in `stack`. Returns the number that moved.
+    ///
+    /// The caller checks [`Slot::can_insert`].
+    fn put_in(&self, stack: &mut ItemStack, count: u8) -> u8 {
+        if stack.is_empty() {
+            return 0;
+        }
+        let max = self.get_max_item_count_for_stack(stack);
+        let mut moved = 0;
+        self.update_stack(&mut |held| {
+            if !held.is_empty() && !held.are_items_and_components_equal(stack) {
+                return false;
+            }
+            moved = count
+                .min(stack.item_count)
+                .min(max.saturating_sub(held.item_count));
+            if moved == 0 {
+                return false;
+            }
+            if held.is_empty() {
+                *held = stack.split(moved);
+            } else {
+                stack.decrement(moved);
+                held.increment(moved);
+            }
+            true
+        });
+        moved
     }
 
     /// Marks this slot as changed.
@@ -205,13 +269,10 @@ pub trait Slot: Send + Sync {
     ///
     /// Mojang name: `safeTake`
     fn safe_take(&self, min: u8, max: u8, player: &dyn InventoryPlayer) -> ItemStack {
-        let stack = self.try_take_stack_range(min, max, player);
-
-        if let Some(stack) = &stack {
-            self.on_take_item(player, stack);
-        }
-
-        stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
+        self.try_take_stack_range(min, max, player).map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |taken| finish_take(player, self, taken),
+        )
     }
 
     /// Inserts a stack into this slot.
@@ -227,26 +288,9 @@ pub trait Slot: Send + Sync {
     /// Returns any leftover items.
     fn insert_stack_count(&self, mut stack: ItemStack, count: u8) -> ItemStack {
         if !stack.is_empty() && self.can_insert(&stack) {
-            let mut stack_self = self.get_stack();
-            let min_count = count
-                .min(stack.item_count)
-                .min(self.get_max_item_count_for_stack(&stack) - stack_self.item_count);
-
-            if min_count != 0 {
-                if stack_self.is_empty() {
-                    self.set_stack(stack.split(min_count));
-                } else if stack.are_items_and_components_equal(&stack_self) {
-                    stack.decrement(min_count);
-                    stack_self.increment(min_count);
-                    self.set_stack(stack_self);
-                }
-            }
+            self.put_in(&mut stack, count);
         }
-        if stack.is_empty() {
-            ItemStack::EMPTY.clone()
-        } else {
-            stack
-        }
+        stack
     }
 }
 
@@ -368,10 +412,6 @@ impl Slot for ArmorSlot {
             }
             _ => true,
         }
-    }
-
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
     }
 
     fn mark_dirty(&self) {

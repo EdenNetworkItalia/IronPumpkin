@@ -743,12 +743,12 @@ fn a_creative_client_that_sends_back_what_it_got_does_not_change_the_stack() {
         ),
     ] {
         let mut current = with_component(name, value);
-        current.item_count = 5;
+        current.set_count(5);
         for ids in [ContentIds::Real, ContentIds::Display] {
             let mut incoming = send(&current).unwrap();
             assert!(!incoming.are_equal(&current), "{value}");
             for count in [5, 2] {
-                incoming.item_count = count;
+                incoming.set_count(count);
                 let kept =
                     ItemStackSerializer::restore_from_client(&current, &incoming, ids).unwrap();
                 assert_eq!(kept.item_count, count);

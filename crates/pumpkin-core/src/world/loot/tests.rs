@@ -640,7 +640,7 @@ async fn enchanted_count_uses_the_attackers_allowed_equipment_and_float_rounding
         .equipment
         .get_mut(&EquipmentSlot::MAIN_HAND)
         .unwrap()
-        .item_count = 0;
+        .set_count(0);
     assert!(generate_dynamic_loot_with_context(&table, 0, &params).is_empty());
 }
 

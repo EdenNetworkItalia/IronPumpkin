@@ -177,6 +177,7 @@ impl CrafterBlock {
                 }
                 result_stack = event.result;
             }
+            let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
 
             // The ingredients leave the grid before the result appears. A handler can have
             // changed the grid: then the crafter makes nothing.
@@ -199,7 +200,6 @@ impl CrafterBlock {
             crafter.mark_dirty();
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
-            let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
             let center_pos = pos.to_centered_f64();
             let players = world.players.load();
             for player in players.iter() {
@@ -264,7 +264,7 @@ impl CrafterBlock {
                 if inserted == 0 {
                     break;
                 }
-                stack.item_count -= inserted.min(stack.item_count);
+                stack.decrement(inserted);
             }
         } else if let Some(ContainerOrHandler::Container(target_inv)) = found {
             let max_stack = target_inv
@@ -273,18 +273,18 @@ impl CrafterBlock {
             let is_crafter = target_inv.as_any().is::<CrafterBlockEntity>();
             if is_crafter || stack.item_count > max_stack {
                 while !stack.is_empty() {
-                    let one_item = stack.split(1);
+                    let one_item = stack.copy_with_count(1);
                     if !HopperBlockEntity::add_item(
                         Some(crafter),
                         target_inv.as_ref(),
-                        one_item.clone(),
+                        one_item,
                         Some(opposite_dir),
                     )
                     .is_empty()
                     {
-                        stack.item_count += one_item.item_count;
                         break;
                     }
+                    stack.decrement(1);
                 }
             } else {
                 while !stack.is_empty() {

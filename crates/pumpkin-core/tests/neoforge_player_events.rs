@@ -1799,25 +1799,44 @@ fn anvil(player: &Player) -> Arc<SimpleInventory> {
     inventory
 }
 
+/// What the handler of `cancel_anvil_craft_event_pre` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnvilCancel {
+    No,
+    Yes,
+    /// The handler uses the sword and one diamond, and puts the other two back.
+    WithRest,
+    /// As `WithRest`, and the handler closes the anvil.
+    WithRestAndClose,
+}
+
 #[test]
 fn cancel_anvil_craft_event_pre() {
     let _serial = support::serial();
     let player = support::player("AnvilCrafter");
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(Mutex::new(AnvilCancel::No));
     let seen = log();
-    let (cancel_flag, pre, post) = (cancel.clone(), seen.clone(), seen.clone());
+    let (mode, pre, post) = (cancel.clone(), seen.clone(), seen.clone());
     on::<AnvilCraftEventPre, _>(move |event| {
-        if named(&event.player, "AnvilCrafter") {
-            push(
-                &pre,
-                format!(
-                    "pre {} {} {}",
-                    event.left.item.registry_key,
-                    event.right.item_count,
-                    event.output.item.registry_key
-                ),
-            );
-            event.set_cancelled(cancel_flag.load(Ordering::Relaxed));
+        if !named(&event.player, "AnvilCrafter") {
+            return;
+        }
+        push(
+            &pre,
+            format!(
+                "pre {} {} {}",
+                event.left.item.registry_key,
+                event.right.item_count,
+                event.output.item.registry_key
+            ),
+        );
+        let mode = *mode.lock().unwrap();
+        event.set_cancelled(mode != AnvilCancel::No);
+        if matches!(mode, AnvilCancel::WithRest | AnvilCancel::WithRestAndClose) {
+            event.new_right = event.right.copy_with_count(2);
+        }
+        if mode == AnvilCancel::WithRestAndClose {
+            event.player.close_handled_screen();
         }
     });
     on::<AnvilCraftEventPost, _>(move |event| {
@@ -1826,26 +1845,49 @@ fn cancel_anvil_craft_event_pre() {
         }
     });
 
-    // The first click computes the result, the second takes it.
-    let inventory = anvil(&player);
-    click(&player, 1, 2);
-    click(&player, 1, 2);
-    assert!(inventory.get_stack(0).is_empty(), "the take used the sword");
-    assert_eq!(
-        entries(&seen),
-        ["pre diamond_sword 3 diamond_sword", "post 3"]
-    );
+    // The swords on the cursor, the diamonds left in the anvil, the swords and the diamonds in the
+    // inventory.
+    let cases = [
+        (AnvilCancel::No, [1, 0, 0, 0]),
+        (AnvilCancel::Yes, [1, 0, 0, 0]),
+        (AnvilCancel::WithRest, [1, 2, 0, 0]),
+        (AnvilCancel::WithRestAndClose, [0, 0, 1, 2]),
+    ];
+    for (mode, expected) in cases {
+        *cancel.lock().unwrap() = mode;
+        seen.lock().unwrap().clear();
+        for slot in 0..36 {
+            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        }
+        // The first click computes the result, the second takes it.
+        let inventory = anvil(&player);
+        let screen = player.current_screen_handler.lock().unwrap().clone();
+        click(&player, 1, 2);
+        let before = levels(&player);
+        click(&player, 1, 2);
 
-    seen.lock().unwrap().clear();
-    cancel.store(true, Ordering::Relaxed);
-    let inventory = anvil(&player);
-    click(&player, 1, 2);
-    click(&player, 1, 2);
-    assert!(
-        !inventory.get_stack(0).is_empty(),
-        "a cancel leaves the inputs"
-    );
-    assert_eq!(entries(&seen), ["pre diamond_sword 3 diamond_sword"]);
+        assert!(inventory.get_stack(0).is_empty(), "the take used the sword");
+        let cursor = screen.lock().unwrap().get_behaviour().cursor_stack.clone();
+        let cursor = cursor.lock().unwrap().clone();
+        assert!(cursor.is_empty() || cursor.item == &Item::DIAMOND_SWORD);
+        let found = [
+            u32::from(cursor.item_count),
+            u32::from(inventory.get_stack(1).item_count),
+            count_of(&player, &Item::DIAMOND_SWORD),
+            count_of(&player, &Item::DIAMOND),
+        ];
+        assert_eq!(found, expected);
+        if mode == AnvilCancel::No {
+            assert!(levels(&player) < before);
+            assert_eq!(
+                entries(&seen),
+                ["pre diamond_sword 3 diamond_sword", "post 3"]
+            );
+        } else {
+            assert_eq!(levels(&player), before, "a cancel pays nothing");
+            assert_eq!(entries(&seen), ["pre diamond_sword 3 diamond_sword"]);
+        }
+    }
 }
 
 /// Whether the open screen of `player` is its inventory.
@@ -1896,16 +1938,18 @@ fn anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs() {
         }
     });
 
-    // Closed during the Pre: the anvil gave the inputs back, and nothing was paid or used.
+    // Closed during the Pre: the take goes on, so the player pays and gets the output without the
+    // inputs.
     let player = support::player("AnvilPreCloser");
     let inventory = anvil(&player);
     click(&player, 1, 2);
     let before = levels(&player);
     click(&player, 1, 2);
     assert!(inventory_screen_open(&player));
-    assert_eq!(levels(&player), before);
+    assert!(levels(&player) < before);
     assert!(inventory.get_stack(0).is_empty() && inventory.get_stack(1).is_empty());
-    assert_eq!(count_of(&player, &Item::DIAMOND), 3);
+    assert_eq!(count_of(&player, &Item::DIAMOND), 0);
+    assert_eq!(count_of(&player, &Item::DIAMOND_SWORD), 1);
 
     // Closed during the Post: the take was paid and used the inputs first.
     let player = support::player("AnvilPostCloser");
@@ -1918,23 +1962,25 @@ fn anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs() {
     assert!(inventory.get_stack(0).is_empty() && inventory.get_stack(1).is_empty());
     assert_eq!(count_of(&player, &Item::DIAMOND), 0);
 
-    // The handler changed an input: the anvil leaves the inputs to it and costs nothing.
+    // The handler puts an item in the empty input slot: the anvil keeps it.
     let player = support::player("AnvilChanger");
     let inventory = anvil(&player);
     click(&player, 1, 2);
     let before = levels(&player);
     click(&player, 1, 2);
-    assert_eq!(levels(&player), before);
+    assert!(levels(&player) < before);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
-    assert_eq!(inventory.get_stack(1).item_count, 3);
+    assert!(inventory.get_stack(1).is_empty());
 
     assert_eq!(
         entries(&seen),
         [
             "pre AnvilPreCloser",
+            "post AnvilPreCloser",
             "pre AnvilPostCloser",
             "post AnvilPostCloser",
-            "pre AnvilChanger"
+            "pre AnvilChanger",
+            "post AnvilChanger"
         ]
     );
 }

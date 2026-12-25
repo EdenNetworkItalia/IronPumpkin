@@ -327,18 +327,17 @@ impl StackedOnOtherChange {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let slot = behaviour.slots.get(target.index);
-        let cursor_is_unchanged = self.carried.is_none() || cursor.are_equal(&target.cursor);
-        let slot_is_unchanged = self.stacked_on.is_none()
-            || slot.is_some_and(|slot| slot.get_cloned_stack().are_equal(&target.clicked));
-        if !cursor_is_unchanged || !slot_is_unchanged {
+        if self.carried.is_some() && !cursor.are_equal(&target.cursor) {
             return;
+        }
+        if let Some(new_stacked) = &self.stacked_on {
+            let is_clicked = |held: &ItemStack| held.are_equal(&target.clicked);
+            if !slot.is_some_and(|slot| slot.exchange_stack(&is_clicked, new_stacked)) {
+                return;
+            }
         }
         if let Some(new_carried) = &self.carried {
             *cursor = new_carried.clone();
-        }
-        if let (Some(new_stacked), Some(slot)) = (&self.stacked_on, slot) {
-            slot.set_stack(new_stacked.clone());
-            slot.mark_dirty();
         }
     }
 }

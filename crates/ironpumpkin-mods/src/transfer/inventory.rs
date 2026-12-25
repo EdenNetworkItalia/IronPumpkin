@@ -200,11 +200,17 @@ macro_rules! with_furnace {
     }};
 }
 
-/// Writes `stack` to `slot`. The Pumpkin furnace resets its cooking progress in `set_stack` when
-/// the input item changes; inside a transaction that reset waits for the root commit, as the
-/// `insideTransaction` flag of `NeoForge` defers it, so the write keeps the progress and the
-/// recipe hint (`AbstractFurnaceBlockEntity.java:346`).
-fn write_slot(inventory: &dyn Inventory, kind: ContainerKind, slot: usize, stack: ItemStack) {
+/// Runs `update` on the live stack of `slot`, in one step, and keeps its change when it returns
+/// `true`. The Pumpkin furnace resets its cooking progress when the input item changes; inside a
+/// transaction that reset waits for the root commit, as the `insideTransaction` flag of
+/// `NeoForge` defers it, so the change keeps the progress and the recipe hint
+/// (`AbstractFurnaceBlockEntity.java:346`).
+fn change_slot(
+    inventory: &dyn Inventory,
+    kind: ContainerKind,
+    slot: usize,
+    update: &mut dyn FnMut(&mut ItemStack) -> bool,
+) {
     if kind == ContainerKind::Furnace && slot == FURNACE_INPUT {
         let progress = with_furnace!(inventory, |furnace| (
             furnace.get_cooking_time_spent(),
@@ -215,7 +221,7 @@ fn write_slot(inventory: &dyn Inventory, kind: ContainerKind, slot: usize, stack
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         ));
-        inventory.set_stack(slot, stack);
+        inventory.update_stack(slot, update);
         if let Some((spent, total, hint)) = progress {
             with_furnace!(inventory, |furnace| {
                 furnace.set_cooking_time_spent(spent);
@@ -227,7 +233,7 @@ fn write_slot(inventory: &dyn Inventory, kind: ContainerKind, slot: usize, stack
             });
         }
     } else {
-        inventory.set_stack(slot, stack);
+        inventory.update_stack(slot, update);
     }
 }
 
@@ -293,35 +299,37 @@ impl Journal for Slot {
         if undo == 0 {
             return;
         }
-        let current = self.inventory.get_stack(self.index);
-        if !current.is_empty() && !kind.matches(&current) {
-            warn!(
-                "transaction rollback keeps slot {}: another write replaced its item",
-                self.index
-            );
-            return;
-        }
         let max = i64::from(
             self.kind
                 .max_stack_size(self.inventory.as_ref())
                 .min(kind.max_stack_size().unwrap_or(u32::MAX)),
         );
-        let target = i64::from(count(&current)) - undo;
-        let restored = target.clamp(0, max);
-        if restored != target {
-            warn!(
-                "transaction rollback of slot {} moves {} of {} items: another write changed the slot",
-                self.index,
-                (restored - i64::from(count(&current))).abs(),
-                undo.abs()
-            );
-        }
-        let restored = u8::try_from(restored).unwrap_or(u8::MAX);
-        write_slot(
+        change_slot(
             self.inventory.as_ref(),
             self.kind,
             self.index,
-            kind.to_stack(restored),
+            &mut |current| {
+                if !current.is_empty() && !kind.matches(current) {
+                    warn!(
+                        "transaction rollback keeps slot {}: another write replaced its item",
+                        self.index
+                    );
+                    return false;
+                }
+                let have = i64::from(count(current));
+                let target = have - undo;
+                let restored = target.clamp(0, max);
+                if restored != target {
+                    warn!(
+                        "transaction rollback of slot {} moves {} of {} items: another write changed the slot",
+                        self.index,
+                        (restored - have).abs(),
+                        undo.abs()
+                    );
+                }
+                *current = kind.to_stack(u8::try_from(restored).unwrap_or(u8::MAX));
+                true
+            },
         );
     }
 
@@ -508,22 +516,39 @@ impl InventoryWrapper {
         }
     }
 
+    /// Changes the live stack at `index` in one step. `target` gives the new number of items of
+    /// `resource` for the stack that the slot holds, or `None` to leave it. Returns the number of
+    /// items that moved.
     fn write(
         &self,
         index: usize,
         resource: &ItemResource,
-        stack: ItemStack,
-        change: i64,
+        target: impl Fn(&ItemStack) -> Option<u8>,
         transaction: &TransactionContext,
-    ) -> bool {
+    ) -> u32 {
+        // A refused transfer takes no snapshot.
+        if target(&self.inventory.get_stack(index)).is_none() {
+            return 0;
+        }
         let slot = &self.slots[index];
         if !slot.update_snapshots(transaction) {
-            return false;
+            return 0;
+        }
+        let mut change = 0;
+        change_slot(self.inventory.as_ref(), self.kind, index, &mut |stack| {
+            let Some(target) = target(stack) else {
+                return false;
+            };
+            change = i64::from(target) - i64::from(count(stack));
+            *stack = resource.to_stack(target);
+            true
+        });
+        if change == 0 {
+            return 0;
         }
         slot.record(resource, change);
-        write_slot(self.inventory.as_ref(), self.kind, index, stack);
         self.on_transfer(index, change, transaction);
-        true
+        u32::try_from(change.unsigned_abs()).unwrap_or(0)
     }
 }
 
@@ -582,28 +607,18 @@ impl ResourceHandler<ItemResource> for InventoryWrapper {
         if !self.claim(index, transaction) || !self.is_valid(index, resource) {
             return 0;
         }
-        let current = self.inventory.get_stack(index);
-        if !current.is_empty() && !resource.matches(&current) {
-            return 0;
-        }
-        let have = count(&current);
         let capacity = self.get_capacity_as_int(index, resource);
-        let inserted = amount.min(capacity.saturating_sub(have));
-        let Ok(new_count) = u8::try_from(have + inserted) else {
-            return 0;
+        let target = |current: &ItemStack| {
+            if !current.is_empty() && !resource.matches(current) {
+                return None;
+            }
+            let have = count(current);
+            let inserted = amount.min(capacity.saturating_sub(have));
+            (inserted > 0)
+                .then(|| u8::try_from(have + inserted).ok())
+                .flatten()
         };
-        if inserted == 0
-            || !self.write(
-                index,
-                resource,
-                resource.to_stack(new_count),
-                i64::from(inserted),
-                transaction,
-            )
-        {
-            return 0;
-        }
-        inserted
+        self.write(index, resource, target, transaction)
     }
 
     fn extract_at(
@@ -619,26 +634,14 @@ impl ResourceHandler<ItemResource> for InventoryWrapper {
         if !self.claim(index, transaction) {
             return 0;
         }
-        let current = self.inventory.get_stack(index);
-        if current.is_empty() || !resource.matches(&current) {
-            return 0;
-        }
-        let extracted = amount.min(u32::from(current.item_count));
-        let Ok(left) = u8::try_from(u32::from(current.item_count) - extracted) else {
-            return 0;
+        let target = |current: &ItemStack| {
+            if current.is_empty() || !resource.matches(current) {
+                return None;
+            }
+            let have = u32::from(current.item_count);
+            u8::try_from(have - amount.min(have)).ok()
         };
-        if extracted == 0
-            || !self.write(
-                index,
-                resource,
-                resource.to_stack(left),
-                -i64::from(extracted),
-                transaction,
-            )
-        {
-            return 0;
-        }
-        extracted
+        self.write(index, resource, target, transaction)
     }
 }
 

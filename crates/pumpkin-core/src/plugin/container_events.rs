@@ -15,7 +15,8 @@ use pumpkin_inventory::{
     grindstone_screen_handler::{
         GrindstoneInputs, GrindstonePlace, GrindstoneScreenHandler, GrindstoneTake,
     },
-    screen_handler::{ScreenHandler, offer_or_drop_stack},
+    result_take::OnPanic,
+    screen_handler::ScreenHandler,
 };
 use pumpkin_util::math::position::BlockPos;
 
@@ -186,48 +187,36 @@ fn fire_grindstone_take<'a>(
     };
     drop(guard);
     let pos = player.open_container_pos.load();
-    let mut event = GrindstoneEventOnTakeItem::new(
-        player.clone(),
-        pos.unwrap_or(BlockPos::ZERO),
-        take.top,
-        take.bottom,
-        take.xp,
-    );
-    event = server.plugin_manager.fire_blocking(&server, event);
-    let cancelled = event.cancelled;
-    let (top, bottom) = if cancelled {
-        (event.top, event.bottom)
-    } else {
+    let event = {
+        let _undo = OnPanic(|| {
+            let guard = lock(handler);
+            if let Some(grindstone) = guard.as_any().downcast_ref::<GrindstoneScreenHandler>() {
+                grindstone.return_inputs(&take, player.as_ref());
+            }
+        });
+        let event = GrindstoneEventOnTakeItem::new(
+            player.clone(),
+            pos.unwrap_or(BlockPos::ZERO),
+            take.top.clone(),
+            take.bottom.clone(),
+            take.xp,
+        );
+        let event = server.plugin_manager.fire_blocking(&server, event);
         // As `use_grindstone`: no orbs and no sound without a known grindstone position.
-        if let Some(pos) = pos {
+        if !event.cancelled
+            && let Some(pos) = pos
+        {
             let world = player.world();
             if event.xp > 0 {
                 ExperienceOrbEntity::spawn(&world, pos.to_centered_f64(), event.xp.cast_unsigned());
             }
             world.sync_world_event(WorldEvent::SoundGrindstoneUsed, pos, 0);
         }
-        (event.new_top, event.new_bottom)
+        event
     };
-    // The close path empties the grindstone before it replaces `current_screen_handler`, so the
-    // open check is the closed flag of the grindstone, read under its lock.
     let mut guard = lock(handler);
-    let applied = guard
-        .as_any_mut()
-        .downcast_mut::<GrindstoneScreenHandler>()
-        .is_some_and(|grindstone| {
-            if cancelled {
-                // `NeoForge` leaves the result empty after a cancelled take.
-                grindstone.take_update_event();
-            }
-            grindstone.apply_take_event(top.clone(), bottom.clone(), !cancelled)
-        });
-    if !applied {
-        // The grindstone is closed or has new inputs: the player keeps the stacks.
-        for stack in [top, bottom] {
-            if !stack.is_empty() {
-                offer_or_drop_stack(player.as_ref(), stack);
-            }
-        }
+    if let Some(grindstone) = guard.as_any_mut().downcast_mut::<GrindstoneScreenHandler>() {
+        grindstone.end_take(take, event.new_top, event.new_bottom, player.as_ref());
     }
     guard
 }
@@ -327,8 +316,9 @@ pub fn on_button_click<'a>(
         return guard;
     };
     let enchanted = table.enchant_item(player.as_ref(), &request);
-    // `NeoForge` fires `onPlayerEnchantItem` on the item in the table, before the lapis is
-    // consumed.
+    // `NeoForge` fires `onPlayerEnchantItem` on the item in the table, before it consumes the lapis.
+    // It also consumes the lapis that a close during the event gave back to the player. Here the
+    // lapis is paid before the event.
     if let Some(server) = listening::<PlayerEnchantItemEvent>(player) {
         drop(guard);
         let mut event = PlayerEnchantItemEvent::new(
@@ -338,10 +328,14 @@ pub fn on_button_click<'a>(
         );
         event = server.plugin_manager.fire_blocking(&server, event);
         guard = lock(handler);
-        if let Some(table) = as_table(&mut guard)
-            && table.inventory.get_stack(0).are_equal(&enchanted)
-        {
-            table.inventory.set_stack(0, event.enchanted_item);
+        if let Some(table) = as_table(&mut guard) {
+            table.inventory.update_stack(0, &mut |stack| {
+                let is_same = stack.are_equal(&enchanted);
+                if is_same {
+                    *stack = event.enchanted_item.clone();
+                }
+                is_same
+            });
         }
     }
     if let Some(table) = as_table(&mut guard) {

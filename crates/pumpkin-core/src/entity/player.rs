@@ -1,4 +1,5 @@
 use crate::world::portal::TeleportTransition;
+mod action_gate;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
@@ -884,6 +885,8 @@ pub struct Player {
     pub inbound_packets: SegQueue<RawPacket>,
     /// Held while a thread handles the packets of this player.
     packet_guard: Mutex<()>,
+    /// A leave waits here for the action that runs.
+    action_gate: action_gate::ActionGate,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1241,6 +1244,7 @@ impl Player {
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
             packet_guard: Mutex::new(()),
+            action_gate: action_gate::ActionGate::default(),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -1721,6 +1725,11 @@ impl Player {
     /// [`PlayerLeaveEvent`](crate::plugin::player::player_leave::PlayerLeaveEvent).
     pub async fn remove(self: &Arc<Self>, fire_event: bool) {
         self.drop_synced_tasks();
+        let root_vehicle = self.root_vehicle();
+        self.leaving.store(true, Ordering::SeqCst);
+        drop(root_vehicle);
+        // The action that runs ends first, so the save has all of its steps or none.
+        self.action_gate.wait_until_idle().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1733,9 +1742,6 @@ impl Player {
             self.on_handled_screen_closed();
         }
 
-        let root_vehicle = self.root_vehicle();
-        self.leaving.store(true, Ordering::Release);
-        drop(root_vehicle);
         // A creative packet changes slots under this lock, and only of a player that does not leave.
         // So one that still runs ends before the save, and a later one changes nothing.
         drop(
@@ -2161,6 +2167,9 @@ impl Player {
         let attack_type = AttackType::new(self, attack_cooldown_progress as f32);
         let (effect_type, hit) =
             crate::plugin::player_events::attack_hit(self, victim, attack_type);
+        if !self.can_act_in(&world) {
+            return;
+        }
 
         let is_mace_smash = item_stack.item.id == pumpkin_data::item::Item::MACE.id
             && can_smash_attack(&self.living_entity);
@@ -3462,7 +3471,7 @@ impl Player {
                 is_front_text,
             );
             let event = if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, event)
+                server.plugin_manager.fire_action(&server, self, event)
             } else {
                 event
             };
@@ -3696,8 +3705,9 @@ impl Player {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
-        let in_world = || std::ptr::eq(Arc::as_ptr(&self.world()), world);
-        if !in_world() {
+        let _action = self.action_gate.enter();
+        let can_go_on = || !self.is_leaving() && std::ptr::eq(Arc::as_ptr(&self.world()), world);
+        if !can_go_on() {
             return;
         }
 
@@ -3726,7 +3736,7 @@ impl Player {
 
         let mut count = 0;
 
-        while in_world()
+        while can_go_on()
             && let Some(mut packet) = self.inbound_packets.pop()
         {
             if self.client.closed() {
@@ -3774,7 +3784,9 @@ impl Player {
                             packet.id,
                             packet.payload.clone(),
                         );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                        event = server_arc
+                            .plugin_manager
+                            .fire_action(&server_arc, self, event);
                         if !event.cancelled {
                             packet = RawPacket {
                                 id: event.packet_id,
@@ -3823,6 +3835,10 @@ impl Player {
     /// Vanilla `ServerPlayerGameMode.tick`, the first step of the player tick. It breaks blocks,
     /// so the world runs it for one player after another, before the parallel player ticks.
     pub fn tick_game_mode(&self) {
+        let _action = self.action_gate.enter();
+        if self.is_leaving() {
+            return;
+        }
         self.tick_counter.fetch_add(1, Ordering::Relaxed);
         if self.living_entity.health.load() <= 0.0 {
             self.reset_mining();
@@ -3877,6 +3893,10 @@ impl Player {
         server: &'a Server,
         tick_events: TickEventHandlers,
     ) {
+        let _action = self.action_gate.enter();
+        if self.is_leaving() {
+            return;
+        }
         crate::plugin::level_events::player_tick_pre(self, tick_events);
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
@@ -6733,7 +6753,7 @@ impl Player {
         {
             return None;
         }
-        if !Arc::ptr_eq(&self.world(), world) {
+        if !self.can_act_in(world) {
             return None;
         }
         world.mine_block(pos, self, flags, held)
@@ -7762,10 +7782,17 @@ impl Player {
 
     /// Whether the player is on its way out of the server, so its save can already be done.
     pub(crate) fn is_leaving(&self) -> bool {
-        self.leaving.load(Ordering::Acquire)
+        self.leaving.load(Ordering::SeqCst)
     }
 
-    /// Drops the stack. `None` when a plugin cancels the spawn.
+    /// Whether an action of the player in `world` can go on. Ask it after each event: a handler can
+    /// move the player to another world, and the player can leave the server meanwhile.
+    pub(crate) fn can_act_in(&self, world: &Arc<World>) -> bool {
+        !self.is_leaving() && Arc::ptr_eq(&self.world(), world)
+    }
+
+    /// Drops the stack. `None` when the item did not enter the world, as after a cancel of its
+    /// spawn.
     pub(crate) fn spawn_dropped_item(
         &self,
         item_stack: ItemStack,
@@ -7777,10 +7804,8 @@ impl Player {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
         let item = Arc::new(item);
-        if !self.world().spawn_entity(item.clone()) {
-            return None;
-        }
-        if thrown_from_hand {
+        let spawned = self.world().spawn_entity(item.clone());
+        if spawned && thrown_from_hand {
             self.increment_stat(
                 statistics::StatisticCategory::Dropped,
                 item_id as i32,
@@ -7788,7 +7813,7 @@ impl Player {
             );
             self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
         }
-        Some(item)
+        spawned.then_some(item)
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -7861,8 +7886,19 @@ impl Player {
             }
         }
 
-        // `Inventory.removeFromSelected`, before the item appears.
-        let Some(dropped) = self.take_from_slot(slot, &held, drop_amount) else {
+        // `Inventory.removeFromSelected`, before the item appears. The data of a player that left
+        // during the event holds the stack.
+        let dropped = {
+            let _screen = self
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.is_leaving() {
+                return;
+            }
+            self.take_from_slot(slot, &held, drop_amount)
+        };
+        let Some(dropped) = dropped else {
             self.sync_hand_slot(slot, self.inventory.get_slot(slot));
             return;
         };
@@ -7890,13 +7926,13 @@ impl Player {
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             let mut event = crate::plugin::api::events::player::player_swap_hands::PlayerSwapHandItemsEvent::new(player_arc);
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, self, event);
             if event.cancelled {
                 return;
             }
         }
         self.inventory.swap_item();
-        // todo this.player.stopUsingItem();
+        self.living_entity.clear_active_hand();
     }
 
     #[must_use]
@@ -7968,7 +8004,6 @@ impl Player {
 
     fn tick_inventory_item_components(&self, server: &Server) {
         use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
-        use pumpkin_inventory::Inventory;
 
         let needs_tick = |stack: &ItemStack| -> bool {
             !stack.is_empty()
@@ -8011,7 +8046,8 @@ impl Player {
 
         let world = self.world();
         let mut any_changed = false;
-        for (slot_idx, mut stack) in candidates {
+        for (slot_idx, before) in candidates {
+            let mut stack = before.clone();
             let mut changed = crate::world::map::resolve_map_post_processing(&mut stack, server);
 
             if let Some(tracker) = stack.get_data_component::<LodestoneTrackerImpl>()
@@ -8031,8 +8067,8 @@ impl Player {
                 }
             }
 
-            if changed {
-                self.inventory.set_stack(slot_idx, stack);
+            // The stack can have left the slot since the read.
+            if changed && self.replace_slot(slot_idx, &before, stack) {
                 any_changed = true;
             }
         }
@@ -8493,6 +8529,24 @@ impl Player {
         self.on_handled_screen_closed();
     }
 
+    /// Closes the open screen, unless it is the own screen of the player. A screen that another one
+    /// replaces without a close keeps its items.
+    fn close_container_screen(&self) {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let is_container = !current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>();
+        if is_container {
+            self.close_handled_screen();
+        }
+    }
+
     pub fn on_handled_screen_closed(&self) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -8517,6 +8571,35 @@ impl Player {
             (wt, payment)
         };
 
+        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
+            self.player_screen_handler.clone();
+
+        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
+            player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .copy_shared_slots(current_screen_handler.clone());
+        }
+
+        {
+            let mut current = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if Arc::ptr_eq(&*current, &current_screen_handler) {
+                *current = player_screen_handler;
+                drop(current);
+                self.open_container_pos.store(None);
+                self.bedrock_mount_screen.store(None);
+            }
+        }
+
+        // Spawn callbacks can close the player's current menu.
+        if let Some(payment) = payment {
+            self.refund_beacon_payment(payment);
+        }
+
+        // Last, because a handler can open a screen, which stays open then.
         let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
         if let Some(server) = server
@@ -8528,29 +8611,6 @@ impl Player {
                     window_type,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-        }
-
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
-
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
-        }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
-
-        // Spawn callbacks can close the player's current menu.
-        if let Some(payment) = payment {
-            self.refund_beacon_payment(payment);
         }
     }
 
@@ -8621,17 +8681,7 @@ impl Player {
             return None;
         }
 
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let world = self.world();
 
@@ -8671,6 +8721,8 @@ impl Player {
                         .on_closed(self);
                     return None;
                 }
+                // A handler can open a screen of its own.
+                self.close_container_screen();
             }
 
             let java_packet =
@@ -8764,17 +8816,7 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let world = self.world();
         if let Some(server) = world.server.upgrade()
@@ -8791,6 +8833,8 @@ impl Player {
             if event.cancelled {
                 return false;
             }
+            // A handler can open a screen of its own.
+            self.close_container_screen();
         }
 
         self.increment_screen_handler_sync_id();
@@ -8830,17 +8874,7 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -9204,6 +9238,16 @@ impl Player {
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        // The handlers of the events can close the menu, and open another one. The data of a player
+        // that leaves is saved already.
+        if self.is_leaving()
+            || i32::from(screen_handler.sync_id()) != packet.sync_id.0
+            || screen_handler.get_behaviour().closed
+            || !screen_handler.can_use(self.as_ref())
+        {
+            return;
+        }
 
         let not_in_sync = packet.revision.0
             != (screen_handler
@@ -11374,6 +11418,10 @@ impl InventoryPlayer for Player {
             }
             world.sync_world_event(pumpkin_data::world::WorldEvent::SoundGrindstoneUsed, pos, 0);
         }
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.is_leaving()
     }
 
     fn listens_to_grindstone_take(&self) -> bool {

@@ -161,13 +161,17 @@ pub fn item_place_events_listened(world: &World) -> bool {
 /// the placement event for the `snapshots`, then runs what the capture held back, or, when a
 /// handler cancelled, restores the blocks in reverse order. Returns `false` for a cancel: the
 /// caller then restores the stack and the slot of the item.
+///
+/// `item_is_spent` tells that the item left its slot before the event. Otherwise a player that
+/// leaves the server during the event keeps the item, so that counts as a cancel.
 pub fn finish_item_use_capture(
     world: &Arc<World>,
     player: &Arc<Player>,
     face: BlockDirection,
     snapshots: &[BlockSnapshot],
+    item_is_spent: bool,
 ) -> bool {
-    if item_use_place(world, player, face, snapshots) {
+    if item_use_place(world, player, face, snapshots) && (item_is_spent || !player.is_leaving()) {
         world.apply_captured_block_updates(snapshots);
         return true;
     }

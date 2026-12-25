@@ -28,6 +28,7 @@
 use crate::{
     container_click::MouseClick,
     player::player_inventory::PlayerInventory,
+    result_take::finish_take,
     slot::{NormalSlot, Slot},
     sync_handler::{SyncHandler, TrackedStack},
 };
@@ -37,7 +38,7 @@ use crate::{
 };
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
-    data_component_impl::{EquipmentSlot, EquipmentType, EquippableImpl},
+    data_component_impl::{BundleContentsImpl, EquipmentSlot, EquipmentType, EquippableImpl},
     dynamic::ContentIds,
     screen::WindowType,
     sound::Sound,
@@ -154,6 +155,12 @@ pub trait InventoryPlayer: Send + Sync {
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
+    /// Takes a stack that the player gets when the current menu action is certain to stay. Returns
+    /// the stack when the player gets it at once.
+    fn hold_item(&self, stack: ItemStack) -> Option<ItemStack> {
+        Some(stack)
+    }
+
     /// Checks if the player has infinite materials (creative mode).
     fn has_infinite_materials(&self) -> bool;
 
@@ -231,9 +238,15 @@ pub trait InventoryPlayer: Send + Sync {
     /// Performs anvil block damage and plays anvil sound events.
     fn use_anvil(&self) {}
 
-    /// Whether a handler listens to the anvil craft events. The anvil result slot then leaves the
-    /// cost and the use of the inputs to those events, which fire after the screen-handler lock
-    /// is released.
+    /// Whether the connection of the player ended. The data of the player is or will be saved, so an
+    /// item that the player gets now can be lost.
+    fn is_leaving(&self) -> bool {
+        false
+    }
+
+    /// Whether a handler listens to the anvil craft events. The inputs and the result then leave
+    /// the anvil, and the take ends after those events, which fire after the screen-handler lock is
+    /// released.
     fn listens_to_anvil_craft(&self) -> bool {
         false
     }
@@ -248,8 +261,8 @@ pub trait InventoryPlayer: Send + Sync {
     /// Performs grindstone experience drop and plays grindstone sound events.
     fn use_grindstone(&self, _xp_amount: i32) {}
 
-    /// Whether a handler listens to the grindstone take event. The grindstone result slot then
-    /// leaves the experience and the inputs to that event, which fires after the screen-handler
+    /// Whether a handler listens to the grindstone take event. The inputs and the result then leave
+    /// the grindstone, and the take ends after that event, which fires after the screen-handler
     /// lock is released.
     fn listens_to_grindstone_take(&self) -> bool {
         false
@@ -283,7 +296,35 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
-    player.get_inventory().offer_or_drop_stack(stack, player);
+    if let Some(stack) = player.hold_item(stack) {
+        player.get_inventory().offer_or_drop_stack(stack, player);
+    }
+}
+
+/// Gives the rest of a move back to the slot it came from, or to the player when the slot has no
+/// room for it any more.
+pub fn give_back(player: &dyn InventoryPlayer, slot: &dyn Slot, mut rest: ItemStack) {
+    if !rest.is_empty() && slot.can_insert(&rest) {
+        slot.put_in(&mut rest, u8::MAX);
+    }
+    if !rest.is_empty() {
+        offer_or_drop_stack(player, rest);
+    }
+}
+
+/// Adds `taken`, which left `slot`, to the stack on the cursor.
+fn add_to_cursor(
+    player: &dyn InventoryPlayer,
+    slot: &dyn Slot,
+    cursor: &mut ItemStack,
+    taken: ItemStack,
+) {
+    if taken.are_items_and_components_equal(cursor) {
+        cursor.increment(taken.item_count);
+    } else {
+        // Another thread changed the slot after the check of the click.
+        give_back(player, slot, taken);
+    }
 }
 
 /// The main trait for container screen handlers.
@@ -423,18 +464,21 @@ pub trait ScreenHandler: Send + Sync {
         self.default_on_closed(player);
     }
 
-    /// Default close behavior - drops the cursor item.
+    /// Default close behavior - drops the cursor item. The screen takes no click any more.
     fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
         let behaviour = self.get_behaviour_mut();
+        behaviour.closed = true;
+        behaviour.drag_slots.clear();
 
-        let mut cursor_stack_lock = behaviour
-            .cursor_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+        let carried = std::mem::replace(
+            &mut *behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ItemStack::EMPTY.clone(),
+        );
+        if !carried.is_empty() {
+            offer_or_drop_stack(player, carried);
         }
     }
 
@@ -696,9 +740,68 @@ pub trait ScreenHandler: Send + Sync {
         false
     }
 
-    /// Inserts an item into a range of slots.
+    /// Moves items into the slots `start_index..end_index`, vanilla `moveItemStackTo`: first onto
+    /// stacks of the same item, then into one empty slot.
     ///
-    /// First tries to stack with existing items, then fills empty slots.
+    /// `transfer` gets a slot and moves items into it. It returns `false` when it has no more.
+    fn for_each_target(
+        &self,
+        stack: &ItemStack,
+        start_index: i32,
+        end_index: i32,
+        from_last: bool,
+        transfer: &mut dyn FnMut(&dyn Slot) -> bool,
+    ) {
+        let behaviour = self.get_behaviour();
+        let order = || {
+            (start_index..end_index).map(|index| {
+                let index = if from_last {
+                    start_index + end_index - 1 - index
+                } else {
+                    index
+                };
+                index as usize
+            })
+        };
+        if stack.is_stackable() {
+            for index in order() {
+                let slot = behaviour.slots[index].as_ref();
+                let held = slot.get_stack();
+                if behaviour.can_put_in_slot(index)
+                    && !held.is_empty()
+                    && held.are_items_and_components_equal(stack)
+                    && held.item_count < slot.get_max_item_count_for_stack(stack)
+                    && !transfer(slot)
+                {
+                    return;
+                }
+            }
+        }
+        for index in order() {
+            let slot = behaviour.slots[index].as_ref();
+            if behaviour.can_put_in_slot(index) && !slot.has_stack() && slot.can_insert(stack) {
+                transfer(slot);
+                return;
+            }
+        }
+    }
+
+    /// Whether [`ScreenHandler::insert_item`] would insert at least one item of `stack`.
+    fn has_room(&self, stack: &ItemStack, start_index: i32, end_index: i32) -> bool {
+        let mut has_room = false;
+        if !stack.is_empty() {
+            self.for_each_target(stack, start_index, end_index, false, &mut |_| {
+                has_room = true;
+                false
+            });
+        }
+        has_room
+    }
+
+    /// Inserts a stack that is in no slot any more into a range of slots.
+    ///
+    /// First tries to stack with existing items, then fills one empty slot. The rest stays in
+    /// `stack`. For the stack of a slot see [`ScreenHandler::move_items`].
     fn insert_item(
         &mut self,
         stack: &mut ItemStack,
@@ -706,115 +809,101 @@ pub trait ScreenHandler: Send + Sync {
         end_index: i32,
         from_last: bool,
     ) -> bool {
-        let mut success = false;
-        let mut current_index = if from_last {
-            end_index - 1
-        } else {
-            start_index
-        };
+        let kind = stack.clone();
+        self.for_each_target(&kind, start_index, end_index, from_last, &mut |slot| {
+            slot.put_in(stack, u8::MAX);
+            !stack.is_empty()
+        });
+        stack.item_count != kind.item_count
+    }
 
-        if stack.is_stackable() {
-            while !stack.is_empty()
-                && (if from_last {
-                    current_index >= start_index
-                } else {
-                    current_index < end_index
-                })
-            {
-                let slot = self.get_behaviour().slots[current_index as usize].clone();
-                let mut slot_stack = slot.get_stack();
-
-                if self.get_behaviour().can_put_in_slot(current_index as usize)
-                    && !slot_stack.is_empty()
-                    && slot_stack.are_items_and_components_equal(stack)
-                {
-                    let combined_count = slot_stack.item_count + stack.item_count;
-                    let max_slot_count = slot.get_max_item_count_for_stack(&slot_stack);
-                    if combined_count <= max_slot_count {
-                        stack.set_count(0);
-                        slot_stack.set_count(combined_count);
-                        slot.set_stack(slot_stack);
-                        success = true;
-                    } else if slot_stack.item_count < max_slot_count {
-                        stack.decrement(max_slot_count - slot_stack.item_count);
-                        slot_stack.set_count(max_slot_count);
-                        slot.set_stack(slot_stack);
-                        success = true;
-                    }
-                }
-
-                if from_last {
-                    current_index -= 1;
-                } else {
-                    current_index += 1;
-                }
-            }
+    /// Moves the stack of the slot `source` into a range of slots, for a quick move.
+    ///
+    /// The items leave `source` before they appear in a target, so a change of a slot by another
+    /// thread never makes a copy. The rest stays in `source`. Returns the items that moved.
+    fn move_items(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        source: i32,
+        start_index: i32,
+        end_index: i32,
+        from_last: bool,
+    ) -> ItemStack {
+        let source = self.get_behaviour().slots[source as usize].clone();
+        let before = source.get_cloned_stack();
+        if before.is_empty() {
+            return before;
         }
-
-        if !stack.is_empty() {
-            if from_last {
-                current_index = end_index - 1;
-            } else {
-                current_index = start_index;
+        let mut left = before.item_count;
+        self.for_each_target(&before, start_index, end_index, from_last, &mut |slot| {
+            let held = slot.get_stack();
+            let room = slot
+                .get_max_item_count_for_stack(&before)
+                .saturating_sub(held.item_count);
+            let mut taken = source.take_matching(&before, left.min(room));
+            if taken.is_empty() {
+                // The source holds something else now.
+                return room == 0;
             }
+            left -= slot.put_in(&mut taken, u8::MAX);
+            give_back(player, source.as_ref(), taken);
+            left > 0
+        });
+        before.copy_with_count(before.item_count - left)
+    }
 
-            while if from_last {
-                current_index >= start_index
-            } else {
-                current_index < end_index
-            } {
-                let slot = self.get_behaviour().slots[current_index as usize].clone();
-                let slot_stack = slot.get_stack();
-
-                if self.get_behaviour().can_put_in_slot(current_index as usize)
-                    && slot_stack.is_empty()
-                    && slot.can_insert(stack)
-                {
-                    let max_count = slot.get_max_item_count_for_stack(stack);
-                    slot.set_stack(stack.split(max_count.min(stack.item_count)));
-                    slot.mark_dirty();
-                    success = true;
-                    break;
-                }
-
-                if from_last {
-                    current_index -= 1;
-                } else {
-                    current_index += 1;
-                }
-            }
+    /// Moves the result in the slot `source` into a range of slots, for a quick move.
+    ///
+    /// Taking the result uses the ingredients up, so the whole result leaves its slot when at
+    /// least one item has room. The player drops the rest. Returns the result, or an empty stack
+    /// when nothing moved.
+    fn move_result(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        source: i32,
+        start_index: i32,
+        end_index: i32,
+        from_last: bool,
+    ) -> ItemStack {
+        let source = self.get_behaviour().slots[source as usize].clone();
+        if !self.has_room(&source.get_cloned_stack(), start_index, end_index) {
+            return ItemStack::EMPTY.clone();
         }
-
-        success
+        let mut result = source.take_stack(u8::MAX);
+        if result.is_empty() {
+            return result;
+        }
+        let before = result.clone();
+        result = finish_take(player, source.as_ref(), result);
+        self.insert_item(&mut result, start_index, end_index, from_last);
+        if !result.is_empty() {
+            player.drop_item(result, false);
+        }
+        before
     }
 
     /// Toggles the selected item index on a bundle in `slot_index` (`AbstractContainerMenu.setSelectedBundleItemIndex`).
     fn set_selected_bundle_item_index(&mut self, slot_index: i32, selected_item_index: i32) {
-        let Ok(slot_index) = usize::try_from(slot_index) else {
+        let behaviour = self.get_behaviour();
+        let Some(slot) = usize::try_from(slot_index)
+            .ok()
+            .and_then(|index| behaviour.slots.get(index))
+            .filter(|_| !behaviour.closed)
+        else {
             return;
         };
-        let slots = &self.get_behaviour().slots;
-        if slot_index >= slots.len() {
-            return;
-        }
-        let slot = slots[slot_index].clone();
-        let mut stack = slot.get_stack();
-        if stack
-            .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-            .is_none()
-        {
-            return;
-        }
-        if stack
-            .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(
-                |bundle| {
+        slot.update_stack(&mut |stack| {
+            stack
+                .edit_data_component(|bundle: &mut BundleContentsImpl| {
                     bundle.toggle_selected_item(selected_item_index);
-                },
-            )
-            .is_some()
-        {
-            slot.get_inventory().set_stack(slot.get_index(), stack);
-        }
+                })
+                .is_some()
+        });
+    }
+
+    /// The slot of the player inventory that a number key or the offhand key swaps with.
+    fn player_slot(&self, inventory: &Arc<PlayerInventory>, index: usize) -> Arc<dyn Slot> {
+        Arc::new(NormalSlot::new(inventory.clone(), index))
     }
 
     /// Handles a slot click event.
@@ -859,6 +948,9 @@ pub trait ScreenHandler: Send + Sync {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if self.get_behaviour().closed {
+            return;
+        }
         // A drag over one slot ends in a pickup click through a recursive call: the flag waits
         // for it.
         let skip_item_click_overrides = action_type == SlotActionType::Pickup
@@ -876,8 +968,7 @@ pub trait ScreenHandler: Send + Sync {
                 .get_behaviour()
                 .cursor_stack
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if carried.is_empty() || (clicked.has_stack() && clicked.can_take_items(player)) {
                 return;
             }
@@ -909,14 +1000,11 @@ pub trait ScreenHandler: Send + Sync {
                         carried.get_max_stack_size() - carried.item_count,
                         player,
                     );
-                    carried.increment(taken.item_count);
+                    if !taken.is_empty() {
+                        add_to_cursor(player, target.as_ref(), &mut carried, taken);
+                    }
                 }
             }
-            *self
-                .get_behaviour()
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = carried;
         } else if action_type == SlotActionType::QuickCraft {
             let drag_type = button & 3;
             let drag_button = (button >> 2) & 3;
@@ -960,50 +1048,39 @@ pub trait ScreenHandler: Send + Sync {
                     .cursor_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let initial_count = cursor_stack.item_count;
-                let slots_count = behaviour.drag_slots.len();
+                let share = match drag_button {
+                    0 => {
+                        cursor_stack.item_count
+                            / u8::try_from(behaviour.drag_slots.len()).unwrap_or(u8::MAX)
+                    }
+                    1 => 1,
+                    _ => u8::MAX,
+                };
+                // Creative: a copy gets nothing of the data that does not load, and one slot gets
+                // the stack of the cursor with it.
+                let copy = cursor_stack
+                    .copy_with_count(cursor_stack.get_max_stack_size())
+                    .without_unread();
+                let mut is_copied =
+                    drag_button == 2 && copy.are_items_and_components_equal(&cursor_stack);
                 for slot_index in &behaviour.drag_slots {
-                    let Some(slot) = behaviour.slots.get(*slot_index as usize).cloned() else {
+                    let Some(slot) = behaviour.slots.get(*slot_index as usize) else {
                         continue;
                     };
-                    let stack = slot.get_stack();
-
-                    if behaviour.can_put_in_slot(*slot_index as usize)
-                        && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
-                        && slot.can_insert(&cursor_stack)
-                    {
-                        let mut inserting_count = match drag_button {
-                            0 => (initial_count as usize)
-                                .checked_div(slots_count)
-                                .map_or(0, |c| c as u8),
-                            1 => 1,
-                            2 => {
-                                cursor_stack.item_count = cursor_stack.get_max_stack_size();
-                                cursor_stack.item_count
-                            }
-                            _ => 0,
-                        };
-                        inserting_count = inserting_count
-                            .min(
-                                slot.get_max_item_count_for_stack(&cursor_stack)
-                                    .saturating_sub(stack.item_count),
-                            )
-                            .min(cursor_stack.item_count);
-                        if inserting_count > 0 {
-                            let mut new_stack = stack;
-                            if new_stack.is_empty() {
-                                new_stack = cursor_stack.copy_with_count(0);
-                            }
-                            new_stack.increment(inserting_count);
-                            slot.set_stack(new_stack);
-                            if drag_button != 2 {
-                                cursor_stack.decrement(inserting_count);
-                            }
-                            if cursor_stack.is_empty() {
-                                *cursor_stack = ItemStack::EMPTY.clone();
-                                break;
-                            }
+                    if cursor_stack.is_empty() && !is_copied {
+                        break;
+                    }
+                    if !behaviour.can_put_in_slot(*slot_index as usize) {
+                        continue;
+                    }
+                    if is_copied {
+                        if slot.can_insert(&copy) {
+                            slot.put_in(&mut copy.clone(), u8::MAX);
                         }
+                    } else if slot.can_insert(&cursor_stack)
+                        && slot.put_in(&mut cursor_stack, share) > 0
+                    {
+                        is_copied = drag_button == 2;
                     }
                 }
 
@@ -1099,8 +1176,9 @@ pub trait ScreenHandler: Send + Sync {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !cursor_stack.is_empty() {
                     if click_type == MouseClick::Left {
-                        player.drop_item(cursor_stack.clone(), true);
-                        *cursor_stack = ItemStack::EMPTY.clone();
+                        let carried =
+                            std::mem::replace(&mut *cursor_stack, ItemStack::EMPTY.clone());
+                        player.drop_item(carried, true);
                     } else {
                         player.drop_item(cursor_stack.split(1), true);
                     }
@@ -1153,26 +1231,27 @@ pub trait ScreenHandler: Send + Sync {
                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)
                 if !skip_item_click_overrides
                     && cursor_stack
-                        .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                        .get_data_component::<BundleContentsImpl>()
                         .is_some()
                 {
                     if click_type == MouseClick::Left && !slot_stack.is_empty() {
                         if can_grab
                             && slot.can_take_items(player)
-                            && pumpkin_data::data_component_impl::BundleContentsImpl::can_item_be_in_bundle(&slot_stack)
+                            && BundleContentsImpl::can_item_be_in_bundle(&slot_stack)
                         {
                             let max_to_add = cursor_stack
-                                .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                .get_data_component::<BundleContentsImpl>()
                                 .map_or(0, |b| b.max_amount_to_add(&slot_stack));
                             if max_to_add > 0 {
                                 let mut taken =
                                     slot.safe_take(slot_stack.item_count, max_to_add, player);
                                 if !taken.is_empty() {
                                     cursor_stack.edit_data_component(
-                                        |bundle: &mut pumpkin_data::data_component_impl::BundleContentsImpl| {
+                                        |bundle: &mut BundleContentsImpl| {
                                             bundle.try_insert(&mut taken)
                                         },
                                     );
+                                    give_back(player, slot.as_ref(), taken);
                                 }
                             }
                         }
@@ -1180,21 +1259,19 @@ pub trait ScreenHandler: Send + Sync {
                         return;
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
                         if can_put {
-                            cursor_stack.edit_data_component(
-                                |bundle: &mut pumpkin_data::data_component_impl::BundleContentsImpl| {
-                                    let Some(extracted) = bundle.try_extract() else {
-                                        return;
-                                    };
-                                    let mut remainder = if slot.can_insert(&extracted) {
-                                        slot.insert_stack(extracted)
-                                    } else {
-                                        extracted
-                                    };
-                                    if !remainder.is_empty() {
-                                        bundle.try_insert(&mut remainder);
-                                    }
-                                },
-                            );
+                            cursor_stack.edit_data_component(|bundle: &mut BundleContentsImpl| {
+                                let Some(extracted) = bundle.try_extract() else {
+                                    return;
+                                };
+                                let mut remainder = if slot.can_insert(&extracted) {
+                                    slot.insert_stack(extracted)
+                                } else {
+                                    extracted
+                                };
+                                if !remainder.is_empty() {
+                                    bundle.try_insert(&mut remainder);
+                                }
+                            });
                         }
                         slot.mark_dirty();
                         return;
@@ -1204,82 +1281,66 @@ pub trait ScreenHandler: Send + Sync {
                 // 2. `BundleItem.overrideOtherStackedOnMe` (bundle in slot)
                 if !skip_item_click_overrides
                     && slot_stack
-                        .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                        .get_data_component::<BundleContentsImpl>()
                         .is_some()
                 {
                     if click_type == MouseClick::Left && cursor_stack.is_empty() {
                         if slot_stack
-                            .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                            .get_data_component::<BundleContentsImpl>()
                             .is_some_and(|b| {
-                                b.selected_item
-                                    != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
+                                b.selected_item != BundleContentsImpl::NO_SELECTED_ITEM_INDEX
                             })
                         {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if inner_slot_stack
-                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
-                                    bundle.toggle_selected_item(
-                                        pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                                    );
-                                })
-                                .is_some()
-                            {
-                                slot.get_inventory()
-                                    .set_stack(slot.get_index(), inner_slot_stack);
-                            }
+                            slot.update_stack(&mut |stack| {
+                                stack
+                                    .edit_data_component(|bundle: &mut BundleContentsImpl| {
+                                        bundle.toggle_selected_item(
+                                            BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                                        );
+                                    })
+                                    .is_some()
+                            });
                         }
                     } else if click_type == MouseClick::Left && !cursor_stack.is_empty() {
                         if can_put
                             && slot.allow_modification(player)
                             && slot.can_insert(&cursor_stack)
                         {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if inner_slot_stack
-                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
+                            slot.update_stack(&mut |stack| {
+                                stack.edit_data_component(|bundle: &mut BundleContentsImpl| {
                                     bundle.try_insert(&mut cursor_stack)
-                                })
-                                == Some(true)
-                            {
-                                if cursor_stack.item_count == 0 {
-                                    *cursor_stack = ItemStack::EMPTY.clone();
-                                }
-                                slot.set_stack(inner_slot_stack);
-                            }
+                                }) == Some(true)
+                            });
                         }
                         slot.mark_dirty();
                         return;
                     } else if click_type == MouseClick::Right && cursor_stack.is_empty() {
                         if can_grab && slot.allow_modification(player) {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(extracted) = inner_slot_stack
-                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(pumpkin_data::data_component_impl::BundleContentsImpl::try_extract)
-                                .flatten()
-                            {
-                                *cursor_stack = extracted;
-                                slot.set_stack(inner_slot_stack);
-                            }
+                            slot.update_stack(&mut |stack| {
+                                stack
+                                    .edit_data_component(BundleContentsImpl::try_extract)
+                                    .flatten()
+                                    .map(|extracted| *cursor_stack = extracted)
+                                    .is_some()
+                            });
                         }
                         slot.mark_dirty();
                         return;
                     } else if slot_stack
-                        .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                        .get_data_component::<BundleContentsImpl>()
                         .is_some_and(|b| {
-                            b.selected_item
-                                != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
+                            b.selected_item != BundleContentsImpl::NO_SELECTED_ITEM_INDEX
                         })
                     {
-                        let mut inner_slot_stack = slot.get_stack();
-                        if inner_slot_stack
-                            .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
-                                bundle.toggle_selected_item(
-                                    pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                                );
-                            })
-                            .is_some()
-                        {
-                            slot.get_inventory()
-                                .set_stack(slot.get_index(), inner_slot_stack);
-                        }
+                        slot.update_stack(&mut |stack| {
+                            stack
+                                .edit_data_component(|bundle: &mut BundleContentsImpl| {
+                                    bundle.toggle_selected_item(
+                                        BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                                    );
+                                })
+                                .is_some()
+                        });
                     }
                 }
 
@@ -1322,8 +1383,9 @@ pub trait ScreenHandler: Send + Sync {
                         } else {
                             1
                         };
-                        *cursor_stack =
-                            slot.insert_stack_count(cursor_stack.clone(), transfer_count);
+                        if slot.can_insert(&cursor_stack) {
+                            slot.put_in(&mut cursor_stack, transfer_count);
+                        }
                     }
                 } else if slot.can_take_items(player) {
                     if cursor_stack.is_empty() && can_grab {
@@ -1337,6 +1399,7 @@ pub trait ScreenHandler: Send + Sync {
                             // Reverse order of operations, shouldn't affect anything
                             *cursor_stack = taken.clone();
                             slot.on_take_item(player, &taken);
+                            player.on_crafted_post_process(&mut cursor_stack);
 
                             if self.window_type().is_none() && (5..9).contains(&slot_index) {
                                 let equipment_slot = cursor_stack
@@ -1383,14 +1446,11 @@ pub trait ScreenHandler: Send + Sync {
                             } else {
                                 1
                             };
-                            *cursor_stack =
-                                slot.insert_stack_count(cursor_stack.clone(), insert_count);
+                            slot.put_in(&mut cursor_stack, insert_count);
                         } else if cursor_stack.item_count
                             <= slot.get_max_item_count_for_stack(&cursor_stack)
                         {
-                            let old_cursor_stack = cursor_stack.clone();
-                            *cursor_stack = slot_stack;
-                            slot.set_stack(old_cursor_stack);
+                            slot.swap_stack(&slot_stack, &mut cursor_stack);
                         }
                     } else if can_grab
                         && ItemStack::are_items_and_components_equal(&slot_stack, &cursor_stack)
@@ -1404,8 +1464,8 @@ pub trait ScreenHandler: Send + Sync {
                         );
 
                         if let Some(taken) = taken {
-                            cursor_stack.increment(taken.item_count);
-                            slot.on_take_item(player, &taken);
+                            let taken = finish_take(player, slot.as_ref(), taken);
+                            add_to_cursor(player, slot.as_ref(), &mut cursor_stack, taken);
                         }
                     }
                 }
@@ -1418,52 +1478,46 @@ pub trait ScreenHandler: Send + Sync {
                 return;
             }
             let player_inventory = player.get_inventory();
-            let mut button_stack = player_inventory.get_stack(button as usize);
+            let button_slot = self.player_slot(&player_inventory, button as usize);
+            let button_stack = button_slot.get_stack();
             let source_slot = self.get_behaviour().slots[slot_index as usize].clone();
             let source_stack = source_slot.get_cloned_stack();
             let can_put = self.get_behaviour().can_put_in_slot(slot_index as usize);
             let can_grab = self.get_behaviour().can_grab_from_slot(slot_index as usize);
 
-            if !button_stack.is_empty() || !source_stack.is_empty() {
-                if button_stack.is_empty() {
-                    if can_grab && source_slot.can_take_items(player) {
-                        player_inventory.set_stack(button as usize, source_stack.clone());
-                        source_slot.set_stack(ItemStack::EMPTY.clone());
-                        source_slot.on_take_item(player, &source_stack);
+            if button_stack.is_empty() {
+                if !source_stack.is_empty() && can_grab && source_slot.can_take_items(player) {
+                    let taken = source_slot.take_stack(source_stack.item_count);
+                    if !taken.is_empty() {
+                        let taken = finish_take(player, source_slot.as_ref(), taken);
+                        give_back(player, button_slot.as_ref(), taken);
                     }
-                } else if can_put
-                    && source_stack.is_empty()
-                    && source_slot.can_insert(&button_stack)
-                {
-                    let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
-                    if button_stack.item_count > max_count {
-                        source_slot.set_stack(button_stack.split(max_count));
-                        player_inventory.set_stack(button as usize, button_stack);
-                    } else {
-                        player_inventory.set_stack(button as usize, ItemStack::EMPTY.clone());
-                        source_slot.set_stack(button_stack);
-                    }
-                } else if can_grab
-                    && can_put
-                    && source_slot.can_take_items(player)
-                    && source_slot.can_insert(&button_stack)
-                {
-                    let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
-                    if button_stack.item_count > max_count {
-                        source_slot.set_stack(button_stack.split(max_count));
-                        player_inventory.set_stack(button as usize, button_stack);
-                        source_slot.on_take_item(player, &source_stack);
-
-                        let mut displaced_stack = source_stack;
-                        player_inventory.insert_stack_anywhere(&mut displaced_stack);
-                        if !displaced_stack.is_empty() {
-                            player.drop_item(displaced_stack, true);
+                }
+                return;
+            }
+            if !can_put || !source_slot.can_insert(&button_stack) {
+                return;
+            }
+            let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
+            if source_stack.is_empty() {
+                let mut moving = button_slot.take_matching(&button_stack, max_count);
+                source_slot.put_in(&mut moving, u8::MAX);
+                give_back(player, button_slot.as_ref(), moving);
+            } else if can_grab && source_slot.can_take_items(player) {
+                let mut moving = button_slot.take_matching(&button_stack, max_count);
+                if !moving.is_empty() && source_slot.swap_stack(&source_stack, &mut moving) {
+                    moving = finish_take(player, source_slot.as_ref(), moving);
+                }
+                // The stack that was in the slot, which gets the place of the other one.
+                if button_stack.item_count > max_count {
+                    if let Some(mut moving) = player.hold_item(moving) {
+                        player_inventory.insert_stack_anywhere(&mut moving);
+                        if !moving.is_empty() {
+                            player.drop_item(moving, true);
                         }
-                    } else {
-                        player_inventory.set_stack(button as usize, source_stack.clone());
-                        source_slot.set_stack(button_stack);
-                        source_slot.on_take_item(player, &source_stack);
                     }
+                } else {
+                    give_back(player, button_slot.as_ref(), moving);
                 }
             }
         }
@@ -1543,6 +1597,9 @@ pub struct ScreenHandlerBehaviour {
     pub skip_item_click_overrides: bool,
     /// The `stillValid` rule of the screen. `None` keeps the screen open.
     pub validity_check: Option<ContainerValidityCheck>,
+    /// The screen gave its items back. A click that waited for the lock of the screen during the
+    /// close changes nothing.
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1582,14 +1639,19 @@ impl ScreenHandlerBehaviour {
             container_slots: 0,
             skip_item_click_overrides: false,
             validity_check: None,
+            closed: false,
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    /// Whether players can put items into the slot `index` of this screen.
+    #[must_use]
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    /// Whether players can take items out of the slot `index` of this screen.
+    #[must_use]
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
     }
 

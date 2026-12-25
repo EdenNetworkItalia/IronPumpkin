@@ -186,8 +186,9 @@ impl SimulatedPlayer {
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let inventory = self.player.inventory();
-        let mut stack = inventory.get_stack_in_hand(hand);
+        let slot = self.player.hand_slot(hand);
+        let before = self.player.inventory().get_slot(slot);
+        let mut stack = before.clone();
         let handled = target.interact_with_hand(&self.player, &mut stack, hand);
         let interacted = handled.unwrap_or_else(|| target.interact(&self.player, &mut stack));
         if !interacted {
@@ -195,7 +196,7 @@ impl SimulatedPlayer {
                 .item_registry
                 .use_on_entity(&mut stack, &self.player, target);
         }
-        inventory.set_stack_in_hand(hand, stack);
+        self.player.commit_used_slot(slot, &before, &stack);
         Ok(())
     }
 
@@ -256,6 +257,7 @@ impl SimulatedPlayer {
                 &server,
             );
             if in_world()
+                && !held.is_empty()
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {

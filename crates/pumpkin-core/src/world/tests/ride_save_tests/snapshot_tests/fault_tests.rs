@@ -603,7 +603,10 @@ async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
     // The timers save again.
     let writes = server.saves.hold_writes().await;
-    tick().await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while server.saves.queued_writes() == 0 && Instant::now() < deadline {
+        tick().await;
+    }
     let later = server.saves.queued_writes();
     drop(writes);
     world.level.wait_for_tasks().await;

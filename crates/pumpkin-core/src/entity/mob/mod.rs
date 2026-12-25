@@ -733,6 +733,21 @@ impl MobEntity {
             .put(slot, stack)
     }
 
+    /// Takes the stack out of a slot that still holds `expected`. `false` when an event handler or
+    /// another thread changed the slot since the read of `expected`.
+    pub fn take_item_slot(&self, slot: &EquipmentSlot, expected: &ItemStack) -> bool {
+        let mut equipment = self
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_same = equipment.get(slot).are_equal(expected);
+        if is_same {
+            equipment.put(slot, ItemStack::EMPTY.clone());
+        }
+        is_same
+    }
+
     /// Returns the stack that the slot held before.
     pub fn set_item_slot_and_drop_when_killed(
         &self,
@@ -2453,14 +2468,17 @@ pub trait Mob: EntityBase + Send + Sync {
                 hand: hand.packet_id(),
                 cancelled: false,
             };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             if event.cancelled {
                 return Some(false);
             }
         }
 
+        // A handler can have taken the item.
+        if !mob_entity.take_item_slot(&slot, &stack) {
+            return Some(false);
+        }
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
         world.emit_game_event_by(GameEvent::Unequip.name(), entity.pos.load(), entity);
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
@@ -3506,7 +3524,7 @@ pub trait Mob: EntityBase + Send + Sync {
             mob.living_entity.entity.entity_id,
             player.clone(),
         );
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
         !event.cancelled
     }
 

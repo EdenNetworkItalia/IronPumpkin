@@ -191,7 +191,7 @@ fn an_aborted_extract_after_another_write_gives_back_its_items() {
         let mut transaction = Transaction::open_root().unwrap();
         assert_eq!(wrapper.extract_at(0, &stone(), 2, &mut transaction), 2);
         let mut stack = inv.get_stack(0);
-        stack.item_count += 1;
+        stack.increment(1);
         inv.set_stack(0, stack);
     }
     assert_eq!(count(&inv.get_stack(0)), 6);
@@ -207,7 +207,7 @@ fn an_aborted_insert_after_another_take_takes_back_its_items() {
         let mut transaction = Transaction::open_root().unwrap();
         assert_eq!(wrapper.insert_at(0, &stone(), 2, &mut transaction), 2);
         let mut stack = inv.get_stack(0);
-        stack.item_count -= 1;
+        stack.decrement(1);
         inv.set_stack(0, stack);
     }
     assert_eq!(count(&inv.get_stack(0)), 4);
@@ -224,7 +224,7 @@ fn an_abort_undoes_only_its_own_writes_around_another_write() {
         let mut transaction = Transaction::open_root().unwrap();
         assert_eq!(wrapper.extract_at(0, &stone(), 2, &mut transaction), 2);
         let mut stack = inv.get_stack(0);
-        stack.item_count += 3;
+        stack.increment(3);
         inv.set_stack(0, stack);
         assert_eq!(wrapper.extract_at(0, &stone(), 4, &mut transaction), 4);
     }

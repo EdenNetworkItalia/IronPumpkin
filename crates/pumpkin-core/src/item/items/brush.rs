@@ -138,9 +138,7 @@ impl ItemBehaviour for BrushItem {
             player_arc,
             item.clone(),
         );
-        if world.fire_block_event(&location, block, event).is_none()
-            || !Arc::ptr_eq(&player.world(), &world)
-        {
+        if world.fire_block_event(&location, block, event).is_none() || !player.can_act_in(&world) {
             return BlockActionResult::Fail;
         }
 

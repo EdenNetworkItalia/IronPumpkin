@@ -8507,7 +8507,7 @@ impl World {
                 &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
             );
             if self.get_block_state_id(position) != broken_block_state.id
-                || !Arc::ptr_eq(&player.world(), self)
+                || !player.can_act_in(self)
             {
                 return None;
             }
@@ -8810,7 +8810,7 @@ impl World {
         )?;
         // handlers may also replace the block or move the player
         if self.get_block_state_id(position) != broken_block_state.id
-            || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
+            || cause.is_some_and(|player| !player.can_act_in(self))
         {
             return None;
         }

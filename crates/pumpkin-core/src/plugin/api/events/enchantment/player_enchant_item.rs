@@ -8,6 +8,9 @@ use crate::plugin::player::PlayerEvent;
 
 /// Fires after an enchanting table applied enchantments to an item.
 ///
+/// The player has paid the levels and the lapis lazuli then, so a handler that closes the table
+/// gives only the rest back. `NeoForge` fires the event before it consumes the lapis lazuli.
+///
 /// It cannot be cancelled: [`EnchantItemEvent`](super::EnchantItemEvent) fires before the enchantments apply and can
 /// change or cancel them.
 ///

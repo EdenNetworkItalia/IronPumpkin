@@ -149,7 +149,7 @@ impl BeehiveBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
         // handlers may move the player
-        if !Arc::ptr_eq(&args.player.world(), args.world) {
+        if !args.player.can_act_in(args.world) {
             return BlockActionResult::PassToDefaultBlockAction;
         }
         if !Self::take_honey(args, state_id) {
@@ -192,7 +192,7 @@ impl BeehiveBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
         // handlers may move the player
-        if !Arc::ptr_eq(&args.player.world(), args.world) {
+        if !args.player.can_act_in(args.world) {
             return BlockActionResult::PassToDefaultBlockAction;
         }
         if !Self::take_honey(args, state_id) {

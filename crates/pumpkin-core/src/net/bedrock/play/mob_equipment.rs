@@ -17,7 +17,7 @@ impl BedrockClient {
         // `NeoForge` fires `PlayerSwitchHotbarSlotEvent.Pre` only when the slot changes.
         if previous_slot != slot {
             let mut event = PlayerItemHeldEvent::new(player.clone(), previous_slot, slot);
-            event = server.plugin_manager.fire_blocking(server, event);
+            event = server.plugin_manager.fire_action(server, player, event);
             if event.cancelled {
                 self.try_enqueue_client_packet(&CPlayerHotbar {
                     selected_slot: VarUInt(u32::from(previous_slot)),

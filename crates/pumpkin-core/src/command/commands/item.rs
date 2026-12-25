@@ -76,9 +76,7 @@ impl CommandExecutor for BlockReplaceExecutor {
             );
         }
 
-        let mut item_stack = parsed_stack.clone();
-        item_stack.item_count = count as u8;
-        inventory.set_stack(slot, item_stack);
+        inventory.set_stack(slot, parsed_stack.copy_with_count(count as u8));
 
         let msg = TextComponent::translate_cross(
             translation::java::COMMANDS_ITEM_BLOCK_SET_SUCCESS,
@@ -117,8 +115,7 @@ impl CommandExecutor for EntityReplaceExecutor {
         };
 
         let mut modified_count = 0;
-        let mut item_stack = parsed_stack.clone();
-        item_stack.item_count = count as u8;
+        let item_stack = parsed_stack.copy_with_count(count as u8);
 
         for target in &targets {
             if let Some(player) = target.get_player() {

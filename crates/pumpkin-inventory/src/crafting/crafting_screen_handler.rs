@@ -911,7 +911,7 @@ fn recipe_matches(
                 {
                     return None;
                 }
-                slot.item_count = 1;
+                slot.set_count(1);
                 sherds[idx] = slot;
             }
             Some(RecipeResult {
@@ -1127,22 +1127,24 @@ impl Slot for ResultSlot {
                 .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
                 .or_else(|| ingredient.crafting_remainder());
             self.inventory.remove_stack_specific(i, 1);
-            let Some(remainder) = remainder else {
+            let Some(mut remainder) = remainder else {
                 continue;
             };
 
-            let remaining = self.inventory.get_stack(i);
-            if remaining.is_empty() {
-                self.inventory.set_stack(i, remainder);
-            } else if remaining.are_items_and_components_equal(&remainder) {
-                let mut merged = remaining;
-                merged.increment(remainder.item_count);
-                self.inventory.set_stack(i, merged);
-            } else {
-                let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
-                    player.drop_item(leftover, false);
+            self.inventory.update_stack(i, &mut |held| {
+                if held.is_empty() {
+                    std::mem::swap(held, &mut remainder);
+                } else if held.are_items_and_components_equal(&remainder) {
+                    held.increment(remainder.item_count);
+                    remainder.clear();
+                } else {
+                    return false;
                 }
+                true
+            });
+            player.get_inventory().insert_stack_anywhere(&mut remainder);
+            if !remainder.is_empty() {
+                player.drop_item(remainder, false);
             }
         }
         self.refill_output();
@@ -1189,15 +1191,9 @@ impl Slot for ResultSlot {
         }
         count
     }
+    /// Matches the recipe again: the ingredients can be other ones since the last update.
     fn take_stack(&self, _amount: u8) -> ItemStack {
-        if self.has_stack() {
-            self.result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        } else {
-            ItemStack::EMPTY.clone()
-        }
+        self.refill_output()
     }
 }
 
@@ -1282,57 +1278,22 @@ impl ScreenHandler for CraftingTableScreenHandler {
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
         self.drop_inventory(player, self.crafting_inventory.clone());
+        // The empty grid clears the result.
+        self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            let stack_prev = slot_stack.clone();
-            if slot_index == 0 {
-                if !self.insert_item(&mut slot_stack, 10, 46, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if (1..=9).contains(&slot_index) {
-                if !self.insert_item(&mut slot_stack, 10, 46, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if (10..46).contains(&slot_index) {
-                if !self.insert_item(&mut slot_stack, 1, 10, false) {
-                    if slot_index < 37 {
-                        if !self.insert_item(&mut slot_stack, 37, 46, false) {
-                            return ItemStack::EMPTY.clone();
-                        }
-                    } else if !self.insert_item(&mut slot_stack, 10, 37, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-            } else if !self.insert_item(&mut slot_stack, 10, 46, false) {
-                return ItemStack::EMPTY.clone();
-            }
-            let stack = slot_stack.clone();
-            drop(slot_stack);
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
-            }
-            if stack.item_count == stack_prev.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            let mut taken_stack = stack_prev.clone();
-            taken_stack.set_count(stack_prev.item_count - stack.item_count);
-            slot.on_take_item(player, &taken_stack);
-
-            if slot_index == 0 {
-                slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
-                if !stack.is_empty() {
-                    player.drop_item(stack, false);
-                }
-            }
-            return stack_prev;
+        if slot_index == 0 {
+            return self.move_result(player, slot_index, 10, 46, true);
         }
-        ItemStack::EMPTY.clone()
+        if slot_index < 10 {
+            return self.move_items(player, slot_index, 10, 46, false);
+        }
+        let moved = self.move_items(player, slot_index, 1, 10, false);
+        if !moved.is_empty() {
+            return moved;
+        }
+        let (start, end) = if slot_index < 37 { (37, 46) } else { (10, 37) };
+        self.move_items(player, slot_index, start, end, false)
     }
 }
 

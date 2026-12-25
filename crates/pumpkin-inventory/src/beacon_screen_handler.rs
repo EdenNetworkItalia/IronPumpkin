@@ -132,8 +132,7 @@ impl ScreenHandler for BeaconScreenHandler {
         let Some(slot) = self.behaviour.slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        let mut stack = slot.get_stack();
-        let original = stack.clone();
+        let stack = slot.get_stack();
         let payment = &self.behaviour.slots[0];
         let (start, end, reverse) = if slot_index == 0 {
             (1, END, true)
@@ -144,11 +143,6 @@ impl ScreenHandler for BeaconScreenHandler {
         } else {
             (1, HOTBAR, false)
         };
-        if stack.is_empty() || !self.insert_item(&mut stack, start, end, reverse) {
-            return ItemStack::EMPTY.clone();
-        }
-        slot.set_stack(stack.clone());
-        slot.on_take_item(player, &stack);
-        original
+        self.move_items(player, slot_index, start, end, reverse)
     }
 }

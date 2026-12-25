@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
@@ -15,6 +15,7 @@ mod ironpumpkin;
 
 use crate::{
     player::player_inventory::PlayerInventory,
+    result_take::{OnPanic, ResultTarget, give_result, result_target, return_input},
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
     slot::{NormalSlot, Slot},
     window_property::{Anvil, WindowProperty},
@@ -27,8 +28,6 @@ pub struct AnvilResultSlot {
     pub cost: Arc<AtomicI32>,
     pub repair_item_count_cost: Arc<AtomicI32>,
     pub only_renaming: Arc<AtomicBool>,
-    /// The last take that waits for the anvil craft events.
-    pub take: Arc<Mutex<Option<AnvilTake>>>,
 }
 
 impl AnvilResultSlot {
@@ -47,13 +46,12 @@ impl AnvilResultSlot {
             cost,
             repair_item_count_cost,
             only_renaming,
-            take: Arc::new(Mutex::new(None)),
         }
     }
 }
 
-/// A take of the anvil result: the inputs before the take, the output and the vanilla costs.
-/// The anvil craft events fire with it after the player released the screen-handler lock.
+/// A take of the anvil result: the inputs and the output, which left their slots, and the vanilla
+/// costs. The anvil craft events fire with it after the player released the screen-handler lock.
 #[derive(Clone)]
 pub struct AnvilTake {
     pub left: ItemStack,
@@ -62,36 +60,43 @@ pub struct AnvilTake {
     pub cost: i32,
     pub repair_item_count_cost: i32,
     pub only_renaming: bool,
+    pub target: ResultTarget,
 }
 
-/// The vanilla end of a take (`AnvilMenu#onTake`): pays the levels, uses the inputs and damages
-/// the anvil.
-fn finish_take(
-    inventory: &dyn Inventory,
-    player: &dyn InventoryPlayer,
-    cost: i32,
-    repair_item_count_cost: i32,
-    only_renaming: bool,
-) {
-    if !player.has_infinite_materials() {
-        player.add_experience_levels(-cost);
-    }
-
-    if repair_item_count_cost > 0 {
-        let mut addition = inventory.get_stack(1);
-        if !addition.is_empty() && addition.item_count > repair_item_count_cost as u8 {
-            addition.decrement(repair_item_count_cost as u8);
-            inventory.set_stack(1, addition);
-        } else {
-            inventory.set_stack(1, ItemStack::EMPTY.clone());
+impl AnvilTake {
+    /// Pays the levels of a take that waited for its event. Returns `false`, without a change, for
+    /// a player that left: its data can be saved already, so the levels cannot be paid any more.
+    fn pay_after_event(&self, player: &dyn InventoryPlayer) -> bool {
+        if player.is_leaving() {
+            return false;
         }
-    } else if !only_renaming {
-        inventory.set_stack(1, ItemStack::EMPTY.clone());
+        let before = player.experience_level();
+        self.pay_levels(player);
+        // The change of the levels fires an event of its own, and the player can leave during it.
+        if player.is_leaving() {
+            player.add_experience_levels(before - player.experience_level());
+            return false;
+        }
+        true
     }
 
-    inventory.set_stack(0, ItemStack::EMPTY.clone());
-    player.use_anvil();
-    inventory.mark_dirty();
+    fn pay_levels(&self, player: &dyn InventoryPlayer) {
+        if !player.has_infinite_materials() {
+            player.add_experience_levels(-self.cost);
+        }
+    }
+
+    /// Uses the inputs and damages the anvil. Returns the rest of the right input.
+    fn use_inputs(&self, player: &dyn InventoryPlayer) -> ItemStack {
+        let mut rest = self.right.clone();
+        if self.repair_item_count_cost > 0 {
+            rest.decrement(u8::try_from(self.repair_item_count_cost).unwrap_or(u8::MAX));
+        } else if !self.only_renaming {
+            rest.clear();
+        }
+        player.use_anvil();
+        rest
+    }
 }
 
 impl Slot for AnvilResultSlot {
@@ -107,6 +112,11 @@ impl Slot for AnvilResultSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn can_insert(&self, _stack: &ItemStack) -> bool {
         false
     }
@@ -117,29 +127,18 @@ impl Slot for AnvilResultSlot {
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
-        let cost = self.cost.load(Ordering::Relaxed);
-        let repair_item_count_cost = self.repair_item_count_cost.load(Ordering::Relaxed);
-        let only_renaming = self.only_renaming.load(Ordering::Relaxed);
-        if player.listens_to_anvil_craft() {
-            // The inputs stay until the anvil craft events fired after the lock.
-            *self.take.lock().unwrap_or_else(PoisonError::into_inner) = Some(AnvilTake {
-                left: self.inventory.get_stack(0),
-                right: self.inventory.get_stack(1),
-                output: stack.clone(),
-                cost,
-                repair_item_count_cost,
-                only_renaming,
-            });
-            return;
-        }
-        self.cost.store(0, Ordering::Relaxed);
-        finish_take(
-            self.inventory.as_ref(),
-            player,
-            cost,
-            repair_item_count_cost,
-            only_renaming,
-        );
+        let take = AnvilTake {
+            left: self.inventory.remove_stack(0),
+            right: self.inventory.remove_stack(1),
+            output: stack.clone(),
+            cost: self.cost.swap(0, Ordering::Relaxed),
+            repair_item_count_cost: self.repair_item_count_cost.load(Ordering::Relaxed),
+            only_renaming: self.only_renaming.load(Ordering::Relaxed),
+            target: ResultTarget::Cursor,
+        };
+        take.pay_levels(player);
+        self.inventory.set_stack(1, take.use_inputs(player));
+        self.mark_dirty();
     }
 
     fn mark_dirty(&self) {
@@ -179,8 +178,10 @@ pub struct AnvilScreenHandler {
     pub repair_cost: Arc<AtomicI32>,
     pub repair_item_count_cost: Arc<AtomicI32>,
     pub only_renaming: Arc<AtomicBool>,
-    /// Shared with [`AnvilResultSlot::take`].
-    pub craft_take: Arc<Mutex<Option<AnvilTake>>>,
+    /// The take that waits for the anvil craft events.
+    craft_take: Option<AnvilTake>,
+    /// The inputs of the current result.
+    result_inputs: [ItemStack; 2],
     update_event_pending: bool,
 }
 
@@ -275,7 +276,8 @@ impl AnvilScreenHandler {
             repair_cost: cost.clone(),
             repair_item_count_cost: repair_item_count_cost.clone(),
             only_renaming: only_renaming.clone(),
-            craft_take: Arc::new(Mutex::new(None)),
+            craft_take: None,
+            result_inputs: [ItemStack::EMPTY.clone(), ItemStack::EMPTY.clone()],
             update_event_pending: false,
         };
 
@@ -291,7 +293,6 @@ impl AnvilScreenHandler {
             repair_item_count_cost,
             only_renaming,
         );
-        handler.craft_take = result_slot.take.clone();
         handler.add_slot(Arc::new(result_slot));
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
@@ -351,6 +352,7 @@ impl AnvilScreenHandler {
 
     #[allow(clippy::too_many_lines)]
     pub fn create_result(&mut self, has_infinite_materials: bool) {
+        self.result_inputs = self.inputs();
         let input = self.inventory.get_stack(0);
         self.only_renaming.store(false, Ordering::Relaxed);
         self.set_repair_cost(1);
@@ -574,54 +576,17 @@ impl ScreenHandler for AnvilScreenHandler {
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-
-            match slot_index.cmp(&2) {
-                std::cmp::Ordering::Equal => {
-                    // Result slot: from anvil to player
-                    if !slot.can_take_items(player) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                    if !self.insert_item(&mut slot_stack, 3, 39, true) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                    slot.on_quick_move_crafted(slot_stack.clone(), stack_left.clone());
-                    slot.on_take_item(player, &stack_left);
-                    self.update_result(player);
-                    self.send_content_updates();
-                    return stack_left;
-                }
-                std::cmp::Ordering::Less => {
-                    // Input slots (0, 1): from anvil to player
-                    if !self.insert_item(&mut slot_stack, 3, 39, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-                std::cmp::Ordering::Greater => {
-                    // From player to anvil input slots (0..2)
-                    if !self.insert_item(&mut slot_stack, 0, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-            }
-
-            if slot_stack.item_count == stack_left.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            slot.set_stack_prev(slot_stack.clone(), stack_left.clone());
-            slot.on_take_item(player, &slot_stack);
-            slot.mark_dirty();
+        let moved = match slot_index {
+            2 if !self.get_behaviour().slots[2].can_take_items(player) => ItemStack::EMPTY.clone(),
+            2 => self.move_result(player, slot_index, 3, 39, true),
+            0..2 => self.move_items(player, slot_index, 3, 39, false),
+            _ => self.move_items(player, slot_index, 0, 2, false),
+        };
+        if !moved.is_empty() {
             self.update_result(player);
             self.send_content_updates();
         }
-
-        stack_left
+        moved
     }
 
     fn on_slot_click(
@@ -631,14 +596,20 @@ impl ScreenHandler for AnvilScreenHandler {
         action_type: pumpkin_protocol::java::server::play::SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
-        let inputs = [self.inventory.get_stack(0), self.inventory.get_stack(1)];
-        self.internal_on_slot_click(slot_index, button, action_type, player);
+        let is_result = slot_index == 2;
+        if is_result && self.inputs_changed() {
+            // The click is for the result of other inputs.
+        } else if is_result
+            && player.listens_to_anvil_craft()
+            && let Some(target) = result_target(self, 2, (3, 39), button, &action_type, player)
+        {
+            self.begin_take(target);
+        } else {
+            self.internal_on_slot_click(slot_index, button, action_type, player);
+        }
         // Vanilla `slotsChanged`: the result, and the update event, follow a click on the anvil
         // slots or a change of the inputs (a shift-click from the player inventory).
-        if (0..=2).contains(&slot_index)
-            || !self.inventory.get_stack(0).are_equal(&inputs[0])
-            || !self.inventory.get_stack(1).are_equal(&inputs[1])
-        {
+        if (0..=2).contains(&slot_index) || self.inputs_changed() {
             self.update_result(player);
         }
         self.send_content_updates();

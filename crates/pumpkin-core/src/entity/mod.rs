@@ -6225,7 +6225,7 @@ impl Entity {
                     holder_id: holder.get_entity().entity_id,
                     cancelled: false,
                 };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             return !event.cancelled;
         }
         true
@@ -6454,7 +6454,7 @@ impl Entity {
                     entity_id: self.entity_id,
                     cancelled: false,
                 };
-                let event = server.plugin_manager.fire_blocking(&server, event);
+                let event = server.plugin_manager.fire_action(&server, player, event);
                 if event.cancelled {
                     return false;
                 }

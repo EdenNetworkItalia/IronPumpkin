@@ -180,9 +180,7 @@ impl ItemFrameEntity {
     }
 
     pub fn set_item(&self, mut item_stack: ItemStack, update_neighbours: bool) {
-        if !item_stack.is_empty() {
-            item_stack.item_count = 1;
-        }
+        item_stack.set_count(1);
         self.replace_item(item_stack.clone());
         self.show_item(item_stack, update_neighbours);
     }

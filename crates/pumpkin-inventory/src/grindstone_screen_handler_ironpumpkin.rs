@@ -1,6 +1,6 @@
 use super::{
-    GrindstoneInputs, GrindstonePlace, GrindstoneScreenHandler, GrindstoneTake, ItemStack,
-    Ordering, PoisonError, ScreenHandler,
+    GrindstoneInputs, GrindstonePlace, GrindstoneScreenHandler, GrindstoneTake, InventoryPlayer,
+    ItemStack, Ordering, ResultTarget, ScreenHandler, give_result, return_input, take_experience,
 };
 
 impl GrindstoneScreenHandler {
@@ -11,6 +11,17 @@ impl GrindstoneScreenHandler {
         self.xp.store(-1, Ordering::Relaxed);
         self.create_result();
         self.update_event_pending = true;
+    }
+
+    pub(super) fn inputs(&self) -> [ItemStack; 2] {
+        [Self::INPUT_SLOT, Self::ADDITIONAL_SLOT].map(|slot| self.inventory.get_stack(slot))
+    }
+
+    /// Whether the inputs are other ones than those of the current result, as when a plugin
+    /// changed them. A click then does not take the result.
+    pub(super) fn inputs_changed(&self) -> bool {
+        let inputs = self.inputs();
+        (0..2).any(|slot| !inputs[slot].are_equal(&self.result_inputs[slot]))
     }
 
     /// Whether a grindstone place event is pending, and clears it.
@@ -36,7 +47,7 @@ impl GrindstoneScreenHandler {
         inputs: &GrindstoneInputs,
         place: GrindstonePlace,
     ) -> bool {
-        if self.closed
+        if self.get_behaviour().closed
             || !self
                 .inventory
                 .get_stack(Self::INPUT_SLOT)
@@ -62,40 +73,47 @@ impl GrindstoneScreenHandler {
         true
     }
 
-    /// The take that waits for the grindstone take event, and clears it.
-    pub fn take_take_event(&self) -> Option<GrindstoneTake> {
-        self.take
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+    /// Takes the inputs and the output out of their slots, for the grindstone take event. The take
+    /// ends in [`Self::end_take`].
+    pub(super) fn begin_take(&mut self, target: ResultTarget) {
+        let top = self.inventory.remove_stack(Self::INPUT_SLOT);
+        let bottom = self.inventory.remove_stack(Self::ADDITIONAL_SLOT);
+        self.take = Some(GrindstoneTake {
+            xp: take_experience(&self.xp, &top, &bottom),
+            top,
+            bottom,
+            output: self.inventory.remove_stack(Self::RESULT_SLOT),
+            target,
+        });
     }
 
-    /// Puts `top` and `bottom` into the empty input slots after the grindstone take event, and
-    /// updates the result when `update_result` is set (a cancelled take restores the inputs and
-    /// leaves the result empty, as `NeoForge` does). Returns `false` and changes nothing when the
-    /// grindstone closed or an input slot is not empty: the caller then gives the stacks to the
-    /// player.
-    pub fn apply_take_event(
+    /// The take that waits for the grindstone take event, and clears it.
+    pub const fn take_take_event(&mut self) -> Option<GrindstoneTake> {
+        self.take.take()
+    }
+
+    /// Gives the inputs of a take back that did not end.
+    pub fn return_inputs(&self, take: &GrindstoneTake, player: &dyn InventoryPlayer) {
+        return_input(self, Self::INPUT_SLOT, take.top.clone(), player);
+        return_input(self, Self::ADDITIONAL_SLOT, take.bottom.clone(), player);
+    }
+
+    /// Ends `take` after the grindstone take event: the player gets the output. `top` and `bottom`
+    /// are the inputs that the event decided.
+    pub fn end_take(
         &mut self,
+        take: GrindstoneTake,
         top: ItemStack,
         bottom: ItemStack,
-        update_result: bool,
-    ) -> bool {
-        if self.closed
-            || !self.inventory.get_stack(Self::INPUT_SLOT).is_empty()
-            || !self.inventory.get_stack(Self::ADDITIONAL_SLOT).is_empty()
-        {
-            return false;
-        }
-        if top.is_empty() && bottom.is_empty() {
-            return true;
-        }
-        self.inventory.set_stack(Self::INPUT_SLOT, top);
-        self.inventory.set_stack(Self::ADDITIONAL_SLOT, bottom);
-        if update_result {
+        player: &dyn InventoryPlayer,
+    ) {
+        return_input(self, Self::INPUT_SLOT, top, player);
+        return_input(self, Self::ADDITIONAL_SLOT, bottom, player);
+        let slots = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END);
+        give_result(self, take.target, slots, take.output, player);
+        if !self.get_behaviour().closed {
             self.update_result();
+            self.send_content_updates();
         }
-        self.send_content_updates();
-        true
     }
 }

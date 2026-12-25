@@ -338,11 +338,7 @@ impl CrossbowItem {
         }
         equipment.put(slot, current.clone());
         if let Some((ammo_slot, mut remaining)) = ammo {
-            if remaining.item_count > 1 {
-                remaining.item_count -= 1;
-            } else {
-                remaining = ItemStack::EMPTY.clone();
-            }
+            remaining.decrement(1);
             equipment.put(&ammo_slot, remaining);
         }
         *out_stack = current;

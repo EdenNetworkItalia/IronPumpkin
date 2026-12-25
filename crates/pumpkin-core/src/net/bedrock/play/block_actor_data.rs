@@ -32,7 +32,7 @@ fn apply_sign_text(
         is_front,
     );
     if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
     }
     if event.cancelled {
         return;

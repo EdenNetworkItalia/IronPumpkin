@@ -4,7 +4,7 @@ use pumpkin_data::data_component_impl::{ContainerImpl, DataComponentImpl, with_u
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, unread::Unread};
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
 use std::sync::RwLock;
@@ -18,7 +18,6 @@ use crate::world::{BlockFlags, World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
 use pumpkin_inventory::{Clearable, Inventory, UnreadSlots};
-use pumpkin_nbt::unread::Unread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationStatus {

@@ -67,7 +67,7 @@ impl JavaClient {
             }
 
             // event may move the player or change it
-            if !Arc::ptr_eq(&player.world(), &world) {
+            if !player.can_act_in(&world) {
                 return Ok(());
             }
             let block = world.get_block(&position);
@@ -96,8 +96,8 @@ impl JavaClient {
             (event.use_block, event.use_item)
         });
 
-        // event may move the player or change the block and hand
-        if !Arc::ptr_eq(&player.world(), &world) {
+        // event may move the player or change the block and hand, and the player can leave
+        if !player.can_act_in(&world) {
             return Ok(());
         }
         let block = world.get_block(&position);
@@ -158,7 +158,7 @@ impl JavaClient {
             // `useItemOn` awards no `Stats.ITEM_USED` for a consumed block use: the block does.
             if result.consumes_action() {
                 // a block event may have moved the player; advancement reads the result
-                if Arc::ptr_eq(&player.world(), &world) {
+                if player.can_act_in(&world) {
                     let block = world.get_block(&position);
                     trigger_item_used_on_block_advancement(
                         player, &world, &position, block, &before,
@@ -172,7 +172,7 @@ impl JavaClient {
                 return Ok(());
             }
             // a block event may have moved the player
-            if !Arc::ptr_eq(&player.world(), &world) {
+            if !player.can_act_in(&world) {
                 return Ok(());
             }
         }
@@ -210,9 +210,10 @@ impl JavaClient {
         let mut in_slot = before.clone();
 
         // use_on_block may have moved the player, skip placement and old-world reads
-        let still_in_world = Arc::ptr_eq(&player.world(), &world);
+        let still_in_world = player.can_act_in(&world);
 
-        if still_in_world && should_try_block_placement(&item_result) {
+        // The use can have taken the last item, and air is a block too.
+        if still_in_world && !item.is_empty() && should_try_block_placement(&item_result) {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
@@ -251,8 +252,7 @@ impl JavaClient {
         }
 
         // placement and statistic events may also have moved the player
-        if Arc::ptr_eq(&player.world(), &world)
-            && (item_result.consumes_action() || !item.are_equal(&before))
+        if player.can_act_in(&world) && (item_result.consumes_action() || !item.are_equal(&before))
         {
             // fresh block: advancement reads the result
             let block = world.get_block(&position);
@@ -317,7 +317,7 @@ impl JavaClient {
             && equipment_slot == &EquipmentSlot::MAIN_HAND
         {
             // use_with_item may have moved the player; skip default action in the old world
-            if !Arc::ptr_eq(&player.world(), world) {
+            if !player.can_act_in(world) {
                 return BlockActionResult::Pass;
             }
             let result = server.block_registry.on_use(

@@ -201,6 +201,15 @@ strip = false
 [profile.dev]
 debug = false
 
+# Most tests that load a chunk generate its terrain. 111 such tests take 385 s on a CI runner
+# without these two levels and 104 s with them. The build time stays the same. Level 2 for
+# pumpkin-world makes the build longer and the tests no faster.
+[profile.dev.package.pumpkin-util]
+opt-level = 2
+
+[profile.dev.package.pumpkin-world]
+opt-level = 1
+
 [workspace.dependencies]
 tokio = { version = "1.54", default-features = false }
 syn = { version = "3.0", default-features = false, features = [

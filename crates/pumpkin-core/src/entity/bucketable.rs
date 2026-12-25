@@ -95,7 +95,7 @@ pub fn bucket_mob_pickup(
                 bucket_item: mob.bucket_item().registry_key.to_string(),
                 cancelled: false,
             };
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
         if event.cancelled {
             return Some(true);
         }

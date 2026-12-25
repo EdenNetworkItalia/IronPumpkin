@@ -336,10 +336,7 @@ impl BlockRegistry {
             cancelled: false,
         };
         can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
-        if can_build_event.cancelled
-            || !can_build_event.buildable
-            || !Arc::ptr_eq(&player.world(), &world)
-        {
+        if can_build_event.cancelled || !can_build_event.buildable || !player.can_act_in(&world) {
             return Ok(None);
         }
 
@@ -367,7 +364,7 @@ impl BlockRegistry {
         ) {
             return Err(BlockPlacingError::Cancelled);
         }
-        if !Arc::ptr_eq(&player.world(), &world) {
+        if !player.can_act_in(&world) {
             return Ok(None);
         }
 

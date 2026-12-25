@@ -1386,7 +1386,7 @@ mod tests {
         assert!(lock.unlocks_with(&key));
 
         let mut wrong_count = key.clone();
-        wrong_count.item_count = 1;
+        wrong_count.set_count(1);
         assert!(!lock.unlocks_with(&wrong_count));
 
         let wrong_item = ItemStack::new_with_component(

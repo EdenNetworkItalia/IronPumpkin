@@ -44,4 +44,8 @@ A slot SHALL read and write the item of its `SlotSource`: the player inventory, 
 
 #### Scenario: A handler refuses part of a write
 - **WHEN** a click writes a handler slot and the handler moves less than the click needs
-- **THEN** the root transaction of the click rolls back, the cursor and the other slots get their stacks from before the click, and the client gets the whole menu again
+- **THEN** the root transaction of the click rolls back, the cursor and the container of the menu get their stacks from before the click, the slots of the player and of other containers lose only the changes of the click, and the client gets the whole menu again
+
+#### Scenario: A refused click drops an item
+- **WHEN** a click gives an item or experience to the player or drops an item, and a handler refuses a write of the same click
+- **THEN** nothing appears in the world or at the player, because these effects wait until the root commits, and the item is in its slot once

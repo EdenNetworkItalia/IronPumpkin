@@ -905,11 +905,9 @@ impl ItemStackSerializer<'_> {
             return None;
         }
         let shown = Self::shown_to(current, ids)?;
-        shown.are_items_and_components_equal(incoming).then(|| {
-            let mut stack = current.clone();
-            stack.item_count = incoming.item_count;
-            stack
-        })
+        shown
+            .are_items_and_components_equal(incoming)
+            .then(|| current.copy_with_count(incoming.item_count))
     }
 
     #[must_use]

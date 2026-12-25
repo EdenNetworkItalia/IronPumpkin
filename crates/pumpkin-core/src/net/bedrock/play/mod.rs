@@ -4,9 +4,7 @@ use std::{
 };
 
 use pumpkin_data::{
-    data_component_impl::{
-        ConsumableImpl, ConsumeAnimation, EquipmentSlot, EquippableImpl, FoodImpl,
-    },
+    data_component_impl::{ConsumableImpl, ConsumeAnimation, EquipmentSlot, FoodImpl},
     item_stack::ItemStack,
 };
 use pumpkin_inventory::{
@@ -227,6 +225,7 @@ pub mod emote;
 pub mod emote_list;
 pub mod interaction;
 pub mod inventory_action;
+mod item_stack_moves;
 pub mod item_stack_request;
 pub(super) use item_stack_request::record_update;
 pub mod mob_equipment;

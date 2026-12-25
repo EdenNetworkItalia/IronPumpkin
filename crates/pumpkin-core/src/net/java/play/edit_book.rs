@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::BookSizeConfig;
+use pumpkin_data::data_component::DataComponent;
 
 impl JavaClient {
     pub fn handle_edit_book(&self, player: &Player, packet: &SEditBook<'_>) {
@@ -28,7 +29,7 @@ impl JavaClient {
         let mut pages: Vec<String> = packet.pages.iter().map(|p| (*p).to_string()).collect();
         let mut title = packet.title.map(std::string::ToString::to_string);
         let signing = title.is_some();
-        let slot = player.inventory().get_selected_slot() as u32;
+        let selected_slot = usize::from(player.inventory().get_selected_slot());
 
         if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id)
             && let Some(server) = player.world().server.upgrade()
@@ -36,13 +37,13 @@ impl JavaClient {
             let mut event =
                 crate::plugin::api::events::player::player_edit_book::PlayerEditBookEvent {
                     player: player_arc,
-                    slot,
+                    slot: selected_slot as u32,
                     pages: pages.clone(),
                     title: title.clone(),
                     signing,
                     cancelled: false,
                 };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             if event.cancelled {
                 return;
             }
@@ -51,7 +52,10 @@ impl JavaClient {
         }
 
         if let Some(title) = title {
-            let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
+            // `signBook`: the other components of the book stay.
+            let mut written_book =
+                held_stack.transmute_copy(&Item::WRITTEN_BOOK, held_stack.item_count);
+            written_book.remove_data_component(DataComponent::WritableBookContent);
             let content = WrittenBookContentImpl {
                 title: title.into(),
                 author: player.gameprofile.name.clone(),
@@ -60,17 +64,17 @@ impl JavaClient {
                     .into_iter()
                     .map(|page| TextComponent::text(page).into())
                     .collect(),
-                resolved: false,
+                resolved: true,
             };
             written_book.set_data_component(content);
-            player.replace_slot(slot as usize, &held_stack, written_book);
+            player.replace_slot(selected_slot, &held_stack, written_book);
         } else {
             let mut writable_book = held_stack.clone();
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
             writable_book.set_data_component(content);
-            player.replace_slot(slot as usize, &held_stack, writable_book);
+            player.replace_slot(selected_slot, &held_stack, writable_book);
         }
     }
 }

@@ -223,7 +223,7 @@ impl EquipmentTable {
                 continue;
             }
             if !matches!(slot, EquipmentSlot::MainHand(_) | EquipmentSlot::OffHand(_)) {
-                item.item_count = 1;
+                item.set_count(1);
             }
             mob.get_mob_entity().set_item_slot(&slot, item);
             if let Some(chances) = &self.slot_drop_chances
