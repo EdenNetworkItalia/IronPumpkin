@@ -1265,11 +1265,9 @@ impl Forest {
             .filter(|&&child| self.nodes[child].player.is_none())
             .flat_map(|&child| self.records(child))
             .collect::<Vec<_>>();
-        let Some(mut record) = self.write(node, |nbt| node.entity.write_nbt(nbt)) else {
+        let Some(mut record) = self.write(node) else {
             return passengers;
         };
-        // The live passengers: the ones of the snapshot replace them.
-        record.child_tags.remove("Passengers");
         if !passengers.is_empty() {
             let passengers = passengers.into_iter().map(NbtTag::Compound).collect();
             record.put_list("Passengers", passengers);
@@ -1277,10 +1275,11 @@ impl Forest {
         vec![record]
     }
 
-    /// Runs `write`, which can call a mod. `None` when it panics.
-    fn write(&self, node: &Node, write: impl FnOnce(&mut NbtCompound)) -> Option<NbtCompound> {
+    /// The record of the entity alone. The write can call a mod: `None` when it panics.
+    fn write(&self, node: &Node) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        let written = catch_unwind(AssertUnwindSafe(|| write(&mut nbt))).is_ok();
+        let write = AssertUnwindSafe(|| node.entity.write_nbt_alone(&mut nbt));
+        let written = catch_unwind(write).is_ok();
         if written == self.unwritable.contains(&node.uuid) {
             lock(&self.tried).insert(node.uuid, written);
         }
@@ -1327,11 +1326,7 @@ impl Forest {
         let uuid = player.gameprofile.id;
         let node = self.players.get(&player_key(player));
         let node = node.map(|(node, _)| &self.nodes[*node]);
-        let mut data = node
-            .and_then(|node| self.write(node, |nbt| EntityBase::write_nbt(player.as_ref(), nbt)));
-        if let Some(data) = &mut data {
-            data.child_tags.remove("RootVehicle");
-        }
+        let data = node.and_then(|node| self.write(node));
         let mut fallback = None;
         let vehicle = node.and_then(|node| node.parent);
         let root_vehicle = match (vehicle, self.saved.data.get(&uuid)) {

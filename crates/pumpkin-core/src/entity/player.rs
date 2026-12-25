@@ -9969,6 +9969,19 @@ impl EntityBase for Player {
         self
     }
 
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        self.write_nbt_alone(nbt);
+        let root_vehicle = if self.living_entity.entity.get_vehicle().is_some() {
+            self.root_vehicle_nbt()
+        } else {
+            self.kept_ride().or_else(|| self.saved_attach())
+        };
+        if let Some(root_vehicle) = root_vehicle {
+            nbt.put_compound("RootVehicle", root_vehicle);
+        }
+        self.living_entity.entity.write_passengers(nbt);
+    }
+
     #[expect(clippy::too_many_lines)]
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.write_shoulders(nbt);
@@ -10095,14 +10108,6 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
-        let root_vehicle = if self.living_entity.entity.get_vehicle().is_some() {
-            self.root_vehicle_nbt()
-        } else {
-            self.kept_ride().or_else(|| self.saved_attach())
-        };
-        if let Some(root_vehicle) = root_vehicle {
-            nbt.put_compound("RootVehicle", root_vehicle);
-        }
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
