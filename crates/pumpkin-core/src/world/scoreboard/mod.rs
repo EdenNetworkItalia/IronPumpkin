@@ -1,7 +1,13 @@
+use crate::server::inactive::Inactive;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use pumpkin_data::Block;
+use pumpkin_data::entity::EntityType;
+use pumpkin_data::item::Item;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
     bedrock::client::{
@@ -134,15 +140,142 @@ impl ScoreboardTarget for crate::server::Server {
     }
 }
 
+/// Vanilla `Identifier.bySeparator` with `.`: without a namespace it is `minecraft`.
+fn by_separator(id: &str) -> (&str, &str) {
+    match id.split_once('.') {
+        Some(("", path)) => ("minecraft", path),
+        Some(parts) => parts,
+        None => ("minecraft", id),
+    }
+}
+
+/// The name that vanilla `ObjectiveCriteria.byName` gives to `name`.
+///
+/// `None`: it does not know the criterion. A statistic criterion is `<type>:<value>`, two
+/// identifiers with `.` for `:`, such as `mined:stone` or `minecraft.mined:minecraft.stone`.
+#[must_use]
+pub fn canonical_criterion(name: &str) -> Option<String> {
+    if let Some(color) = name
+        .strip_prefix("teamkill.")
+        .or_else(|| name.strip_prefix("killedByTeam."))
+    {
+        let known = NamedColor::try_from(color).is_ok_and(|parsed| parsed.name() == color);
+        return known.then(|| name.to_string());
+    }
+    let Some((category, value)) = name.split_once(':') else {
+        let known = matches!(
+            name,
+            "dummy"
+                | "trigger"
+                | "deathCount"
+                | "playerKillCount"
+                | "totalKillCount"
+                | "health"
+                | "food"
+                | "air"
+                | "armor"
+                | "xp"
+                | "level"
+        );
+        return known.then(|| name.to_string());
+    };
+    let ("minecraft", category) = by_separator(category) else {
+        return None;
+    };
+    let (namespace, path) = by_separator(value);
+    let id = format!("{namespace}:{path}");
+    let known = match StatisticCategory::from_registry_key(category)? {
+        StatisticCategory::Mined => Block::from_name(&id).is_some(),
+        StatisticCategory::Crafted
+        | StatisticCategory::Used
+        | StatisticCategory::Broken
+        | StatisticCategory::PickedUp
+        | StatisticCategory::Dropped => Item::from_registry_key(&id).is_some(),
+        StatisticCategory::Killed | StatisticCategory::KilledBy => {
+            EntityType::from_name(&id).is_some()
+        }
+        StatisticCategory::Custom => CustomStatistic::from_registry_key(&id).is_some(),
+    };
+    known.then(|| format!("minecraft.{category}:{namespace}.{path}"))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scoreboard {
     objectives: FxHashMap<String, ScoreboardObjective>,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    /// What the game removed since the last save. `None`: no file holds this scoreboard.
+    removed: Option<BTreeSet<Removal>>,
+    /// Objectives and teams of the file that the server cannot use.
+    pub(crate) inactive_objectives: Inactive,
+    pub(crate) inactive_teams: Inactive,
+}
+
+/// An entry that the game removed. The saved file must not give its data to a new one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Removal {
+    /// With its scores and display slots.
+    Objective(String),
+    /// The holder and the objective.
+    Score(String, String),
+    Team(String),
 }
 
 impl Scoreboard {
+    /// From now the scoreboard records what it removes, for its file.
+    pub(crate) fn track_removals(&mut self) {
+        self.removed = Some(BTreeSet::new());
+    }
+
+    /// The copy that a save writes. It takes the removals since the last one.
+    pub(crate) fn save_copy(&mut self) -> Self {
+        let copy = self.clone();
+        if let Some(removed) = &mut self.removed {
+            removed.clear();
+        }
+        copy
+    }
+
+    /// Whether the saved data holds an objective of this name that no command or plugin sees.
+    #[must_use]
+    pub fn holds_inactive_objective(&self, name: &str) -> bool {
+        self.inactive_objectives.holds(name)
+    }
+
+    #[must_use]
+    pub fn holds_inactive_team(&self, name: &str) -> bool {
+        self.inactive_teams.holds(name)
+    }
+
+    /// For the remove command of an operator: drops the inactive objective with its scores and
+    /// display slots. Returns whether there was one.
+    pub(crate) fn release_objective(&mut self, name: &str) -> bool {
+        let released = self.inactive_objectives.release("objective", name) > 0;
+        if released {
+            self.record(Removal::Objective(name.to_string()));
+        }
+        released
+    }
+
+    pub(crate) fn release_team(&mut self, name: &str) -> bool {
+        let released = self.inactive_teams.release("team", name) > 0;
+        if released {
+            self.record(Removal::Team(name.to_string()));
+        }
+        released
+    }
+
+    pub(crate) fn removals(&self) -> impl Iterator<Item = &Removal> {
+        self.removed.iter().flatten()
+    }
+
+    fn record(&mut self, removal: Removal) {
+        if let Some(removed) = &mut self.removed {
+            removed.insert(removal);
+        }
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -240,6 +373,13 @@ impl Scoreboard {
             );
             return;
         }
+        if self.inactive_objectives.holds(&objective.name) {
+            warn!(
+                "The saved data holds an inactive objective named {}: none is created",
+                objective.name
+            );
+            return;
+        }
 
         let je_update = CUpdateObjectives::new(
             objective.name.clone(),
@@ -261,18 +401,20 @@ impl Scoreboard {
         self.refresh_bedrock_objective(target, &name);
     }
 
+    /// Changes how an objective shows. Its criterion stays, as vanilla has no way to change it.
     pub fn update_objective(
         &mut self,
         target: &impl ScoreboardTarget,
-        objective: ScoreboardObjective,
+        mut objective: ScoreboardObjective,
     ) {
-        if !self.objectives.contains_key(&objective.name) {
+        let Some(old) = self.objectives.get(&objective.name) else {
             warn!(
                 "Tried to update an objective which does not exist: {}",
                 &objective.name
             );
             return;
-        }
+        };
+        objective.criterion.clone_from(&old.criterion);
 
         let je_update = CUpdateObjectives::new(
             objective.name.clone(),
@@ -416,6 +558,7 @@ impl Scoreboard {
         self.objectives.remove(name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
+        self.record(Removal::Objective(name.to_string()));
     }
 
     pub fn update_score(&mut self, target: &impl ScoreboardTarget, score: ScoreboardScore) {
@@ -499,8 +642,13 @@ impl Scoreboard {
             });
         }
 
-        if let Some(objective_scores) = self.scores.get_mut(objective_name) {
-            objective_scores.remove(entity_name);
+        if let Some(objective_scores) = self.scores.get_mut(objective_name)
+            && objective_scores.remove(entity_name).is_some()
+        {
+            self.record(Removal::Score(
+                entity_name.to_string(),
+                objective_name.to_string(),
+            ));
         }
     }
 
@@ -522,8 +670,14 @@ impl Scoreboard {
             });
         }
 
-        for obj_scores in self.scores.values_mut() {
-            obj_scores.remove(entity_name);
+        let mut removed = Vec::new();
+        for (objective, obj_scores) in &mut self.scores {
+            if obj_scores.remove(entity_name).is_some() {
+                removed.push(objective.clone());
+            }
+        }
+        for objective in removed {
+            self.record(Removal::Score(entity_name.to_string(), objective));
         }
     }
 
@@ -532,13 +686,20 @@ impl Scoreboard {
             warn!("Tried to create Team which already exists, {}", team.name);
             return;
         }
+        if self.inactive_teams.holds(&team.name) {
+            warn!(
+                "The saved data holds an inactive team named {}: none is created",
+                team.name
+            );
+            return;
+        }
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color_id(),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -557,18 +718,21 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    /// Changes the settings of a team. Its members stay: they have their own methods, and the
+    /// update packet carries none.
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(old) = self.teams.get(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
-        }
+        };
+        team.players.clone_from(&old.players);
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color_id(),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -597,6 +761,7 @@ impl Scoreboard {
         });
 
         self.teams.remove(name);
+        self.record(Removal::Team(name.to_string()));
     }
 
     pub fn add_player_to_team(
@@ -755,7 +920,7 @@ impl Scoreboard {
                 options: team.options,
                 nametag_visibility: team.nametag_visibility.to_str(),
                 collision_rule: team.collision_rule.to_str(),
-                color: team.color as i32,
+                color: team.color_id(),
                 player_prefix: &team.player_prefix,
                 player_suffix: &team.player_suffix,
             };
@@ -886,7 +1051,9 @@ pub struct Team {
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
-    pub color: NamedColor,
+    pub death_message_visibility: NameTagVisibility,
+    /// Vanilla `PlayerTeam.color`: a new team has none.
+    pub color: Option<NamedColor>,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,
     pub players: Vec<String>,
@@ -895,6 +1062,12 @@ pub struct Team {
 impl Team {
     pub(crate) const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
     pub(crate) const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
+
+    /// The team colour as `CSetPlayerTeam` takes it.
+    fn color_id(&self) -> i32 {
+        const NO_COLOR: i32 = 21;
+        self.color.map_or(NO_COLOR, |color| color as i32)
+    }
 
     #[must_use]
     pub const fn is_allow_friendly_fire(&self) -> bool {
