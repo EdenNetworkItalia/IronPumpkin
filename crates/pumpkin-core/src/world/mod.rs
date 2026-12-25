@@ -44,6 +44,7 @@ pub mod collision_context;
 pub mod entities;
 pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
+mod custom_data;
 mod ironpumpkin;
 pub(crate) mod snapshot;
 pub(crate) use ironpumpkin::hold_back_item_drop;
@@ -354,24 +355,6 @@ struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
-/// Pumpkin's own world data, empty when missing or unreadable.
-fn read_custom_data(level: &Level) -> NbtCompound {
-    let path = level
-        .level_folder
-        .root_folder
-        .join("pumpkin_custom_data.nbt");
-    if let Ok(bytes) = std::fs::read(path)
-        && let Ok(nbt) =
-            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                &mut std::io::Cursor::new(bytes),
-            ))
-    {
-        nbt.root_tag
-    } else {
-        NbtCompound::new()
-    }
-}
-
 /// Vanilla `LevelTicks.toRunThisTick` with its lazy `toRunThisTickSet`.
 #[derive(Default)]
 struct BlockTicksThisTick {
@@ -534,6 +517,7 @@ pub struct World {
     pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    custom_data_error: Option<(std::io::ErrorKind, String)>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
     /// Block entities that left the world on the chunk scheduler thread.
@@ -676,7 +660,7 @@ impl World {
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let custom_data = read_custom_data(&level);
+        let (custom_data, custom_data_error) = custom_data::load(&level);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -763,6 +747,7 @@ impl World {
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             pending_post_processing: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
+            custom_data_error,
             custom_block_entity_data: DashMap::default(),
             unloaded_block_entities: std::sync::Mutex::default(),
             promoting_block_entities: Default::default(),
@@ -11164,26 +11149,8 @@ impl World {
             error!("Failed to save the forced chunks: {e}");
         }
 
-        {
-            let custom_data = self
-                .custom_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !custom_data.is_empty() {
-                let custom_data_path = self
-                    .level
-                    .level_folder
-                    .root_folder
-                    .join("pumpkin_custom_data.nbt");
-                let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let written = nbt
-                    .write()
-                    .map_err(std::io::Error::other)
-                    .and_then(|bytes| std::fs::write(custom_data_path, bytes));
-                if let Err(e) = written {
-                    error!("Failed to save the custom data of the world: {e}");
-                }
-            }
+        if let Err(e) = self.save_custom_data() {
+            error!("Failed to save the plugin data of the world: {e}");
         }
 
         self.level

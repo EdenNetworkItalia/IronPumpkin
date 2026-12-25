@@ -615,6 +615,9 @@ impl Server {
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
+            if let Some(error) = world.custom_data_error() {
+                return Err(WorldInfoError::IoError(error));
+            }
             crate::plugin::attachments::load_level(&world);
             world.load_forced_chunks();
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
