@@ -169,6 +169,7 @@ fn an_io_error_stops_the_start() {
         "data/minecraft/scoreboard.dat",
         "data/minecraft/custom_boss_events.dat",
         "data/minecraft/scheduled_events.dat",
+        "data/minecraft/stopwatches.dat",
         "data/minecraft/maps/last_id.dat",
         "dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat",
         "dimensions/minecraft/the_nether/data/minecraft/raids.dat",
@@ -183,6 +184,7 @@ fn an_io_error_stops_the_start() {
             "scoreboard.dat",
             "custom_boss_events.dat",
             "scheduled_events.dat",
+            "stopwatches.dat",
         ] {
             write_saved_data(dir.path(), file, NbtCompound::new()).unwrap();
         }
@@ -458,37 +460,6 @@ fn world_clocks_keep_their_other_keys() {
     let data = data_of(&path);
     assert_eq!(data.get("minecraft:overworld"), Some(&clock(200)));
     assert_eq!(data.get("minecraft:the_end"), Some(&clock(7)));
-}
-
-#[test]
-fn a_stub_respects_the_old_file() {
-    let level = LevelData::default(Seed(5));
-    let dir = world(&level);
-    let names = [
-        "custom_boss_events.dat",
-        "random_sequences.dat",
-        "scoreboard.dat",
-        "stopwatches.dat",
-        "scheduled_events.dat",
-    ];
-    let paths = names.map(|name| data_file(dir.path(), name));
-    for path in &paths {
-        write_nbt(
-            &old(path),
-            saved_data(compound(&[("kept", NbtTag::Int(1))])),
-        );
-        let _ = fs::remove_file(path);
-    }
-
-    AnvilLevelInfo.write_world_info(&level, dir.path()).unwrap();
-
-    for path in &paths {
-        assert!(
-            !path.exists(),
-            "a stub hides the `_old` of {}",
-            path.display()
-        );
-    }
 }
 
 fn raid(id: i32, status: &str) -> NbtCompound {

@@ -10,7 +10,9 @@ mod codec;
 mod overlay;
 mod scheduled_events;
 mod scoreboard;
+mod stopwatches;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
 
@@ -27,11 +29,13 @@ use tracing::error;
 use self::bossbars::BossbarsFile;
 use self::scheduled_events::EventsFile;
 use self::scoreboard::ScoreboardFile;
+use self::stopwatches::StopwatchesFile;
 use super::Server;
 use super::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
 use crate::world::scoreboard::Scoreboard;
+use crate::world::stopwatches::Stopwatches;
 
 /// The files that a write could not save.
 pub type SaveResult = Result<(), String>;
@@ -47,6 +51,7 @@ pub struct Loaded {
     pub scoreboard: Scoreboard,
     pub bossbars: CustomBossbars,
     pub scheduled_functions: ScheduledFunctionQueue,
+    pub stopwatches: Stopwatches,
 }
 
 /// A saved data file and the `data` compound that it holds. It is written only for new content.
@@ -96,6 +101,7 @@ struct Written {
     scoreboard: (ScoreboardFile, DataFile),
     bossbars: (BossbarsFile, DataFile),
     events: (EventsFile, DataFile),
+    stopwatches: (StopwatchesFile, DataFile),
 }
 
 impl Written {
@@ -130,6 +136,12 @@ impl Written {
         let written = events_file.content(&scheduled_functions.events());
         let events_file = (events_file, DataFile { path, written });
 
+        let path = file("stopwatches.dat");
+        let content = read(&path, &[], &["stopwatches"])?;
+        let (mut stopwatches_file, stopwatches) = StopwatchesFile::load(content);
+        let written = stopwatches_file.content(&stopwatches.pack());
+        let stopwatches_file = (stopwatches_file, DataFile { path, written });
+
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
@@ -138,12 +150,14 @@ impl Written {
             scoreboard: scoreboard_file,
             bossbars: bossbars_file,
             events: events_file,
+            stopwatches: stopwatches_file,
         };
         let loaded = Loaded {
             sequences,
             scoreboard,
             bossbars,
             scheduled_functions,
+            stopwatches,
         };
         Ok((written, loaded))
     }
@@ -165,6 +179,7 @@ struct Copies {
     scoreboard: Scoreboard,
     bossbars: Vec<CustomBossbar>,
     events: Vec<ScheduledFunctionEvent>,
+    stopwatches: HashMap<String, u64>,
 }
 
 impl Copies {
@@ -176,6 +191,8 @@ impl Copies {
         let bossbars = file.write(kept.content(&self.bossbars));
         let (kept, file) = &mut written.events;
         let events = file.write(kept.content(&self.events));
+        let (kept, file) = &mut written.stopwatches;
+        let stopwatches = file.write(kept.content(&self.stopwatches));
 
         let results = vec![
             written.write_sequences(
@@ -185,6 +202,7 @@ impl Copies {
             scoreboard,
             bossbars,
             events,
+            stopwatches,
         ];
         let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
         if failed.is_empty() {
@@ -253,11 +271,13 @@ impl Server {
             let scoreboard = lock(&self.scoreboard).clone();
             let bossbars = lock(&self.bossbars).get_all_bossbars();
             let events = self.scheduled_functions.events();
+            let stopwatches = lock(&self.stopwatches).pack();
             let copies = Copies {
                 sequences,
                 scoreboard,
                 bossbars,
                 events,
+                stopwatches,
             };
             move |written: &mut Written| copies.write(written)
         })

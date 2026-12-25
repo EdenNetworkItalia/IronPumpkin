@@ -1009,27 +1009,6 @@ pub fn write_random_sequences(
     write_data_file(&path, root)
 }
 
-pub fn write_stopwatches_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("stopwatches.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut inner = NbtCompound::new();
-    inner.put_compound("stopwatches", NbtCompound::new());
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 #[derive(Clone, PartialEq, Debug)]
 pub struct RaidSaveEntry {
     pub id: i32,

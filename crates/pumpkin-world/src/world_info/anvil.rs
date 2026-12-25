@@ -21,8 +21,7 @@ use crate::world_info::{
     data_files::{
         find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
         read_wandering_trader, read_weather, read_world_clocks, write_game_rules,
-        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
-        write_world_gen_settings,
+        write_wandering_trader, write_weather, write_world_clocks, write_world_gen_settings,
     },
     default_data_packs, is_readable_data_version, start_checks,
 };
@@ -688,11 +687,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         wandering_trader.data_version = data_version;
         if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
             error!("Failed to write wandering_trader.dat: {e}");
-        }
-
-        // stopwatches.dat
-        if let Err(e) = write_stopwatches_stub(level_folder, data_version) {
-            error!("Failed to write stopwatches.dat: {e}");
         }
 
         Ok(())
@@ -1516,7 +1510,6 @@ mod test {
         let data_dir = temp_dir.path().join("data").join("minecraft");
         let expected_files = [
             "game_rules.dat",
-            "stopwatches.dat",
             "wandering_trader.dat",
             "world_clocks.dat",
             "world_gen_settings.dat",

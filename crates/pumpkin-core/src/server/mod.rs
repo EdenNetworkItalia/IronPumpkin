@@ -455,7 +455,7 @@ impl Server {
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
-            stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
+            stopwatches: std::sync::Mutex::new(loaded.stopwatches),
             random_sequences: std::sync::Mutex::new(loaded.sequences),
             saved_data,
             advancement_manager,

@@ -532,6 +532,41 @@ async fn unknown_timers_are_kept() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn stopwatches_are_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "stopwatches.dat");
+    write_data(
+        &path,
+        compound(&[
+            (
+                "stopwatches",
+                NbtTag::Compound(compound(&[
+                    ("mymod:old", NbtTag::Long(3_600_000)),
+                    ("mymod:odd", text("soon")),
+                ])),
+            ),
+            ("modded", NbtTag::Int(1)),
+        ]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    run(&server, "stopwatch create mymod:new");
+    let server = restart(&folder, server).await?;
+    {
+        let stopwatches = server.stopwatches.lock().unwrap();
+        assert_eq!(stopwatches.ids(), ["mymod:new", "mymod:old"]);
+    };
+    server.shutdown().await;
+
+    let data = read_data(&path)?;
+    assert_eq!(data.get_int("modded"), Some(1));
+    let saved = data.get_compound("stopwatches").ok_or("no stopwatches")?;
+    assert!(saved.get_long("mymod:old").ok_or("no old")? >= 3_600_000);
+    assert!(saved.get_long("mymod:new").ok_or("no new")? < 3_600_000);
+    assert_eq!(saved.get_string("mymod:odd"), Some("soon"));
+    Ok(())
+}
+
 /// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
 #[tokio::test]
 async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {
