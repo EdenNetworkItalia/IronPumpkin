@@ -72,6 +72,16 @@ fn try_convert_to_mud(
     }
 
     let world = player.world();
+    if !world.change_used_block(
+        Some(player),
+        block,
+        &location,
+        world.get_block_state_id(&location),
+        Block::MUD.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    ) {
+        return BlockActionResult::Consume;
+    }
     world.play_sound(
         Sound::EntityGenericSplash,
         SoundCategory::Blocks,
@@ -86,11 +96,6 @@ fn try_convert_to_mud(
         GameEvent::FluidPlace.name(),
         location.to_f64(),
         &player.living_entity.entity,
-    );
-    world.set_block_state(
-        &location,
-        Block::MUD.default_state.id,
-        BlockFlags::NOTIFY_ALL,
     );
 
     let mut glass_bottle = ItemStack::new(1, &Item::GLASS_BOTTLE);
@@ -174,7 +179,7 @@ impl ItemBehaviour for SplashPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::SPLASH_POTION);
+        let entity = Entity::new(world, position, &EntityType::SPLASH_POTION);
         let splash = SplashPotionEntity::new_shot(entity, &player.living_entity.entity);
         splash.set_item_stack(stack.copy_with_count(1));
 
@@ -244,7 +249,7 @@ impl ItemBehaviour for LingeringPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::LINGERING_POTION);
+        let entity = Entity::new(world, position, &EntityType::LINGERING_POTION);
         let ling = LingeringPotionEntity::new_shot(entity, &player.living_entity.entity);
         ling.set_item_stack(stack.copy_with_count(1));
 

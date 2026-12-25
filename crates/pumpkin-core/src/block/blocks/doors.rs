@@ -71,16 +71,21 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
         &player.living_entity.entity,
     );
 
-    world.set_block_state(
+    // A listener of the game event can have broken the door.
+    world.set_block_state_if(
         block_pos,
         door_props.to_state_id(block),
         BlockFlags::NOTIFY_LISTENERS,
+        |id| id == block_state,
     );
-    world.set_block_state(
-        &other_pos,
-        other_door_props.to_state_id(other_block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    if other_block == block {
+        world.set_block_state_if(
+            &other_pos,
+            other_door_props.to_state_id(other_block),
+            BlockFlags::NOTIFY_LISTENERS,
+            |id| id == other_state_id,
+        );
+    }
 }
 
 fn can_open_door(block: &Block) -> bool {

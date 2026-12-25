@@ -68,7 +68,16 @@ impl ItemBehaviour for EnderEyeItem {
             new_state_id.to_state(),
             &location,
         );
-        world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_LISTENERS);
+        if !world.change_used_block(
+            Some(player),
+            block,
+            &location,
+            state_id,
+            new_state_id,
+            BlockFlags::NOTIFY_LISTENERS,
+        ) {
+            return BlockActionResult::Consume;
+        }
         world.update_neighbour_for_output_signal(&location, block);
         // Consume one item.
         item.decrement_unless_creative(player.gamemode.load(), 1);

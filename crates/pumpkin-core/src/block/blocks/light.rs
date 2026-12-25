@@ -26,12 +26,15 @@ impl BlockBehaviour for LightBlock {
             let state_id = args.world.get_block_state_id(args.position);
             let mut props = LightLikeProperties::from_state_id(state_id);
             props.level = (props.level + 1) % 16;
-            args.world.set_block_state(
-                args.position,
+            if args.change_block(
+                state_id,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
-            BlockActionResult::SuccessServer
+            ) {
+                BlockActionResult::SuccessServer
+            } else {
+                BlockActionResult::Consume
+            }
         } else {
             BlockActionResult::Consume
         }

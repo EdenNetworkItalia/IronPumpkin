@@ -72,6 +72,13 @@ pub(crate) fn try_wax_block(
     let new_block = replacement.to_block();
     let current_state_id = world.get_block_state_id(&location);
     let new_state_id = new_block.with_properties_of(block, current_state_id);
+    // The callbacks run after the other half of a door has changed too.
+    let Some(change) = world.claim_block_for(&location, current_state_id, new_state_id) else {
+        if let Some(player) = source {
+            player.sync_refused_use(world, location);
+        }
+        return false;
+    };
     // The other half of a double chest follows the clicked block, as vanilla `useOn`.
     let mut chest_neighbor = None;
 
@@ -84,10 +91,11 @@ pub(crate) fn try_wax_block(
         let (other_block, other_state_id) = world.get_block_and_state_id(&other_half_pos);
         if other_block == block {
             let other_new_state_id = new_block.with_properties_of(other_block, other_state_id);
-            world.set_block_state(
+            world.set_block_state_if(
                 &other_half_pos,
                 other_new_state_id,
                 BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                |id| id == other_state_id,
             );
         }
     } else if matches!(
@@ -110,17 +118,18 @@ pub(crate) fn try_wax_block(
                 let neighbor_new_block = neighbor_waxed.to_block();
                 let neighbor_new_state =
                     neighbor_new_block.with_properties_of(neighbor_block, neighbor_state_id);
-                world.set_block_state(
+                world.set_block_state_if(
                     &neighbor_pos,
                     neighbor_new_state,
                     BlockFlags::NOTIFY_LISTENERS,
+                    |id| id == neighbor_state_id,
                 );
                 chest_neighbor = Some((neighbor_pos, neighbor_new_state));
             }
         }
     }
 
-    world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_ALL);
+    world.on_block_state_set(&location, change, new_state_id, BlockFlags::NOTIFY_ALL);
     // A dispenser (no player) waxes with no game event, as vanilla.
     if let Some(player) = source {
         world.emit_game_event_with_context(

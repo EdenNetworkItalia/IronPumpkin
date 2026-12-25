@@ -1242,6 +1242,30 @@ fn a_player_and_a_mob_who_break_a_block_get_one_drop() {
     assert_eq!((copies, most), (0, 1), "(rounds with a copy, most torches)");
 }
 
+/// `CandleCakeBlock.useWithoutItem`: one bite gives the candle back.
+#[test]
+fn two_players_eat_a_candle_cake_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_200, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    let state = Block::CANDLE_CAKE.default_state.id;
+    let found = use_rounds(pos, state, ItemStack::EMPTY, &Item::CANDLE, 1);
+    assert_eq!(found, (0, 1), "(rounds with a copy, most candles)");
+}
+
+/// `BlockTransformer.transformBlock`: one use of a hoe on rooted dirt gives one hanging root.
+#[test]
+fn two_players_till_rooted_dirt_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_300, 150, 0);
+    load_chunk(pos);
+    let state = Block::ROOTED_DIRT.default_state.id;
+    let hoe = ItemStack::new(1, &Item::IRON_HOE);
+    let found = use_rounds(pos, state, &hoe, &Item::HANGING_ROOTS, 1);
+    assert_eq!(found, (0, 1), "(rounds with a copy, most roots)");
+}
+
 /// The screen of a dead nautilus closes, like the one of a dead donkey.
 #[test]
 fn the_screen_of_a_dead_nautilus_closes() {

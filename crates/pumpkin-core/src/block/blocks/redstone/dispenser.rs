@@ -1110,6 +1110,7 @@ impl DispenserBlock {
     /// in front of the dispenser. Without one, the block stays and the other shears uses go on.
     fn shear_harvest_block(ctx: &DispenseContext<'_>, tool: &ItemStack) -> bool {
         let target = Self::target_position(ctx);
+        let (block, state_id) = ctx.world.get_block_and_state_id(&target);
         let Some(new_state_id) = crate::plugin::level_events::tool_modification_of(
             ctx.world,
             &target,
@@ -1121,8 +1122,9 @@ impl DispenserBlock {
         ) else {
             return false;
         };
-        ctx.world
-            .set_block_state(&target, new_state_id, BlockFlags::NOTIFY_ALL);
+        if !Self::change_block(ctx, block, &target, state_id, new_state_id) {
+            return false;
+        }
         ctx.world
             .emit_game_event(GameEvent::Shear.name(), target.to_centered_f64());
         true
@@ -1139,6 +1141,12 @@ impl DispenserBlock {
 
         let mut props = BeeNestLikeProperties::from_state_id(state_id);
         if props.honey_level < FULL_HONEY_LEVEL {
+            return false;
+        }
+
+        // The honey leaves the hive before the honeycombs appear.
+        props.honey_level = 0;
+        if !Self::change_block(ctx, block, &target, state_id, props.to_state_id(block)) {
             return false;
         }
 
@@ -1159,10 +1167,6 @@ impl DispenserBlock {
                 Self::drop_at(ctx.world, target.to_centered_f64(), stack);
             }
         }
-
-        props.honey_level = 0;
-        ctx.world
-            .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 
         true
     }
@@ -1236,8 +1240,9 @@ impl DispenserBlock {
             }
 
             props.honey_level = 0;
-            ctx.world
-                .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+            if !Self::change_block(ctx, block, &target, state_id, props.to_state_id(block)) {
+                return false;
+            }
             Self::consume_with_remainder(
                 ctx,
                 dispenser,
@@ -1276,10 +1281,9 @@ impl DispenserBlock {
         item: &mut ItemStack,
     ) -> bool {
         let target = Self::target_position(ctx);
-        if !ctx
-            .world
-            .get_block(&target)
-            .has_tag(&tag::Block::MINECRAFT_CONVERTIBLE_TO_MUD)
+        let (block, state_id) = ctx.world.get_block_and_state_id(&target);
+        if !block.has_tag(&tag::Block::MINECRAFT_CONVERTIBLE_TO_MUD)
+            || !Self::change_block(ctx, block, &target, state_id, Block::MUD.default_state.id)
         {
             return false;
         }
@@ -1295,8 +1299,6 @@ impl DispenserBlock {
             .play_block_sound(Sound::ItemBottleEmpty, SoundCategory::Blocks, *ctx.position);
         ctx.world
             .emit_game_event(GameEvent::FluidPlace.name(), ctx.position.to_centered_f64());
-        ctx.world
-            .set_block_state(&target, Block::MUD.default_state.id, BlockFlags::NOTIFY_ALL);
 
         Self::consume_with_remainder(ctx, dispenser, item, ItemStack::new(1, &Item::GLASS_BOTTLE));
         true
@@ -1317,9 +1319,10 @@ impl DispenserBlock {
         }
 
         props.charges += 1;
+        if !Self::change_block(ctx, block, &target, state_id, props.to_state_id(block)) {
+            return Some(false);
+        }
         let _ = item.split(1);
-        ctx.world
-            .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
         ctx.world.play_block_sound(
             Sound::BlockRespawnAnchorCharge,
             SoundCategory::Blocks,
@@ -1369,8 +1372,15 @@ impl DispenserBlock {
             block.default_state.id
         };
 
-        ctx.world
-            .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
+        if ctx
+            .world
+            .set_block_state_if(&target, state_id, BlockFlags::NOTIFY_ALL, |id| {
+                id.to_state().is_air()
+            })
+            .is_none()
+        {
+            return false;
+        }
         if block == &Block::WITHER_SKELETON_SKULL {
             ctx.world
                 .emit_game_event(GameEvent::BlockPlace.name(), target.to_centered_f64());
@@ -1386,7 +1396,8 @@ impl DispenserBlock {
         };
 
         let target = Self::target_position(ctx);
-        if !ctx.world.get_block_state(&target).replaceable() {
+        let replaced = ctx.world.get_block_state(&target);
+        if !replaced.replaceable() {
             return false;
         }
 
@@ -1397,9 +1408,19 @@ impl DispenserBlock {
             Facing::Up
         };
 
+        if ctx
+            .world
+            .set_block_state_if(
+                &target,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_ALL,
+                |id| id == replaced.id,
+            )
+            .is_none()
+        {
+            return false;
+        }
         let placed = item.split(1);
-        ctx.world
-            .set_block_state(&target, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
         if let Some(block_entity) = ctx.world.get_block_entity(&target) {
             block_entity.apply_item_components(&placed);
         }
@@ -1487,6 +1508,24 @@ impl DispenserBlock {
         }
 
         false
+    }
+
+    /// [`World::change_used_block`] by the dispenser.
+    fn change_block(
+        ctx: &DispenseContext<'_>,
+        block: &Block,
+        target: &BlockPos,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+    ) -> bool {
+        ctx.world.change_used_block(
+            None,
+            block,
+            target,
+            expected,
+            new_state,
+            BlockFlags::NOTIFY_ALL,
+        )
     }
 
     fn consume_with_remainder(

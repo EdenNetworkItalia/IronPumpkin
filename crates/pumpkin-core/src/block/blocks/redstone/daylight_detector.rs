@@ -32,8 +32,9 @@ impl BlockBehaviour for DaylightDetectorBlock {
         props.inverted = !props.inverted;
 
         let new_state = props.to_state_id(args.block);
-        args.world
-            .set_block_state(args.position, new_state, BlockFlags::NOTIFY_LISTENERS);
+        if !args.change_block(state.id, new_state, BlockFlags::NOTIFY_LISTENERS) {
+            return BlockActionResult::Consume;
+        }
         args.world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),

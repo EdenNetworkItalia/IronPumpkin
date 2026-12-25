@@ -263,6 +263,46 @@ pub struct UseWithItemArgs<'a> {
     pub equipment_slot: &'a EquipmentSlot,
 }
 
+impl NormalUseArgs<'_> {
+    /// [`World::change_used_block`] by the player of this use.
+    #[must_use]
+    pub fn change_block(
+        &self,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.world.change_used_block(
+            Some(self.player),
+            self.block,
+            self.position,
+            expected,
+            new_state,
+            flags,
+        )
+    }
+}
+
+impl UseWithItemArgs<'_> {
+    /// [`World::change_used_block`] by the player of this use.
+    #[must_use]
+    pub fn change_block(
+        &self,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.world.change_used_block(
+            Some(self.player),
+            self.block,
+            self.position,
+            expected,
+            new_state,
+            flags,
+        )
+    }
+}
+
 pub struct BlockHitResult<'a> {
     pub face: &'a BlockDirection,
     pub cursor_pos: &'a Vector3<f32>,

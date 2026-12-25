@@ -110,11 +110,14 @@ impl BlockBehaviour for NoteBlock {
             return BlockActionResult::Fail;
         };
         note_props.note = note;
-        args.world.set_block_state(
-            args.position,
+        // A handler can have broken the block.
+        if !args.change_block(
+            block_state.id,
             note_props.to_state_id(args.block),
             BlockFlags::NOTIFY_ALL,
-        );
+        ) {
+            return BlockActionResult::Fail;
+        }
         Self::play_note(
             &note_props,
             args.world,

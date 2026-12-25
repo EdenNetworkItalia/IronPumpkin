@@ -2467,6 +2467,24 @@ impl Player {
         self.sync_inventory_to_client();
     }
 
+    /// Sends the block and both hands as they are, for a use of the block that the client predicted
+    /// and the server refused.
+    pub(crate) fn sync_refused_use(&self, world: &Arc<World>, position: BlockPos) {
+        self.sync_block_state(world, position);
+        self.sync_hands();
+    }
+
+    /// Sends both hands as they are.
+    pub(crate) fn sync_hands(&self) {
+        let inventory = self.inventory();
+        for slot in [
+            usize::from(inventory.get_selected_slot()),
+            PlayerInventory::OFF_HAND_SLOT,
+        ] {
+            self.sync_hand_slot(slot, inventory.get_stack(slot));
+        }
+    }
+
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
         self.damage_item_stack_internal(stack, amount, true)

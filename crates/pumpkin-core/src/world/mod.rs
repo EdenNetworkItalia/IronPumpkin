@@ -8004,6 +8004,53 @@ impl World {
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
     }
 
+    /// The change of a block by a use of it, by hand, by a mob or by a dispenser. Only one of two
+    /// uses at the same time gets the change, so a use gives and takes its items after it. When
+    /// `position` no longer has the state `expected` of `block`, nothing changes and the client
+    /// of `user` gets the block and the hands as they are.
+    pub fn change_used_block(
+        self: &Arc<Self>,
+        user: Option<&Player>,
+        block: &Block,
+        position: &BlockPos,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        if expected.to_block() == block
+            && self
+                .set_block_state_if(position, new_state, flags, |id| id == expected)
+                .is_some()
+        {
+            return true;
+        }
+        if let Some(player) = user {
+            player.sync_refused_use(self, *position);
+        }
+        false
+    }
+
+    /// Puts a claimed block back with its block entity, for a change that a plugin refused. A
+    /// block that came to its place since stays.
+    pub fn restore_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        state: BlockStateId,
+        entity: Option<Arc<dyn BlockEntity>>,
+    ) -> bool {
+        let is_free = |id: BlockStateId| {
+            let current = id.to_state();
+            current.is_air() || current.is_liquid()
+        };
+        let restored = self
+            .set_block_state_if(position, state, BlockFlags::NOTIFY_ALL, is_free)
+            .is_some();
+        if restored && let Some(entity) = entity {
+            self.add_block_entity(entity);
+        }
+        restored
+    }
+
     /// Replaces the moving block at `position` with the state from `final_state` and removes its
     /// block entity in the same chunk access. If the chunk unloads first, both stay saved and
     /// the move finishes after the reload. Returns whether the block was replaced.
