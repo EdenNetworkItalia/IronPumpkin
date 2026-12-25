@@ -4,7 +4,7 @@
 //! 50 players break and place a torch.
 //!
 //! `cargo bench -p pumpkin-core --bench player_packets` prints the times of each phase. With
-//! `-- moves`, `-- near`, `-- far` or `-- builders` only that group runs.
+//! `-- moves`, `-- near`, `-- far`, `-- builders` or `-- leavers` only that group runs.
 #![expect(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -135,6 +135,51 @@ fn report(name: &str, mut times: Vec<Duration>) {
     );
 }
 
+/// Lets the players of one place see each other. The clients of this bench confirm no chunks, and
+/// without a confirmed chunk nobody tracks a player who stands in it.
+fn track(players: &[(Arc<Player>, BlockPos)]) {
+    let world = support::world();
+    let mut chunks: Vec<_> = players
+        .iter()
+        .map(|(_, home)| home.chunk_position())
+        .collect();
+    chunks.dedup();
+    for (player, _) in players {
+        let entity: Arc<dyn EntityBase> = player.clone();
+        world.entity_tracker.add_entity(&entity, &world);
+    }
+    let sees = |(viewer, from): &(Arc<Player>, BlockPos),
+                (player, home): &(Arc<Player>, BlockPos)| {
+        viewer.entity_id() == player.entity_id()
+            || from.0.x.abs_diff(home.0.x) > 60
+            || world
+                .entity_tracker
+                .get_tracked_entity(player.entity_id())
+                .is_some_and(|tracked| tracked.is_seen_by(&viewer.gameprofile.id))
+    };
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    let mut tick = 0;
+    while !players
+        .iter()
+        .all(|viewer| players.iter().all(|player| sees(viewer, player)))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the players do not see each other"
+        );
+        for (player, home) in players {
+            queue_move(player, *home, tick);
+            let mut sender = player.chunk_sender.lock().unwrap();
+            for chunk in &chunks {
+                sender.mark_sent_out_of_band(*chunk);
+            }
+        }
+        world.tick(support::server());
+        tick += 1;
+    }
+    println!("the players see each other after {tick} ticks");
+}
+
 /// Times the packets and the mining tick of `players`, in parallel and one after another.
 fn measure(
     name: &str,
@@ -143,6 +188,7 @@ fn measure(
 ) {
     let server = support::server();
     let world = support::world();
+    track(players);
     for parallel in [true, false] {
         let (mut packets, mut mining) = (Vec::new(), Vec::new());
         for tick in 0..WARM_UP + TICKS {
@@ -193,8 +239,13 @@ fn measure(
         report(&format!("{name}, packets, {mode}"), packets);
         report(&format!("{name}, mining tick, {mode}"), mining);
     }
+    leave(players);
+}
+
+/// The players leave as on a disconnect, which gives their chunk tickets back.
+fn leave(players: &[(Arc<Player>, BlockPos)]) {
     for (player, _) in players {
-        support::RUNTIME.block_on(world.remove_player(player, false));
+        support::RUNTIME.block_on(player.remove(false));
     }
 }
 
@@ -217,14 +268,64 @@ fn near() {
     measure("200 movers in one place", &players, queue_move_and_swing);
 }
 
-fn far() {
-    let far: Vec<_> = (0..200)
+fn join_in_groups() -> Vec<(Arc<Player>, BlockPos)> {
+    (0..200)
         .map(|index| {
             let home = BlockPos::new(2_000 + index / 10 * 400 + index % 10 * 4, FLOOR, 8);
             (join(&format!("Far{index}"), home), home)
         })
-        .collect();
+        .collect()
+}
+
+fn far() {
+    let far = join_in_groups();
     measure("200 movers in groups of 10", &far, queue_move_and_swing);
+}
+
+/// The builders after 400 other players joined and left. What a player who left leaves behind
+/// slows a server that runs for long.
+fn leavers() {
+    let world = support::world();
+    let state = |when: &str| {
+        println!(
+            "{when:<28} players {}, entities {}, chunks {}",
+            world.players.load().len(),
+            world.entities.load().len(),
+            world.level.loaded_chunks.len(),
+        );
+    };
+    let mut gone = Vec::new();
+    for join in [|| join_in_one_place("Leaver"), join_in_groups] {
+        let players = join();
+        // Their moves load the chunks around them.
+        track(&players);
+        for _ in 0..10 {
+            world.tick(support::server());
+        }
+        state("joined");
+        gone.extend(players.iter().map(|(player, _)| Arc::downgrade(player)));
+        leave(&players);
+    }
+    state("left");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let held = || {
+        gone.iter()
+            .filter(|player| player.strong_count() > 0)
+            .count()
+    };
+    while held() > 0 && Instant::now() < deadline {
+        world.tick(support::server());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("players who left and stay in memory: {}", held());
+    state("before the builders");
+    builders();
+    state("after the builders");
+    for _ in 0..200 {
+        world.tick(support::server());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    state("10 s later");
 }
 
 fn builders() {
@@ -250,11 +351,12 @@ fn builders() {
 
 fn main() {
     let chosen: Vec<String> = std::env::args().skip(1).collect();
-    let groups: [(&str, fn()); 4] = [
+    let groups: [(&str, fn()); 5] = [
         ("moves", moves),
         ("near", near),
         ("far", far),
         ("builders", builders),
+        ("leavers", leavers),
     ];
     let any = groups
         .iter()
