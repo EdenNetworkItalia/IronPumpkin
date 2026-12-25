@@ -25,7 +25,7 @@ const STYLE_FIELDS: [&str; 11] = [
     "font",
 ];
 
-/// Tells whether the registries have what a hover event shows.
+/// Tells whether the registries have what a hover event or a `show_dialog` click event shows.
 pub(super) type IsKnown<'a> = &'a dyn Fn(&NbtCompound) -> bool;
 
 /// Removes the style fields that a vanilla client does not decode from a saved text component and
@@ -78,13 +78,19 @@ fn is_valid_style(name: &str, value: &NbtTag, is_known: IsKnown<'_>) -> bool {
         .font
         .is_none_or(|font| Identifier::parse(&font).is_ok())
         && style.click_event.is_none_or(|event| match event {
+            ClickEvent::ShowDialog { dialog } if dialog.0.is_string() => {
+                dialog
+                    .0
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && Identifier::parse(id).is_ok())
+                    && value.extract_compound().is_some_and(is_known)
+            }
             ClickEvent::OpenUrl { url } => is_web_uri(&url),
             // `ClickEvent.Action.OPEN_FILE` is not allowed from a server.
             ClickEvent::OpenFile { .. } => false,
             ClickEvent::ChangePage { page } => i32::try_from(page).is_ok_and(|page| page > 0),
             ClickEvent::Custom { id, .. } => Identifier::parse(&id).is_ok(),
             ClickEvent::ShowDialog { dialog } => match dialog.0.as_ref() {
-                Value::String(id) => !id.is_empty() && Identifier::parse(id).is_ok(),
                 Value::Object(dialog) => dialog.contains_key("type"),
                 _ => false,
             },

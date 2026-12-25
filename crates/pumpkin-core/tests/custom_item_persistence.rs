@@ -108,7 +108,7 @@ fn custom_item_in_container_saves_by_name() {
     assert_eq!(item_ids(&nbt, "Items"), [RUBY, RUBY]);
 
     let mut loaded: [ItemStack; 3] = std::array::from_fn(|_| ItemStack::EMPTY.clone());
-    sync_read_items_from_nbt(&nbt, &mut loaded);
+    assert!(sync_read_items_from_nbt(&nbt, &mut loaded).is_empty());
     assert_ruby(&loaded[0], 7);
     assert!(loaded[1].is_empty());
     assert_ruby(&loaded[2], 2);

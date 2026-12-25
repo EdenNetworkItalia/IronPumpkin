@@ -6,7 +6,7 @@ use crate::world::loot::{
 use pumpkin_data::data_component_impl::{
     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, client_item_name};
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -105,9 +105,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
                 .map(|side| {
                     let name = side.as_ref().map_or_else(
                         || "minecraft:brick".to_string(),
-                        |s| {
-                            pumpkin_data::dynamic::namespaced_name(s.item.registry_key).into_owned()
-                        },
+                        |s| client_item_name(s.item).into_owned(),
                     );
                     NbtTag::String(name.into())
                 })

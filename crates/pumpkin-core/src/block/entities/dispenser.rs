@@ -36,13 +36,14 @@ impl BlockEntity for DispenserBlockEntity {
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
-        pumpkin_inventory::sync_read_items_from_nbt(
+        let unread = pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
             dispenser
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        dispenser.metadata.unread_slots.set(unread);
 
         dispenser
     }
@@ -53,7 +54,7 @@ impl BlockEntity for DispenserBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        super::apply_container_items_to_slice(stack, &mut *items, &self.metadata.unread_slots);
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {

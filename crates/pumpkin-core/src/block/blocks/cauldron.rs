@@ -151,7 +151,7 @@ pub(crate) fn clean_banner_single_layer(stack: &ItemStack) -> Option<ItemStack> 
     let mut remaining_layers = patterns.layers.clone();
     remaining_layers.pop();
     let mut cleaned = stack.copy_with_count(1);
-    cleaned.set_data_component(BannerPatternsImpl {
+    cleaned.change_data_component(BannerPatternsImpl {
         layers: remaining_layers,
     });
     Some(cleaned)

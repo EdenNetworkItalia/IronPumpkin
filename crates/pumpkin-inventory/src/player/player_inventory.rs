@@ -42,6 +42,7 @@ pub struct PlayerInventory {
     ///
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
+    pub unread_slots: crate::UnreadSlots,
 }
 
 impl PlayerInventory {
@@ -67,6 +68,7 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             entity_equipment,
+            unread_slots: crate::UnreadSlots::default(),
         }
     }
 
@@ -619,6 +621,25 @@ impl Inventory for PlayerInventory {
         } else {
             warn!("Failed to get Equipment Slot at {slot}");
         }
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot < Self::MAIN_SIZE {
+            return crate::update_locked_stack(&self.main_inventory, slot, update);
+        }
+        let Some(slot) = self.equipment_slots.get(&slot) else {
+            return false;
+        };
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(slot);
+        let changed = update(&mut stack);
+        if changed {
+            equipment.put(slot, stack);
+        }
+        changed
     }
 
     fn mark_dirty(&self) {}

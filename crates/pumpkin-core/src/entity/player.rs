@@ -35,6 +35,7 @@ use crossbeam::queue::SegQueue;
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_inventory::Inventory;
+use pumpkin_inventory::inventory::read_slot_list;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
 use pumpkin_protocol::bedrock::client::play_status::CPlayStatus;
@@ -1729,6 +1730,13 @@ impl Player {
         let root_vehicle = self.root_vehicle();
         self.leaving.store(true, Ordering::Release);
         drop(root_vehicle);
+        // A creative packet changes slots under this lock, and only of a player that does not leave.
+        // So one that still runs ends before the save, and a later one changes nothing.
+        drop(
+            self.player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         self.leave_vehicle_on_disconnect().await;
 
         self.stats
@@ -7714,7 +7722,17 @@ impl Player {
         self.spawn_dropped_item(item_stack, true);
     }
 
-    fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) {
+    /// Whether the player is on its way out of the server, so its save can already be done.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
+    /// Drops the stack. `None` when a plugin cancels the spawn.
+    pub(crate) fn spawn_dropped_item(
+        &self,
+        item_stack: ItemStack,
+        thrown_from_hand: bool,
+    ) -> Option<Arc<ItemEntity>> {
         if thrown_from_hand {
             self.increment_stat(
                 statistics::StatisticCategory::Dropped,
@@ -7727,7 +7745,8 @@ impl Player {
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
-        self.world().spawn_entity(Arc::new(item));
+        let item = Arc::new(item);
+        self.world().spawn_entity(item.clone()).then_some(item)
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -9574,6 +9593,7 @@ impl NBTStorage for PlayerInventory {
         }
         nbt.put_compound("equipment", equipment_compound);
         nbt.put("Inventory", NbtTag::List(items));
+        self.unread_slots.write_into(nbt, "Inventory");
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -9596,24 +9616,20 @@ impl NBTStorage for PlayerInventory {
         };
 
         if let Some(inventory_list) = nbt.get_list("Inventory") {
-            for tag in inventory_list {
-                if let Some(item_compound) = tag.extract_compound()
-                    && let Some(slot_byte) = item_compound.get_byte("Slot")
-                {
-                    let slot = match slot_byte {
-                        100 => 36,  // feet
-                        101 => 37,  // legs
-                        102 => 38,  // chest
-                        103 => 39,  // head
-                        -106 => 40, // offhand
-                        s if (0..=40).contains(&s) => s as usize,
-                        _ => continue,
-                    };
-                    if let Some(item_stack) = ItemStack::read_item_stack(item_compound) {
-                        set_stack_sync(slot, item_stack);
-                    }
-                }
-            }
+            let unread = read_slot_list(inventory_list, |slot, stack| {
+                let slot = match slot.cast_signed() {
+                    100 => 36,  // feet
+                    101 => 37,  // legs
+                    102 => 38,  // chest
+                    103 => 39,  // head
+                    -106 => 40, // offhand
+                    s if (0..=40).contains(&s) => s as usize,
+                    _ => return false,
+                };
+                set_stack_sync(slot, stack);
+                true
+            });
+            self.unread_slots.set(unread);
         }
 
         if let Some(equipment) = nbt.get_compound("equipment") {
@@ -9668,6 +9684,7 @@ impl NBTStorage for EnderChestInventory {
         }
 
         nbt.put("EnderItems", NbtTag::List(items));
+        self.unread_slots.write_into(nbt, "EnderItems");
     }
 
     fn read_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -9677,17 +9694,11 @@ impl NBTStorage for EnderChestInventory {
                 .items
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for tag in item_list {
-                if let Some(item_compound) = tag.extract_compound()
-                    && let Some(slot_byte) = item_compound.get_byte("Slot")
-                    && (0..Self::INVENTORY_SIZE as i8).contains(&slot_byte)
-                {
-                    let slot = slot_byte as usize;
-                    if let Some(item_stack) = ItemStack::read_item_stack(item_compound) {
-                        items[slot] = item_stack;
-                    }
-                }
-            }
+            let unread = read_slot_list(item_list, |slot, stack| {
+                let target = items.get_mut(usize::from(slot));
+                target.map(|target| *target = stack).is_some()
+            });
+            self.unread_slots.set(unread);
         }
     }
 }

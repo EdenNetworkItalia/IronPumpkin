@@ -850,7 +850,9 @@ pub trait AbstractHorse: Animal + AgeableMob {
     fn write_chested_horse_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_bool("ChestedHorse", self.has_chest());
         if self.has_chest() {
-            self.inventory().write_inventory_nbt(nbt, true);
+            let inventory = self.inventory();
+            inventory.write_inventory_nbt(nbt, true);
+            inventory.unread_slots.write_into(nbt, "Items");
         }
     }
 
@@ -859,13 +861,14 @@ pub trait AbstractHorse: Animal + AgeableMob {
         self.create_inventory();
         if self.has_chest() {
             let inventory = self.inventory();
-            sync_read_items_from_nbt(
+            let unread = sync_read_items_from_nbt(
                 nbt,
                 &mut inventory
                     .stacks
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
+            inventory.unread_slots.set(unread);
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::{
     block::entities::BlockEntity,
     world::{BlockFlags, World},
 };
-use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
+use pumpkin_inventory::{Clearable, Inventory, UnreadSlots, sync_write_items_to_nbt};
 
 pub struct ChiseledBookshelfBlockEntity {
     pub position: BlockPos,
@@ -27,6 +27,7 @@ pub struct ChiseledBookshelfBlockEntity {
     pub last_interacted_slot: AtomicI8,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    pub unread_slots: UnreadSlots,
 }
 
 const LAST_INTERACTED_SLOT: &str = "last_interacted_slot";
@@ -51,14 +52,16 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            unread_slots: UnreadSlots::default(),
         };
-        pumpkin_inventory::sync_read_items_from_nbt(
+        let unread = pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
             bookshelf
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        bookshelf.unread_slots.set(unread);
         if let Some(slot) = nbt.get_int(LAST_INTERACTED_SLOT) {
             bookshelf
                 .last_interacted_slot
@@ -74,6 +77,7 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sync_write_items_to_nbt(items.as_slice(), nbt);
+        self.unread_slots.write_into(nbt, "Items");
         nbt.put_int(
             LAST_INTERACTED_SLOT,
             i32::from(self.last_interacted_slot.load(Ordering::Relaxed)),
@@ -132,7 +136,7 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        super::apply_container_items_to_slice(stack, &mut *items, &self.unread_slots);
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
@@ -157,6 +161,7 @@ impl ChiseledBookshelfBlockEntity {
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            unread_slots: UnreadSlots::default(),
         }
     }
 

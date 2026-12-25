@@ -1,5 +1,6 @@
 use pumpkin_data::block_state::PistonBehavior;
-use pumpkin_data::data_component_impl::ContainerImpl;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{ContainerImpl, DataComponentImpl, with_unread_items};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
@@ -63,13 +64,14 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
-        pumpkin_inventory::sync_read_items_from_nbt(
+        let unread = pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
             shulker_box
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        shulker_box.metadata.unread_slots.set(unread);
 
         shulker_box
     }
@@ -103,32 +105,32 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let contents: Vec<(u8, ItemStack)> = items
+        let mut contents: Vec<(u8, ItemStack)> = items
             .iter()
             .enumerate()
             .filter(|(_, item)| !item.is_empty())
             .map(|(slot, item)| (slot as u8, item.clone()))
             .collect();
+        let (past_the_end, unread) = self.metadata.unread_slots.split();
+        contents.extend(past_the_end);
 
-        if !contents.is_empty() {
-            stack.set_data_component(ContainerImpl { items: contents });
+        if !contents.is_empty() || !unread.is_empty() {
+            let contents = ContainerImpl { items: contents }.to_dyn();
+            stack.set_data_component_dyn(
+                DataComponent::Container,
+                with_unread_items(contents, unread),
+            );
         }
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
-        if let Some(container) = stack.get_data_component::<ContainerImpl>() {
-            let mut items = self
-                .items
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            for (slot, item) in &container.items {
-                if let Some(target) = items.get_mut(*slot as usize) {
-                    *target = item.clone().create();
-                }
-            }
-        }
+        let mut items = self
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::apply_container_items_to_slice(stack, &mut *items, &self.metadata.unread_slots);
+        drop(items);
         self.mark_dirty();
     }
 

@@ -240,7 +240,7 @@ impl LoomScreenHandler {
                 pattern: BannerPatternHolder::Reference(pattern),
                 color: pattern_color,
             });
-            banner_stack.set_data_component(existing_layers);
+            banner_stack.change_data_component(existing_layers);
             banner_stack
         } else {
             ItemStack::EMPTY.clone()
