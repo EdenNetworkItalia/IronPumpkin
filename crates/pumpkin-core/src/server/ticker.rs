@@ -2,7 +2,7 @@ use crate::{
     plugin::server::{
         server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent,
     },
-    server::Server,
+    server::{PluginWait, Server},
 };
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -116,41 +116,47 @@ impl Ticker {
 
             manager.tick();
 
-            let tick_number = server.tick_count.load(Ordering::Relaxed);
-            if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
-                server
-                    .plugin_manager
-                    .fire_blocking(server, ServerTickStartEvent::new(tick_number));
-            }
-
-            let should_tick_game_tests = server.game_test_driver.has_work(server);
-
-            if sprinting {
-                manager.start_sprint_tick_work();
-                server.tick();
-
-                if manager.end_sprint_tick_work() {
-                    manager.finish_tick_sprint(server);
+            // The handlers of the tick events and the game tests change the world as a tick does.
+            let tick_duration_nanos = server.run_alone_blocking(|| {
+                let tick_number = server.tick_count.load(Ordering::Relaxed);
+                if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
+                    server
+                        .plugin_manager
+                        .fire_blocking(server, ServerTickStartEvent::new(tick_number));
                 }
-            } else {
-                server.tick();
-            }
 
-            if should_tick_game_tests {
-                server
-                    .runtime
-                    .block_on(server.game_test_driver.tick(server));
-            }
+                let should_tick_game_tests = server.game_test_driver.has_work(server);
 
-            let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
+                if sprinting {
+                    manager.start_sprint_tick_work();
+                    server.tick();
 
-            let tick_number = server.tick_count.load(Ordering::Relaxed);
-            if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
-                server.plugin_manager.fire_blocking(
-                    server,
-                    ServerTickEndEvent::new(tick_number, tick_duration_nanos),
-                );
-            }
+                    if manager.end_sprint_tick_work() {
+                        manager.finish_tick_sprint(server);
+                    }
+                } else {
+                    server.tick();
+                }
+
+                if should_tick_game_tests {
+                    // A test can be the function of a plugin.
+                    let _wait = PluginWait::start();
+                    server
+                        .runtime
+                        .block_on(server.game_test_driver.tick(server));
+                }
+
+                let tick_duration_nanos = elapsed_nanos(base) - tick_start_nanos;
+
+                let tick_number = server.tick_count.load(Ordering::Relaxed);
+                if server.plugin_manager.has_handlers::<ServerTickEndEvent>() {
+                    server.plugin_manager.fire_blocking(
+                        server,
+                        ServerTickEndEvent::new(tick_number, tick_duration_nanos),
+                    );
+                }
+                tick_duration_nanos
+            });
 
             server.update_tick_times(tick_duration_nanos);
 

@@ -24,9 +24,12 @@ use pumpkin_core::{
         context::command_context::CommandContext,
         node::{CommandExecutor, CommandExecutorResult, detached::CommandDetachedNode},
     },
+    entity::EntityBase,
     net::java::neoforge::NegotiatedState,
     plugin::{
-        BoxFuture, EventHandler, EventPriority, Payload, level::tick::PlayerTickEventPost,
+        BoxFuture, EventHandler, EventPriority, Payload,
+        level::tick::PlayerTickEventPost,
+        server::{server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent},
         world::level_tick::LevelTickEventPost,
     },
     server::{Server, ticker::Ticker},
@@ -350,6 +353,26 @@ fn a_handler_inside_a_tick_moves_a_player_to_another_world() {
             .get_world_by_name("tick_gate_nether")
             .is_none()
     );
+}
+
+/// The handlers of `ServerTickEvent` change the world as a tick does, so no command runs beside
+/// them.
+#[test]
+fn the_events_around_a_tick_run_with_the_gate_held() {
+    let _serial = support::serial();
+    let inside = Arc::new(Mutex::new([None; 2]));
+    let (start, end) = (inside.clone(), inside.clone());
+    on::<ServerTickStartEvent, _>(move |_| {
+        start.lock().unwrap()[0] = Some(support::server().is_inside_tick());
+    });
+    on::<ServerTickEndEvent, _>(move |_| {
+        end.lock().unwrap()[1] = Some(support::server().is_inside_tick());
+        support::server().stop_token.cancel();
+    });
+
+    within("the ticker", || Ticker::run(support::server()));
+
+    assert_eq!(*inside.lock().unwrap(), [Some(true); 2], "[start, end]");
 }
 
 /// `/stop` from a handler inside a tick, while another plugin always has a call that waits.
