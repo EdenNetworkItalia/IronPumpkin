@@ -30,12 +30,13 @@ pub mod partial;
 mod ironpumpkin;
 mod unread;
 
-pub(crate) use unread::{client_item_name, for_save};
-pub use unread::{for_client, is_for_client};
+pub(crate) use unread::for_save;
+pub use unread::{client_item_name, for_client, is_for_client};
 
+pub use crate::data_component_impl::{ATTACHMENTS_NBT_KEY, CLIENT_ATTACHMENT, REPLACED_NBT_KEY};
 pub use ironpumpkin::{
-    ATTACHMENTS_NBT_KEY, AttributeModifiersHook, CLIENT_ATTACHMENT, EnchantmentLevelHook,
-    EnchantmentLevels, REPLACED_NBT_KEY, set_attribute_modifiers_hook, set_enchantment_level_hook,
+    AttributeModifiersHook, EnchantmentLevelHook, EnchantmentLevels, set_attribute_modifiers_hook,
+    set_enchantment_level_hook,
 };
 
 /// The outcome of a [`ItemStack::damage_item`] call.
@@ -232,8 +233,8 @@ impl ItemStack {
     }
 
     /// The stack as a client has it after it decodes and cleans the patch: without an entry that
-    /// the patch keeps only for its saved form, and without the saved attachments that no type
-    /// reads in the holder data of a component.
+    /// the patch keeps only for its saved form. The components themselves write what a client
+    /// gets of their value.
     #[must_use]
     pub fn client_form(&self) -> Cow<'_, Self> {
         let only_saved = |(id, value): &PatchEntry| {
@@ -245,12 +246,6 @@ impl ItemStack {
         let mut stack = Cow::Borrowed(self);
         if self.patch.iter().any(only_saved) {
             stack.to_mut().patch.retain(|entry| !only_saved(entry));
-        }
-        for index in 0..stack.patch.len() {
-            let value = stack.patch[index].1.as_deref();
-            if let Some(value) = value.and_then(ironpumpkin::client_component) {
-                stack.to_mut().patch[index].1 = Some(value);
-            }
         }
         stack
     }
@@ -1033,6 +1028,10 @@ impl ItemStack {
     }
 
     fn read_item_stack_with(compound: &NbtCompound, clean: bool) -> Option<Self> {
+        debug_assert!(
+            !is_for_client(),
+            "a reader must not see the form of a client"
+        );
         let level = nesting::NestingGuard::enter()?;
         let stack = Self::read_item_stack_level(compound, clean);
         if level.is_outermost() && nesting::take_dropped_levels() {
@@ -1298,7 +1297,7 @@ fn last_entry_wins(patch: Vec<PatchEntry>) -> Vec<PatchEntry> {
 }
 
 /// Whether a component name of a save is outside `minecraft`, so it names a mod component type.
-fn is_custom_component_name(name: &str) -> bool {
+pub(crate) fn is_custom_component_name(name: &str) -> bool {
     let name = name.strip_prefix('!').unwrap_or(name);
     name.split_once(':')
         .is_some_and(|(namespace, _)| namespace != "minecraft")

@@ -3,16 +3,18 @@
 #![expect(clippy::unwrap_used, reason = "test assertions")]
 
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
 use pumpkin_data::Enchantment;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl,
-    DataComponentImpl, EnchantmentsImpl, PotionContentsImpl,
+    DataComponentImpl, EnchantmentsImpl, PotionContentsImpl, strip_for_client,
 };
 use pumpkin_data::dynamic;
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::nesting::MAX_ITEM_NESTING;
 use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
@@ -333,6 +335,211 @@ fn a_copy_of_a_picked_block_gets_no_raw_part() {
     assert_eq!(saved_components(&copy), compound(expected));
     let plain = stone(r#""minecraft:repair_cost":4"#);
     assert!(plain.clone().without_unread().are_equal(&plain));
+}
+
+/// An item of the hive, chest or mob `level` with the item `inner` in it.
+type Wrap = fn(NbtCompound) -> NbtCompound;
+
+fn item(id: &str, component: &str, value: NbtTag) -> NbtCompound {
+    let mut components = NbtCompound::new();
+    components.put(component, value);
+    let mut item = NbtCompound::new();
+    item.put_string("id", id.to_owned());
+    item.put_int("count", 1);
+    item.put_compound("components", components);
+    item
+}
+
+fn holder(id: &str, items: NbtCompound) -> NbtCompound {
+    let mut data = NbtCompound::new();
+    data.put_string("id", id.to_owned());
+    data.put_list("Items", vec![NbtTag::Compound(items)]);
+    data
+}
+
+fn hive(inner: NbtCompound) -> NbtCompound {
+    let mut bee = compound("{ticks_in_hive:1,min_ticks_in_hive:2}");
+    bee.put_compound("entity_data", holder("minecraft:bee", inner));
+    let bees = NbtTag::List(vec![NbtTag::Compound(bee)]);
+    item("minecraft:beehive", "minecraft:bees", bees)
+}
+
+fn chest(inner: NbtCompound) -> NbtCompound {
+    let data = NbtTag::Compound(holder("minecraft:chest", inner));
+    item("minecraft:chest", "minecraft:block_entity_data", data)
+}
+
+fn spawn_egg(inner: NbtCompound) -> NbtCompound {
+    let mut rider = holder("minecraft:donkey", inner);
+    for _ in 0..3 {
+        let mut vehicle = compound(r#"{id:"minecraft:pig"}"#);
+        vehicle.put_list("Passengers", vec![NbtTag::Compound(rider)]);
+        rider = vehicle;
+    }
+    let data = NbtTag::Compound(rider);
+    item("minecraft:pig_spawn_egg", "minecraft:entity_data", data)
+}
+
+fn shulker_box(inner: NbtCompound) -> NbtCompound {
+    let mut slot = compound("{slot:0}");
+    slot.put("item", template(inner));
+    let slots = NbtTag::List(vec![NbtTag::Compound(slot)]);
+    item("minecraft:shulker_box", "minecraft:container", slots)
+}
+
+fn bundle(inner: NbtCompound) -> NbtCompound {
+    let items = NbtTag::List(vec![template(inner)]);
+    item("minecraft:bundle", "minecraft:bundle_contents", items)
+}
+
+fn named(mut inner: NbtCompound) -> NbtCompound {
+    inner.put_string("action", "show_item".to_owned());
+    let mut name = compound(r#"{text:"a"}"#);
+    name.put_compound("hover_event", inner);
+    let name = NbtTag::Compound(name);
+    item("minecraft:stone", "minecraft:custom_name", name)
+}
+
+const WRAPS: [Wrap; 6] = [hive, chest, spawn_egg, shulker_box, bundle, named];
+
+/// The saved form of a template, which leaves out a count of 1.
+fn template(mut item: NbtCompound) -> NbtTag {
+    if item.get_numeric_int("count") == Some(1) {
+        item.child_tags.remove("count");
+    }
+    NbtTag::Compound(item)
+}
+
+/// `levels` items inside each other. The innermost one is of an absent mod.
+fn nested(levels: usize, wrap: impl Fn(usize) -> Wrap) -> NbtCompound {
+    (0..levels).fold(compound(BACKPACK), |inner, level| wrap(level)(inner))
+}
+
+/// The number of saved items inside each other.
+fn item_depth(tag: &NbtTag) -> usize {
+    let inner = match tag {
+        NbtTag::Compound(data) => data.child_tags.values().map(item_depth).max(),
+        NbtTag::List(entries) => entries.iter().map(item_depth).max(),
+        _ => None,
+    };
+    let is_item = tag
+        .extract_compound()
+        .is_some_and(|data| data.has("components") && data.has("id"));
+    inner.unwrap_or(0) + usize::from(is_item)
+}
+
+/// A hive in a hive, and each other way to nest items, costs no more per level: a client can send
+/// such a stack, and the server reads, filters, hashes and saves it under the lock of a screen.
+/// A client gets the levels that the nesting limit allows.
+#[test]
+fn nested_items_cost_linear_time() {
+    frozen();
+    let mut nests: Vec<_> = WRAPS
+        .iter()
+        .map(|&wrap| nested(80, move |_| wrap))
+        .collect();
+    nests.push(nested(80, |level| WRAPS[level % WRAPS.len()]));
+    nests.push(nested(80, |level| WRAPS[level % 4]));
+    for saved in nests {
+        let start = Instant::now();
+        let stack = ItemStack::read_item_stack(&saved).unwrap();
+        let shown = NbtTag::Compound(for_client(|| stack.to_nbt()).unwrap());
+        for (_, value) in &stack.patch {
+            std::hint::black_box(value.as_ref().unwrap().get_hash());
+        }
+        assert_eq!(stack.to_nbt().as_ref(), Some(&saved));
+        let time = start.elapsed();
+        assert!(
+            time < Duration::from_secs(2),
+            "{time:?} for {}",
+            to_snbt(&shown)
+        );
+
+        assert!(!to_snbt(&shown).contains("gone:"));
+        let limit = usize::try_from(MAX_ITEM_NESTING).unwrap();
+        // A stack counts its own levels, and then those in its holder data.
+        assert!(item_depth(&shown) <= 2 * limit, "{}", item_depth(&shown));
+    }
+}
+
+/// The filter for a client reads the texts in holder data. Each hover event in such a text can show
+/// an item with another one, and the filter reads at most four of them.
+#[test]
+fn a_client_gets_few_items_inside_each_other_in_the_texts_of_holder_data() {
+    frozen();
+    for (levels, is_sent) in [(4, true), (5, false)] {
+        let inner = (0..levels).fold(compound(r#"{id:"minecraft:dirt"}"#), |inner, _| {
+            named(inner)
+        });
+        let saved = chest(inner);
+        let stack = ItemStack::read_item_stack(&saved).unwrap();
+        let shown = to_snbt(&NbtTag::Compound(for_client(|| stack.to_nbt()).unwrap()));
+        assert_eq!(shown.contains("minecraft:dirt"), is_sent, "{shown}");
+        assert_eq!(stack.to_nbt(), Some(saved));
+    }
+}
+
+/// A bee with a hat of an absent mod, in a hive, in the data of another holder: the hive item has
+/// no unknown component, so only a walk through its bees finds the hat.
+#[test]
+fn a_hive_in_holder_data_gives_no_unknown_item_to_a_client() {
+    frozen();
+    let bee = r#"{entity_data:{id:"minecraft:bee",equipment:{head:{id:"gone:hat",count:1}}},ticks_in_hive:1,min_ticks_in_hive:2}"#;
+    let hive = compound(&format!(
+        r#"{{id:"minecraft:beehive",count:1,components:{{"minecraft:bees":[{bee}]}}}}"#
+    ));
+    for saved in [chest(hive.clone()), spawn_egg(hive.clone()), hive] {
+        let mut tag = holder("minecraft:chest", saved.clone());
+        strip_for_client(&mut tag);
+        let stack = ItemStack::read_item_stack(&saved).unwrap();
+        assert_eq!(stack.to_nbt(), Some(saved));
+        for shown in [tag, for_client(|| stack.to_nbt()).unwrap()] {
+            let shown = to_snbt(&NbtTag::Compound(shown));
+            assert!(shown.contains("minecraft:debug_stick"), "{shown}");
+            assert!(!shown.contains("gone:"), "{shown}");
+        }
+    }
+}
+
+/// A template leaves out a count of 1, so an item in holder data can be an id alone.
+#[test]
+fn an_item_without_a_count_in_holder_data_is_stripped() {
+    frozen();
+    let stick = r#"{id:"minecraft:debug_stick",count:1,components:{}}"#;
+    for (saved, shown) in [
+        (
+            r#"{sherds:{back:{id:"gone:sherd"},left:{id:"minecraft:brick"}}}"#,
+            format!(r#"{{sherds:{{back:{stick},left:{{id:"minecraft:brick"}}}}}}"#),
+        ),
+        (
+            r#"{sherds:["gone:sherd","minecraft:brick"]}"#,
+            r#"{sherds:["minecraft:debug_stick","minecraft:brick"]}"#.to_owned(),
+        ),
+        (
+            r#"{item:{id:"gone:sherd"}}"#,
+            format!("{{item:{stick}}}"),
+        ),
+        (
+            r#"{ChargedProjectiles:[{id:"gone:arrow"},{id:"minecraft:arrow"}]}"#,
+            format!(r#"{{ChargedProjectiles:[{stick},{{id:"minecraft:arrow"}}]}}"#),
+        ),
+        (
+            r#"{potion_contents:{potion:"minecraft:swiftness",custom_effects:[{id:"gone:x"}]}}"#,
+            r#"{potion_contents:{potion:"minecraft:swiftness"}}"#.to_owned(),
+        ),
+        (
+            r#"{Items:[{Slot:1b},{Slot:2b,id:"minecraft:stone",components:{"minecraft:pot_decorations":{back:"gone:sherd"},"minecraft:charged_projectiles":["gone:arrow","minecraft:arrow"]}}]}"#,
+            r#"{Items:[{Slot:1b},{Slot:2b,id:"minecraft:stone",components:{"minecraft:pot_decorations":{back:"minecraft:debug_stick"},"minecraft:charged_projectiles":["minecraft:debug_stick","minecraft:arrow"]}}]}"#.to_owned(),
+        ),
+        (
+            r#"{"neoforge:attachments":{"gone:mana":1},"ironpumpkin:replaced_attachments":{"gone:x":1},Passengers:[{id:"minecraft:pig","neoforge:attachments":{"gone:mana":1}}]}"#,
+            r#"{Passengers:[{id:"minecraft:pig"}]}"#.to_owned(),
+        ),
+    ] {
+        let mut tag = compound(saved);
+        strip_for_client(&mut tag);
+        assert_eq!(tag, compound(&shown), "{saved}");
+    }
 }
 
 /// A game action that changes one entry of a list or a map says nothing about the entry of an

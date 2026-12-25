@@ -3308,16 +3308,22 @@ impl DataComponentCodec<Self> for BeesImpl {
         seq.write_var_int(&VarInt::from(bees.len() as i32))?;
         for bee in &bees {
             let comp = bee.extract_compound();
-            let nbt = comp.and_then(|c| c.get_compound("entity_data"));
-            let entity_data = EntityDataImpl {
-                entity_type: None,
-                nbt: nbt.cloned(),
-            };
+            let mut nbt = comp
+                .and_then(|c| c.get_compound("entity_data"))
+                .cloned()
+                .unwrap_or_default();
+            // `client_bees` leaves only occupants of a known type.
+            let entity_type = nbt
+                .get_string("id")
+                .and_then(EntityType::from_name)
+                .ok_or_else(|| WritingError::Message("a bee has no entity type".into()))?;
+            nbt.child_tags.remove("id");
             let ticks = comp.and_then(|c| c.get_int("ticks_in_hive")).unwrap_or(0);
             let min_ticks = comp
                 .and_then(|c| c.get_int("min_ticks_in_hive"))
                 .unwrap_or(0);
-            entity_data.serialize(seq)?;
+            seq.write_var_int(&VarInt(i32::from(entity_type.id)))?;
+            seq.write_nbt(NbtTag::Compound(nbt))?;
             seq.write_var_int(&VarInt(ticks))?;
             seq.write_var_int(&VarInt(min_ticks))?;
         }

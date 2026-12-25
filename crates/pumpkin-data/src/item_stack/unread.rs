@@ -54,8 +54,7 @@ pub fn is_for_client() -> bool {
 /// Logs a message that did not appear before: a chest of one absent mod gives one line and not one
 /// per slot and load.
 fn log_once(message: String) {
-    // The data was read before, when it was loaded.
-    if is_for_client() {
+    if partial::is_silent() {
         return;
     }
     static LOGGED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -69,7 +68,8 @@ fn log_once(message: String) {
 
 /// The name of the item that a client has for `item`: the display item of a placeholder, whose
 /// name no client knows, and else its own name.
-pub(crate) fn client_item_name(item: &Item) -> Cow<'static, str> {
+#[must_use]
+pub fn client_item_name(item: &Item) -> Cow<'static, str> {
     let is_placeholder =
         item.id >= Item::COUNT && dynamic::is_placeholder(ContentKind::Item, item.registry_key);
     let shown = is_placeholder
@@ -127,9 +127,13 @@ impl ItemStack {
         if for_save(|| self.to_nbt()) == shown {
             return self;
         }
-        shown
-            .and_then(|shown| Self::read_item_stack(&shown))
-            .unwrap_or_else(|| Self::EMPTY.clone())
+        let Some(mut copy) = shown.and_then(|shown| Self::read_item_stack(&shown)) else {
+            return Self::EMPTY.clone();
+        };
+        // The saved form has no transient component.
+        let transient = self.patch.into_iter().filter(|(id, _)| !id.is_persistent());
+        copy.patch.extend(transient);
+        copy
     }
 
     /// The item id that the stack is written with.
