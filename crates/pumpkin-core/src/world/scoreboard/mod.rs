@@ -889,6 +889,7 @@ pub struct Team {
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
+    pub death_message_visibility: NameTagVisibility,
     pub color: NamedColor,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,

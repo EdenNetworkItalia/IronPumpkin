@@ -95,6 +95,7 @@ fn team(name: &str) -> Team {
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
+        death_message_visibility: NameTagVisibility::Always,
         color: NamedColor::White,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),

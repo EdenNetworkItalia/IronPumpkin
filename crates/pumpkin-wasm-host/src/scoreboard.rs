@@ -535,13 +535,14 @@ impl scoreboard::HostScoreboard for PluginHostState {
         settings: TeamSettings,
     ) -> wasmtime::Result<()> {
         let provider = self.get(&res)?.clone();
-        let team = map_team_settings(name, settings, self)?;
+        let mut team = map_team_settings(name, settings, self)?;
         match provider {
             ScoreboardProvider::World(world) => {
-                world
-                    .scoreboard
-                    .lock_ignore_poison()
-                    .update_team(world.as_ref(), team);
+                let mut scoreboard = world.scoreboard.lock_ignore_poison();
+                if let Some(old) = scoreboard.get_team(&team.name) {
+                    team.death_message_visibility = old.death_message_visibility;
+                }
+                scoreboard.update_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
                 let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
@@ -832,6 +833,8 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
+        // The plugin API has no setting for it.
+        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
         color: map_named_color(settings.color),
         player_prefix,
         player_suffix,

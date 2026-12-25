@@ -90,6 +90,7 @@ fn team(name: &str, players: &[&str]) -> Team {
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
+        death_message_visibility: NameTagVisibility::Always,
         color: NamedColor::White,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
@@ -498,4 +499,43 @@ fn a_team_update_keeps_the_members() {
         scoreboard.get_team("red").map(|team| team.players.clone()),
         Some(vec!["alice".to_string()])
     );
+}
+
+/// Vanilla `ServerPlayer.die`: the death message visibility of the team picks the readers.
+#[tokio::test]
+async fn a_team_decides_who_reads_a_death_message() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let world = worlds[0].clone();
+    let _clients = [
+        Client::join(&server, &world, 1)?,
+        Client::join(&server, &world, 2)?,
+        Client::join(&server, &world, 3)?,
+    ];
+    for command in [
+        "team add red",
+        "team join red player1",
+        "team join red player2",
+    ] {
+        run(&server, &world, command).map_err(|err| err.message.get_text())?;
+    }
+    for (visibility, readers) in [
+        ("never", vec![]),
+        ("hideForOtherTeams", vec!["player2"]),
+        ("hideForOwnTeam", vec!["player3"]),
+        ("always", vec!["player1", "player2", "player3"]),
+    ] {
+        let command = format!("team modify red deathMessageVisibility {visibility}");
+        run(&server, &world, &command).map_err(|err| err.message.get_text())?;
+        let mut names: Vec<_> =
+            crate::entity::living::death_message_audience(&world, &server, "player1")
+                .iter()
+                .map(|player| player.gameprofile.name.clone())
+                .collect();
+        names.sort_unstable();
+        assert_eq!(names, readers, "{visibility}");
+    }
+    shutdown(&server).await;
+    Ok(())
 }
