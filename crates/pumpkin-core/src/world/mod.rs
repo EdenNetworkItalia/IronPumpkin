@@ -1298,9 +1298,29 @@ impl World {
         let result = self.saves().save(request).await.world(self);
         if result.is_err() {
             // A failed save stops a live unload, and the world stays usable.
-            self.closing.store(false, Ordering::Release);
+            self.stay_open();
         }
         result
+    }
+
+    fn stay_open(self: &Arc<Self>) {
+        self.closing.store(false, Ordering::Release);
+        self.level.stay_open();
+        // No entity chunk went live since the start of the close.
+        let live: FxHashSet<_> = self
+            .level
+            .live_entity_chunk_positions()
+            .into_iter()
+            .collect();
+        let dormant = self
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|pos| !live.contains(pos))
+            .copied()
+            .collect();
+        self.update_full_chunk_entities(Vec::new(), dormant);
     }
 
     /// Lets the entity loaders and unloaders of the level finish, and makes no entity chunk live
