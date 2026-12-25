@@ -165,6 +165,10 @@ impl ScreenHandler for CartographyTableScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if slot_index == Self::RESULT_SLOT as i32 {
+            // The inputs can be other ones since the last click.
+            self.slots_changed_with_player(Some(player));
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         if slot_index == Self::RESULT_SLOT as i32 {
             let mut cursor = self
@@ -350,6 +354,11 @@ impl Slot for CartographyResultSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

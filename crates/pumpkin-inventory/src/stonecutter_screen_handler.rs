@@ -233,6 +233,10 @@ impl ScreenHandler for StonecutterScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if slot_index == Self::RESULT_SLOT {
+            // The ingredient can be another one since the last click.
+            self.state.slots_changed();
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.state.slots_changed();
     }
@@ -321,6 +325,11 @@ impl Slot for StonecutterOutputSlot {
             player.play_block_sound(Sound::UiStonecutterTakeResult, 1.0);
         }
         self.mark_dirty();
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

@@ -277,6 +277,10 @@ impl ScreenHandler for LoomScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if slot_index == 3 {
+            // The inputs can be other ones since the last click.
+            self.slots_changed();
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.slots_changed();
     }
@@ -313,6 +317,7 @@ impl ScreenHandler for LoomScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
+        self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
         self.drop_inventory(player, self.input_inventory.clone());
     }
 }
@@ -424,6 +429,11 @@ impl Slot for LoomResultSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

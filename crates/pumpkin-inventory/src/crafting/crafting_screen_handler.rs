@@ -1189,15 +1189,9 @@ impl Slot for ResultSlot {
         }
         count
     }
+    /// Matches the recipe again: the ingredients can be other ones since the last update.
     fn take_stack(&self, _amount: u8) -> ItemStack {
-        if self.has_stack() {
-            self.result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        } else {
-            ItemStack::EMPTY.clone()
-        }
+        self.refill_output()
     }
 }
 
@@ -1282,6 +1276,8 @@ impl ScreenHandler for CraftingTableScreenHandler {
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
         self.drop_inventory(player, self.crafting_inventory.clone());
+        // The empty grid clears the result.
+        self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         if slot_index == 0 {

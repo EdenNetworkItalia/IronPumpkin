@@ -451,6 +451,210 @@ fn an_enchanting_table_takes_one_item_of_a_stack() {
     }
 }
 
+/// A menu that shows a result. One take uses all of its inputs up.
+struct Offer {
+    name: &'static str,
+    menu: Box<dyn ScreenHandler>,
+    result: usize,
+    inputs: std::ops::Range<usize>,
+    count: u8,
+}
+
+impl Offer {
+    fn result(&self) -> ItemStack {
+        self.menu.get_behaviour().slots[self.result].get_cloned_stack()
+    }
+}
+
+fn fill(menu: &dyn ScreenHandler, inputs: &[(usize, ItemStack)]) {
+    for (slot, stack) in inputs {
+        menu.get_behaviour().slots[*slot].set_stack(stack.clone());
+    }
+}
+
+/// Each menu with a result slot, with inputs for one result.
+fn offers(player: &TestPlayer) -> Vec<Offer> {
+    let one = |item| ItemStack::new(1, item);
+    let simple = |size| -> Arc<dyn Inventory> { Arc::new(SimpleInventory::new(size)) };
+    let inventory = &player.inventory;
+    let mut offers = Vec::new();
+    let mut offer = |name, menu: Box<dyn ScreenHandler>, result, inputs, count| {
+        let offer = Offer {
+            name,
+            menu,
+            result,
+            inputs,
+            count,
+        };
+        assert_eq!(offer.result().item_count, count, "{name} shows its result");
+        offers.push(offer);
+    };
+
+    let mut menu = CraftingTableScreenHandler::new(1, inventory, None);
+    fill(&menu, &[(1, one(&Item::OAK_LOG))]);
+    menu.send_content_updates();
+    offer("crafting table", Box::new(menu), 0, 1..10, 4);
+
+    let mut menu = PlayerScreenHandler::new(inventory, None, 0, None);
+    fill(&menu, &[(1, one(&Item::OAK_LOG))]);
+    menu.send_content_updates();
+    offer("inventory", Box::new(menu), 0, 1..5, 4);
+
+    let mut menu = AnvilScreenHandler::new(1, inventory, simple(3));
+    fill(&menu, &[(0, ItemStack::new(64, &Item::DIAMOND))]);
+    menu.set_item_name("gem", false);
+    offer("anvil", Box::new(menu), 2, 0..2, 64);
+
+    let mut menu = GrindstoneScreenHandler::new(1, inventory, simple(3));
+    let mut sword = one(&Item::DIAMOND_SWORD);
+    sword.enchant(&Enchantment::UNBREAKING, 1);
+    fill(&menu, &[(0, sword)]);
+    menu.create_result();
+    offer("grindstone", Box::new(menu), 2, 0..2, 1);
+
+    let mut menu = StonecutterScreenHandler::new(1, inventory, ContentIds::Real);
+    set_cursor(&menu, one(&Item::STONE));
+    click(&mut menu, player, 0, 0, SlotActionType::Pickup);
+    let slabs = (0..menu.get_available_recipes(&one(&Item::STONE)).len()).find(|&index| {
+        menu.on_button_click(player, i32::try_from(index).unwrap());
+        menu.output_inventory.get_stack(0).item_count == 2
+    });
+    assert!(slabs.is_some(), "a stone gives two slabs");
+    offer("stonecutter", Box::new(menu), 1, 0..1, 2);
+
+    let mut menu = LoomScreenHandler::new(1, inventory);
+    fill(
+        &menu,
+        &[(0, one(&Item::WHITE_BANNER)), (1, one(&Item::RED_DYE))],
+    );
+    menu.slots_changed();
+    menu.on_button_click(player, 0);
+    offer("loom", Box::new(menu), 3, 0..3, 1);
+
+    let menu = SmithingTableScreenHandler::new(1, inventory, None);
+    let template = one(&Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE);
+    let (sword, ingot) = (one(&Item::DIAMOND_SWORD), one(&Item::NETHERITE_INGOT));
+    fill(&menu, &[(0, template), (1, sword), (2, ingot)]);
+    menu.update_output();
+    offer("smithing table", Box::new(menu), 3, 0..3, 1);
+
+    let mut menu = CartographyTableScreenHandler::new(1, inventory);
+    let mut map = one(&Item::FILLED_MAP);
+    map.set_data_component(MapIdImpl { id: 7 });
+    fill(&menu, &[(0, map), (1, one(&Item::MAP))]);
+    menu.slots_changed();
+    offer("cartography table", Box::new(menu), 2, 0..2, 2);
+
+    let trade = MerchantOffer {
+        base_cost_a: ItemStackSerializer(Cow::Owned(ItemStack::new(9, &Item::EMERALD))),
+        output: ItemStackSerializer(Cow::Owned(one(&Item::BOOKSHELF))),
+        cost_b: None,
+        reward_exp: true,
+        uses: 0,
+        max_uses: 12,
+        xp: 2,
+        special_price: 0,
+        price_multiplier: 0.05,
+        demand: 0,
+    };
+    let mut menu = MerchantScreenHandler::new(1, inventory, simple(3), vec![trade]);
+    fill(&menu, &[(0, ItemStack::new(9, &Item::EMERALD))]);
+    menu.update_result_slot();
+    offer("merchant", Box::new(menu), 2, 0..2, 1);
+    offers
+}
+
+const NUMBER_OF_OFFERS: usize = 9;
+
+/// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+#[test]
+fn each_click_on_a_result_gives_the_whole_result_once() {
+    let clicks = [
+        (0, SlotActionType::Pickup),
+        (1, SlotActionType::Pickup),
+        (0, SlotActionType::QuickMove),
+        (0, SlotActionType::Throw),
+        (1, SlotActionType::Throw),
+        (3, SlotActionType::Swap),
+    ];
+    for (button, mode) in clicks {
+        for index in 0..NUMBER_OF_OFFERS {
+            let player = TestPlayer::new();
+            let mut offer = offers(&player).swap_remove(index);
+            let slot = i32::try_from(offer.result).unwrap();
+            click(offer.menu.as_mut(), &player, slot, button, mode.clone());
+            let taken = held(&player) + items(&cursor(offer.menu.as_ref()));
+            let rest = in_menu(offer.menu.as_ref(), &player) - items(&cursor(offer.menu.as_ref()));
+            let count = u32::from(offer.count);
+            assert_eq!(
+                (taken, rest),
+                (count, 0),
+                "{} {button} {mode:?}",
+                offer.name
+            );
+        }
+    }
+}
+
+/// The close gives the inputs back. A click that comes after it, for example from the tick thread
+/// after the connection ended, does nothing.
+#[test]
+fn a_closed_menu_has_no_result_and_takes_no_click() {
+    for index in 0..NUMBER_OF_OFFERS {
+        let player = TestPlayer::new();
+        let mut offer = offers(&player).swap_remove(index);
+        let name = offer.name;
+        let menu = offer.menu.as_mut();
+        menu.on_closed(&player);
+        let main = || -> Vec<ItemStack> {
+            (0..PlayerInventory::MAIN_SIZE)
+                .map(|slot| player.inventory.get_stack(slot))
+                .collect()
+        };
+        let (before, total) = (main(), held(&player));
+        assert_eq!(in_menu(menu, &player), 0, "{name} keeps nothing");
+        let slots = i32::try_from(menu.get_behaviour().slots.len()).unwrap();
+        for slot in 0..slots {
+            for (button, mode) in [
+                (0, SlotActionType::Pickup),
+                (0, SlotActionType::QuickMove),
+                (8, SlotActionType::Swap),
+            ] {
+                click(menu, &player, slot, button, mode);
+                let now = held(&player) + in_menu(menu, &player);
+                assert_eq!(now, total, "{name}, slot {slot}");
+            }
+        }
+        // The player has its own screen open again after the close.
+        if name != "inventory" {
+            let same = main()
+                .iter()
+                .zip(&before)
+                .all(|(after, before)| after.are_equal(before));
+            assert!(same, "{name} moved items after the close");
+        }
+    }
+}
+
+/// A plugin takes the inputs out of the menu, so the result that the menu still shows is not true.
+#[test]
+fn a_result_without_its_inputs_gives_nothing() {
+    for mode in [SlotActionType::Pickup, SlotActionType::QuickMove] {
+        for index in 0..NUMBER_OF_OFFERS {
+            let player = TestPlayer::new();
+            let mut offer = offers(&player).swap_remove(index);
+            for slot in offer.inputs.clone() {
+                let slot = &offer.menu.get_behaviour().slots[slot];
+                slot.get_inventory().remove_stack(slot.get_index());
+            }
+            let slot = i32::try_from(offer.result).unwrap();
+            click(offer.menu.as_mut(), &player, slot, 0, mode.clone());
+            let total = held(&player) + in_menu(offer.menu.as_ref(), &player);
+            assert_eq!(total, 0, "{} {mode:?}", offer.name);
+        }
+    }
+}
+
 struct Properties;
 
 impl PropertyDelegate for Properties {

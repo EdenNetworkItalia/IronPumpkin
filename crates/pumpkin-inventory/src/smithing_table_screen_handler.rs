@@ -399,6 +399,10 @@ impl ScreenHandler for SmithingTableScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if slot_index == 3 {
+            // The recipe and the ingredients can be other ones since the last click.
+            self.update_output();
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.update_output();
     }
@@ -422,6 +426,7 @@ impl ScreenHandler for SmithingTableScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
+        self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
         self.drop_inventory(player, self.input_inventory.clone());
     }
 }
@@ -473,6 +478,11 @@ impl Slot for SmithingOutputSlot {
         self.input_inventory.remove_stack_specific(2, 1);
         player.sync_container_world_event(WorldEvent::SoundSmithingTableUsed);
         self.mark_dirty();
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

@@ -449,18 +449,21 @@ pub trait ScreenHandler: Send + Sync {
         self.default_on_closed(player);
     }
 
-    /// Default close behavior - drops the cursor item.
+    /// Default close behavior - drops the cursor item. The screen takes no click any more.
     fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
         let behaviour = self.get_behaviour_mut();
+        behaviour.closed = true;
+        behaviour.drag_slots.clear();
 
-        let mut cursor_stack_lock = behaviour
-            .cursor_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+        let carried = std::mem::replace(
+            &mut *behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ItemStack::EMPTY.clone(),
+        );
+        if !carried.is_empty() {
+            offer_or_drop_stack(player, carried);
         }
     }
 
@@ -871,6 +874,7 @@ pub trait ScreenHandler: Send + Sync {
         let Some(slot) = usize::try_from(slot_index)
             .ok()
             .and_then(|index| behaviour.slots.get(index))
+            .filter(|_| !behaviour.closed)
         else {
             return;
         };
@@ -925,6 +929,9 @@ pub trait ScreenHandler: Send + Sync {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if self.get_behaviour().closed {
+            return;
+        }
         // A drag over one slot ends in a pickup click through a recursive call: the flag waits
         // for it.
         let skip_item_click_overrides = action_type == SlotActionType::Pickup
@@ -1564,6 +1571,9 @@ pub struct ScreenHandlerBehaviour {
     pub skip_item_click_overrides: bool,
     /// The `stillValid` rule of the screen. `None` keeps the screen open.
     pub validity_check: Option<ContainerValidityCheck>,
+    /// The screen gave its items back. A click that waited for the lock of the screen during the
+    /// close changes nothing.
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1603,6 +1613,7 @@ impl ScreenHandlerBehaviour {
             container_slots: 0,
             skip_item_click_overrides: false,
             validity_check: None,
+            closed: false,
         }
     }
 

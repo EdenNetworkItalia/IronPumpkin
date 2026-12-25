@@ -9158,6 +9158,14 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // The handlers of the events can close the menu, and open another one.
+        if i32::from(screen_handler.sync_id()) != packet.sync_id.0
+            || screen_handler.get_behaviour().closed
+            || !screen_handler.can_use(self.as_ref())
+        {
+            return;
+        }
+
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()

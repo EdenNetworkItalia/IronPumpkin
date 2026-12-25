@@ -135,8 +135,11 @@ impl ScreenHandler for PlayerScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
-        //TODO: this.craftingResultInventory.clear();
         self.drop_inventory(player, self.crafting_inventory.clone());
+        // The empty grid clears the result.
+        self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
+        // The player keeps this screen, and has it open again now.
+        self.behaviour.closed = false;
     }
 
     /// Performs quick move (shift-click) for the given slot.

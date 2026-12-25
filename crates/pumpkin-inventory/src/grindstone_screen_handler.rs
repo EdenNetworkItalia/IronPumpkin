@@ -126,6 +126,11 @@ impl Slot for GrindstoneResultSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn can_insert(&self, _stack: &ItemStack) -> bool {
         false
     }

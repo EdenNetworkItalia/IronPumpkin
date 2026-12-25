@@ -178,6 +178,32 @@ fn open(player: &Player, menu: impl ScreenHandler + 'static) {
     *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
 }
 
+/// A client sends the close packet of its inventory and a click on the result slot in one tick. The
+/// close gave the diamond block back, so the result has no ingredient any more.
+#[test]
+fn a_close_packet_takes_the_crafting_result_away() {
+    let _serial = support::serial();
+    let player = player_at("CloseThenCraft", 3000.0);
+    let client = java_client(&player);
+    for round in 1..=3 {
+        player
+            .inventory
+            .set_stack(9, ItemStack::new(1, &Item::DIAMOND_BLOCK));
+        for slot in [0, 1, 10, 11] {
+            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        }
+        // The clicks of an honest client: the block goes from the inventory to the grid.
+        click(&player, 0, 9, 0, SlotActionType::Pickup);
+        click(&player, 0, 1, 0, SlotActionType::Pickup);
+        client.handle_close_container(&player);
+        assert_eq!(carried(&player, &Item::DIAMOND_BLOCK), 1);
+        click(&player, 0, 0, 0, SlotActionType::QuickMove);
+        let blocks = carried(&player, &Item::DIAMOND_BLOCK);
+        let diamonds = carried(&player, &Item::DIAMOND);
+        assert_eq!((blocks, diamonds), (1, 0), "round {round}");
+    }
+}
+
 /// Two shift clicks on one slot, each on its own thread.
 #[test]
 fn two_players_take_one_stack_from_a_chest() {
