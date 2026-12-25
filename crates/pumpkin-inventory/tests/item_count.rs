@@ -8,7 +8,10 @@
 use std::{
     any::Any,
     borrow::Cow,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use pumpkin_data::{
@@ -60,6 +63,8 @@ struct TestPlayer {
     inventory: Arc<PlayerInventory>,
     drops: Mutex<Vec<ItemStack>>,
     creative: bool,
+    /// The calls of `Item.onCraftedBy`, which gives a crafted map its data.
+    crafted: AtomicU32,
 }
 
 impl TestPlayer {
@@ -71,6 +76,7 @@ impl TestPlayer {
             )),
             drops: Mutex::new(Vec::new()),
             creative: false,
+            crafted: AtomicU32::new(0),
         }
     }
 }
@@ -78,6 +84,10 @@ impl TestPlayer {
 impl InventoryPlayer for TestPlayer {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn on_crafted_post_process(&self, _stack: &mut ItemStack) {
+        self.crafted.fetch_add(1, Ordering::Relaxed);
     }
 
     fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
@@ -1207,4 +1217,79 @@ fn random_clicks_in_every_menu(bundles: bool) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The console gives feathers while the player puts its diamond in the only slot with room.
+#[test]
+fn a_give_beside_a_click_keeps_the_kind_of_each_item() {
+    const ROUNDS: u32 = 60_000;
+    let player = TestPlayer::new();
+    let mut menu = create_generic_9x3(
+        1,
+        &player.inventory,
+        Arc::new(SimpleInventory::new(27)),
+        &player,
+    );
+    let slots = menu.get_behaviour().slots.len();
+    let hotbar = i32::try_from(slots - 9).unwrap();
+    let mut wrong = Vec::new();
+    let start = std::sync::Barrier::new(2);
+    let end = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for offers in [false, true] {
+            for slot in 1..PlayerInventory::MAIN_SIZE {
+                player
+                    .inventory
+                    .set_stack(slot, ItemStack::new(64, &Item::STONE));
+            }
+            let (shared, begin, done) = (&player, &start, &end);
+            let give = scope.spawn(move || {
+                for _ in 0..ROUNDS {
+                    begin.wait();
+                    let mut feathers = ItemStack::new(5, &Item::FEATHER);
+                    if offers {
+                        shared.inventory.offer(feathers, false, shared);
+                    } else {
+                        shared.inventory.insert_stack_anywhere(&mut feathers);
+                        if !feathers.is_empty() {
+                            shared.drop_item(feathers, false);
+                        }
+                    }
+                    done.wait();
+                }
+            });
+            for round in 0..ROUNDS {
+                player
+                    .inventory
+                    .set_stack(0, ItemStack::new(1, &Item::FEATHER));
+                set_cursor(&menu, ItemStack::new(1, &Item::DIAMOND));
+                player.drops.lock().unwrap().clear();
+                start.wait();
+                for _ in 0..(round % 200) {
+                    std::hint::spin_loop();
+                }
+                menu.on_slot_click(hotbar, 0, SlotActionType::Pickup, &player);
+                end.wait();
+                let mut all = vec![player.inventory.get_stack(0), cursor(&menu)];
+                all.extend(player.drops.lock().unwrap().iter().cloned());
+                let number = |item: &Item| -> u32 {
+                    all.iter()
+                        .filter(|stack| stack.item.id == item.id)
+                        .map(items)
+                        .sum()
+                };
+                let found = (number(&Item::DIAMOND), number(&Item::FEATHER));
+                if found != (1, 6) {
+                    wrong.push((offers, round, found));
+                }
+            }
+            give.join().unwrap();
+        }
+    });
+    assert!(
+        wrong.is_empty(),
+        "{} rounds, first (offer, round, (diamonds, feathers)) {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
 }

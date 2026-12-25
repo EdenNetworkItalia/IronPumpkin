@@ -1127,22 +1127,24 @@ impl Slot for ResultSlot {
                 .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
                 .or_else(|| ingredient.crafting_remainder());
             self.inventory.remove_stack_specific(i, 1);
-            let Some(remainder) = remainder else {
+            let Some(mut remainder) = remainder else {
                 continue;
             };
 
-            let remaining = self.inventory.get_stack(i);
-            if remaining.is_empty() {
-                self.inventory.set_stack(i, remainder);
-            } else if remaining.are_items_and_components_equal(&remainder) {
-                let mut merged = remaining;
-                merged.increment(remainder.item_count);
-                self.inventory.set_stack(i, merged);
-            } else {
-                let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
-                    player.drop_item(leftover, false);
+            self.inventory.update_stack(i, &mut |held| {
+                if held.is_empty() {
+                    std::mem::swap(held, &mut remainder);
+                } else if held.are_items_and_components_equal(&remainder) {
+                    held.increment(remainder.item_count);
+                    remainder.clear();
+                } else {
+                    return false;
                 }
+                true
+            });
+            player.get_inventory().insert_stack_anywhere(&mut remainder);
+            if !remainder.is_empty() {
+                player.drop_item(remainder, false);
             }
         }
         self.refill_output();
