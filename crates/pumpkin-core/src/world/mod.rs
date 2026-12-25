@@ -8923,7 +8923,8 @@ impl World {
         };
         let items =
             claims_drops.then(|| crate::block::roll_loot(self, broken_block, position, &params));
-        flags.insert(BlockFlags::SKIP_DROPS);
+        // The other half of a door drops the item.
+        flags.set(BlockFlags::SKIP_DROPS, !claims_drops);
         let Some((change, new_state_id)) = self.claim_block(position, broken_block_state.id) else {
             return false;
         };

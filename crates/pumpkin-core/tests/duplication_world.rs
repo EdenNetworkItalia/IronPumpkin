@@ -522,17 +522,28 @@ fn a_block_of_two_parts_drops_once() {
 
     let mut wrong = Vec::new();
     for (first, other_pos, second, item) in cases {
-        for broken in [pos, other_pos] {
+        for (broken, natural) in [
+            (pos, false),
+            (other_pos, false),
+            (pos, true),
+            (other_pos, true),
+        ] {
             clear_ground();
             for ground in [pos.down(), north.down()] {
                 set(ground, Block::GRASS_BLOCK.default_state.id);
             }
             set(pos, first);
             set(other_pos, second);
-            player.break_block(&player.world(), &broken);
+            if natural {
+                player
+                    .world()
+                    .break_block_naturally(&broken, None, false, BlockFlags::NOTIFY_ALL);
+            } else {
+                player.break_block(&player.world(), &broken);
+            }
             let count = on_ground(item);
             if count != 1 {
-                wrong.push((item.registry_key, broken == pos, count));
+                wrong.push((item.registry_key, broken == pos, natural, count));
             }
             for clean in [up, north, pos] {
                 set(clean, Block::AIR.default_state.id);
@@ -541,7 +552,7 @@ fn a_block_of_two_parts_drops_once() {
     }
     assert!(
         wrong.is_empty(),
-        "(item, first part, drops) that are not 1: {wrong:?}"
+        "(item, first part, without a player, drops) that are not 1: {wrong:?}"
     );
 }
 
