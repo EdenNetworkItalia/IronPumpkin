@@ -1184,6 +1184,36 @@ fn a_hand_swap_stops_a_drink() {
     assert_eq!(carried(&player, &Item::BUCKET), 0);
 }
 
+/// A handler of the close event opens a chest, which stays open and works.
+#[test]
+fn a_screen_that_a_close_handler_opens_stays_open() {
+    let _serial = support::serial();
+    let player = player_at("ReopensAChest", 5200.0);
+    let chest = Arc::new(SimpleInventory::new(27));
+    chest.set_stack(0, ItemStack::new(5, &Item::AMETHYST_SHARD));
+    let (opened, closes) = (chest.clone(), AtomicUsize::new(0));
+    on::<InventoryCloseEvent, _>(move |event| {
+        if named(&event.player, "ReopensAChest") && closes.fetch_add(1, Ordering::Relaxed) == 0 {
+            let opened = event
+                .player
+                .open_handled_screen(&Chest(opened.clone()), None);
+            assert!(opened.is_some());
+        }
+    });
+    let first = Chest(Arc::new(SimpleInventory::new(27)));
+    assert!(player.open_handled_screen(&first, None).is_some());
+    java_client(&player).handle_close_container(&player);
+    let screen = player.current_screen_handler.lock().unwrap().clone();
+    let sync_id = {
+        let screen = screen.lock().unwrap();
+        assert!(screen.window_type().is_some(), "the chest is open");
+        i32::from(screen.sync_id())
+    };
+    click(&player, sync_id, 0, 0, SlotActionType::QuickMove);
+    assert_eq!(carried(&player, &Item::AMETHYST_SHARD), 5);
+    assert!(chest.is_empty());
+}
+
 /// A double click collects the result of the grindstone too, and the take fires its event.
 #[test]
 fn a_double_click_on_books_takes_the_grindstone_result_with_its_event() {

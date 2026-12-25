@@ -8557,6 +8557,35 @@ impl Player {
             (wt, payment)
         };
 
+        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
+            self.player_screen_handler.clone();
+
+        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
+            player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .copy_shared_slots(current_screen_handler.clone());
+        }
+
+        {
+            let mut current = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if Arc::ptr_eq(&*current, &current_screen_handler) {
+                *current = player_screen_handler;
+                drop(current);
+                self.open_container_pos.store(None);
+                self.bedrock_mount_screen.store(None);
+            }
+        }
+
+        // Spawn callbacks can close the player's current menu.
+        if let Some(payment) = payment {
+            self.refund_beacon_payment(payment);
+        }
+
+        // Last, because a handler can open a screen, which stays open then.
         let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
         if let Some(server) = server
@@ -8568,29 +8597,6 @@ impl Player {
                     window_type,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-        }
-
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
-
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
-        }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
-
-        // Spawn callbacks can close the player's current menu.
-        if let Some(payment) = payment {
-            self.refund_beacon_payment(payment);
         }
     }
 
