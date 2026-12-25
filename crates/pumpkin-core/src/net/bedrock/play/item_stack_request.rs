@@ -542,20 +542,9 @@ impl BedrockClient {
                             pattern_id,
                             repetitions: _,
                         } => {
-                            if screen_handler.window_type()
-                                == Some(pumpkin_data::screen::WindowType::Loom)
-                                && let Some(loom) = screen_handler
-                                    .as_any_mut()
-                                    .downcast_mut::<LoomScreenHandler>()
-                            {
-                                loom.select_pattern(&pattern_id);
-                                let result_stack = loom.output_inventory.get_stack(0);
-                                record_preview_update(
-                                    &mut moves.updates,
-                                    ContainerName::LoomResultPreview,
-                                    3,
-                                    &result_stack,
-                                );
+                            if !moves.craft_banner(&mut *screen_handler, &pattern_id) {
+                                result = 1;
+                                break;
                             }
                         }
                         ItemStackRequestAction::CraftResultsDeprecated { .. }
@@ -1898,6 +1887,54 @@ mod tests {
             assert_eq!(owned(player, &Item::WHITE_BANNER), 1);
             let left = [0, 1].map(|slot| inputs.get_stack(slot).item_count);
             assert_eq!(left, [1, 1]);
+        })
+        .await
+    }
+
+    /// The request chooses the pattern, swaps the banner for a plain one and takes the result.
+    #[tokio::test]
+    async fn a_loom_makes_no_copy_of_a_banner_that_left_it() -> TestResult {
+        use pumpkin_data::data_component_impl::MapIdImpl;
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::{
+            Loom, Swap, Take,
+        };
+        with_bedrock_player(|client, player| {
+            let menu = LoomScreenHandler::new(1, &player.inventory);
+            let inputs = menu.input_inventory.clone();
+            // Any component marks the banner that the result copies.
+            let mut marked = ItemStack::new(1, &Item::WHITE_BANNER);
+            marked.set_data_component(MapIdImpl { id: 7 });
+            inputs.set_stack(0, marked);
+            inputs.set_stack(1, ItemStack::new(1, &Item::RED_DYE));
+            player
+                .inventory
+                .set_stack(1, ItemStack::new(1, &Item::WHITE_BANNER));
+            *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
+            request(
+                client,
+                player,
+                vec![
+                    Loom {
+                        pattern_id: "stripe_bottom".to_owned(),
+                        repetitions: 1,
+                    },
+                    Swap {
+                        slot1: at(ContainerName::LoomInput, 0),
+                        slot2: at(ContainerName::HotBar, 1),
+                    },
+                    Take {
+                        count: 1,
+                        source: at(ContainerName::CreatedOutput, 50),
+                        destination: at(ContainerName::HotBar, 0),
+                    },
+                ],
+            );
+            let marked = (0..PlayerInventory::MAIN_SIZE)
+                .map(|slot| player.inventory.get_stack(slot))
+                .chain([inputs.get_stack(0)])
+                .filter(|stack| stack.get_data_component::<MapIdImpl>().is_some())
+                .count();
+            assert_eq!(marked, 1);
         })
         .await
     }

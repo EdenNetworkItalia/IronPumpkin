@@ -122,6 +122,7 @@ impl<'a> Moves<'a> {
                     return Some(Place::Slot(slot));
                 }
                 let is_result = !has_recipe_result(screen_handler)
+                    && !screen_handler.as_any().is::<LoomScreenHandler>()
                     && get_output_screen_slot(screen_handler, info) == Some(slot);
                 is_result.then_some(Place::Result(slot))
             }
@@ -261,6 +262,23 @@ impl<'a> Moves<'a> {
         }
     }
 
+    /// Makes the banner of a loom action and uses the inputs up. The pattern of the request is in no
+    /// slot, so a later action cannot check the result against the inputs.
+    pub(super) fn craft_banner(
+        &mut self,
+        screen_handler: &mut dyn ScreenHandler,
+        pattern: &str,
+    ) -> bool {
+        let Some(loom) = screen_handler
+            .as_any_mut()
+            .downcast_mut::<LoomScreenHandler>()
+        else {
+            return false;
+        };
+        loom.select_pattern(pattern);
+        self.take_result(screen_handler, 3)
+    }
+
     /// Uses the inputs of the result slot up and makes the result the output of this request.
     fn take_result(&mut self, screen_handler: &mut dyn ScreenHandler, index: usize) -> bool {
         let slot = screen_handler.get_behaviour().slots[index].clone();
@@ -274,13 +292,8 @@ impl<'a> Moves<'a> {
             }
             result
         } else {
-            if screen_handler.as_any().is::<LoomScreenHandler>() {
-                // The pattern of the request is in no slot, so the result cannot be made again.
-                let slots = &screen_handler.get_behaviour().slots;
-                if !slots[0].has_stack() || !slots[1].has_stack() {
-                    return false;
-                }
-            } else {
+            // `craft_banner` made the result of a loom right now.
+            if !screen_handler.as_any().is::<LoomScreenHandler>() {
                 refresh_specialized_screen_results(
                     self.player,
                     screen_handler,
