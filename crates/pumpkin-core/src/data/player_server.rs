@@ -135,7 +135,7 @@ impl ServerPlayerData {
         };
         let request = Request::of_players(&server, vec![player.clone()]);
         let mut outcome = server.saves.save(request).await;
-        outcome.players()?;
+        outcome.take_error(player)?;
         self.fire_save_to_file(player);
         // The write logged what else failed.
         outcome
