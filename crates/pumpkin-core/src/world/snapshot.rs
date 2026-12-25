@@ -1397,7 +1397,13 @@ impl Forest {
                     root_vehicle.put_compound("Entity", entity);
                     Some(root_vehicle)
                 }),
-            (_, Some(saved)) => Some(saved.clone()),
+            (_, Some(saved)) => {
+                let mut saved = saved.clone();
+                if let Some(data) = &data {
+                    player.place_waiting_ride(&mut saved, data);
+                }
+                Some(saved)
+            }
             (None, None) => player.saved_attach(),
         };
         let ride = root_vehicle.as_ref().map(ride_uuids).unwrap_or_default();

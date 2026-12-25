@@ -4,11 +4,11 @@
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use pumpkin_data::dimension::Dimension;
-use pumpkin_nbt::{compound::NbtCompound, unread::Unread};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::vector3::Vector3;
 
 use super::Player;
-use crate::entity::unread::warn_kept;
+use crate::entity::unread::{place_record, warn_kept};
 use crate::server::Server;
 
 const SHOULDER_KEYS: [&str; 2] = ["ShoulderEntityLeft", "ShoulderEntityRight"];
@@ -256,6 +256,18 @@ impl Player {
 
     pub(super) fn has_waiting_ride(&self) -> bool {
         self.unread().ride_waits
+    }
+
+    /// Moves a ride that waits in the player file to the player, whose save is `data`: both are at
+    /// one place, as in every file. In an absent dimension both keep their saved place.
+    pub(crate) fn place_waiting_ride(&self, root_vehicle: &mut NbtCompound, data: &NbtCompound) {
+        if self.has_waiting_ride()
+            && !self.is_away_from_saved_position()
+            && let Some(position) = saved_position(data)
+            && let Some(NbtTag::Compound(ride)) = root_vehicle.child_tags.get_mut("Entity")
+        {
+            place_record(ride, position);
+        }
     }
 
     pub(super) fn set_ride_waits(&self) {
