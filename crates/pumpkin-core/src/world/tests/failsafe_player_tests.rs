@@ -475,9 +475,14 @@ async fn a_join_from_an_absent_dimension_is_at_the_world_spawn() -> TestResult {
     without_answer(world.spawn_java_player(&fixture.server.basic_config, &joined, &fixture.server))
         .await;
     let position = joined.get_entity().pos.load();
+    let level = fixture.server.level_info.load();
+    // The respawn radius is 10 blocks. The seed is random, and some seeds have a far world spawn.
+    let is_near = |place: f64, spawn: i32| (place - f64::from(spawn)).abs() < 16.0;
     assert!(
-        position.x.abs() < 900.0 && position.z.abs() < 900.0,
-        "joined at {position:?}"
+        is_near(position.x, level.spawn_x) && is_near(position.z, level.spawn_z),
+        "joined at {position:?}, the world spawn is {}, {}",
+        level.spawn_x,
+        level.spawn_z
     );
     fixture
         .server

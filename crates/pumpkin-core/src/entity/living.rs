@@ -1849,6 +1849,16 @@ impl LivingEntity {
     /// Gives every attribute the base value of a new entity of this type and removes its modifiers.
     /// The effects and the equipment stay, and so do their modifiers.
     pub fn reset_attributes(&self) {
+        self.clear_unread_attributes();
+        self.reset_attributes_where(|_| true);
+    }
+
+    /// [`Self::reset_attributes`] for one attribute.
+    pub fn reset_attribute(&self, attribute: &Attributes) {
+        self.reset_attributes_where(|id| id == attribute.id);
+    }
+
+    fn reset_attributes_where(&self, is_reset: impl Fn(u8) -> bool) {
         let mut kept: Vec<(u8, String)> = self
             .equipment_attribute_modifier_ids
             .lock()
@@ -1866,20 +1876,19 @@ impl LivingEntity {
             let modifiers = effect.attribute_modifiers.iter();
             kept.extend(modifiers.map(|m| (m.attribute.id, m.id.to_string())));
         }
-        self.clear_unread_attributes();
 
         let defaults = crate::content::attributes::default_attributes(self.entity.entity_type);
         let mut attributes = self
             .attributes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (attribute, base) in defaults {
+        for (attribute, base) in defaults.iter().filter(|(a, _)| is_reset(a.id)) {
             attributes
                 .entry(attribute.id)
                 .or_insert_with(|| AttributeInstance::new(*base));
         }
         let mut reset = Vec::with_capacity(attributes.len());
-        for (id, instance) in attributes.iter_mut() {
+        for (id, instance) in attributes.iter_mut().filter(|(id, _)| is_reset(**id)) {
             let default = defaults.iter().find(|(attribute, _)| attribute.id == *id);
             let base = default
                 .map(|(_, base)| *base)
@@ -7773,6 +7782,24 @@ mod attribute_reset_tests {
         ai::test_support::world,
         attributes::{Modifier, ModifierOperation},
     };
+
+    #[tokio::test]
+    async fn a_reset_of_one_attribute_gives_the_base_of_the_entity_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cow = LivingEntity::new(Entity::new(world, Vector3::default(), &EntityType::COW));
+        let speed = cow.get_attribute_base(&Attributes::MOVEMENT_SPEED);
+        cow.set_attribute_base(&Attributes::MAX_HEALTH, 34.0);
+        cow.set_attribute_base(&Attributes::MOVEMENT_SPEED, speed * 2.0);
+
+        cow.reset_attribute(&Attributes::MAX_HEALTH);
+
+        let base = |attribute| cow.get_attribute_base(attribute);
+        assert!((base(&Attributes::MAX_HEALTH) - 10.0).abs() < 1e-9);
+        assert!((base(&Attributes::MOVEMENT_SPEED) - speed * 2.0).abs() < 1e-9);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_reset_of_all_attributes_leaves_the_effects_and_their_modifiers()
