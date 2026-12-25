@@ -291,44 +291,55 @@ impl Saves {
         let (saves, world) = (self.clone(), world.clone());
         let unloaded = self
             .at_tick_point(move |parallel| {
-                let worlds = [world.clone()];
-                let online: Vec<_> = world.players.load().iter().cloned().collect();
-                let mut part = WorldPart::new(world, PartKind::Unload);
-                let forest = saves.forest(&worlds, &online);
-                let rides: Vec<_> = forest
-                    .rides
-                    .iter()
-                    .filter(|ride| {
-                        let root = &forest.nodes[ride.root];
-                        // Not an entity on its way to another world.
-                        root.entity.get_entity().removal_reason.load().is_none()
-                            && root.parent.is_none()
-                            && ride.players.is_empty()
-                            && chunks.contains(&root.chunk)
-                    })
-                    .collect();
-                part.records = chunks
-                    .iter()
-                    .map(|pos| (*pos, (true, Vec::new())))
-                    .collect();
-                let written = map(parallel, &rides, |ride| forest.record(ride.root));
-                for (ride, record) in rides.iter().zip(written) {
-                    let chunk = forest.nodes[ride.root].chunk;
-                    if let Some((_, records)) = part.records.get_mut(&chunk) {
-                        records.push(record);
-                    }
-                }
-                let unloaded: Vec<_> = rides
-                    .iter()
-                    .flat_map(|ride| {
+                loop {
+                    let worlds = [world.clone()];
+                    let online: Vec<_> = world.players.load().iter().cloned().collect();
+                    let mut part = WorldPart::new(world.clone(), PartKind::Unload);
+                    let forest = saves.forest(&worlds, &online);
+                    let rides: Vec<_> = forest
+                        .rides
+                        .iter()
+                        .filter(|ride| {
+                            let root = &forest.nodes[ride.root];
+                            // Not an entity on its way to another world.
+                            root.entity.get_entity().removal_reason.load().is_none()
+                                && root.parent.is_none()
+                                && ride.players.is_empty()
+                                && chunks.contains(&root.chunk)
+                        })
+                        .collect();
+                    part.records = chunks
+                        .iter()
+                        .map(|pos| (*pos, (true, Vec::new())))
+                        .collect();
+                    let written = map(parallel, &rides, |ride| forest.record(ride.root));
+                    for (ride, record) in rides.iter().zip(written) {
                         let chunk = forest.nodes[ride.root].chunk;
-                        ride.members.iter().map(move |&index| (chunk, index))
-                    })
-                    .map(|(chunk, index)| (chunk, forest.nodes[index].entity.clone()))
-                    .collect();
-                remove_from_lists(unloaded.iter().map(|(_, entity)| entity));
-                let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
-                (unloaded, saves.write(&runtime, snapshot))
+                        if let Some((_, records)) = part.records.get_mut(&chunk) {
+                            records.push(record);
+                        }
+                    }
+                    // As `Entity.setRemoved` in the same step as the record: nothing else removes an
+                    // entity that waits for the disk in its chunk.
+                    let members: Vec<_> =
+                        rides.iter().flat_map(|ride| forest.members(ride)).collect();
+                    let claimed = claim(members.clone(), RemovalReason::UnloadedToChunk);
+                    if claimed.len() < members.len() {
+                        // Something removed one of them since the read.
+                        return_to_world(&claimed);
+                        continue;
+                    }
+                    let placed: Vec<_> = rides
+                        .iter()
+                        .flat_map(|ride| {
+                            let chunk = forest.nodes[ride.root].chunk;
+                            ride.members.iter().map(move |_| chunk)
+                        })
+                        .zip(claimed)
+                        .collect();
+                    let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
+                    return (placed, saves.write(&runtime, snapshot));
+                }
             })
             .await;
         let Ok((unloaded, write)) = unloaded else {
@@ -344,8 +355,9 @@ impl Saves {
                 .as_ref()
                 .is_none_or(|refused| refused.contains(chunk))
         });
-        return_to_world(&entities(stay));
-        entities(unloaded)
+        let mut unloaded = entities(unloaded);
+        unloaded.extend(self.between_passes(|| return_to_world(&entities(stay))));
+        unloaded
     }
 
     /// Queues the snapshot. The writes run in the order of the snapshots. Player saves that wait
@@ -1167,28 +1179,35 @@ pub(super) fn claim(
     entities
 }
 
-/// Puts entities back into the lists of their worlds, unless something removed them meanwhile.
-fn return_to_world(entities: &[Arc<dyn EntityBase>]) {
-    for entity in entities {
-        let base = entity.get_entity();
-        if base
-            .removal_reason
-            .compare_exchange(Some(RemovalReason::UnloadedWithPlayer), None)
-            .is_ok()
-        {
-            base.removed.store(false, Ordering::Release);
-        }
-    }
-    let live = entities
-        .iter()
-        .filter(|entity| entity.get_entity().removal_reason.load().is_none());
-    for (world, entities) in by_world(live) {
+/// Puts claimed entities back into the lists of their worlds. Returns the ones that stay out: a
+/// copy with the same UUID went live meanwhile.
+fn return_to_world(entities: &[Arc<dyn EntityBase>]) -> Vec<Arc<dyn EntityBase>> {
+    let mut replaced = Vec::new();
+    for (world, entities) in by_world(entities) {
+        let mut returned = Vec::new();
         world.entities.rcu(|list| {
+            let live: FxHashSet<_> = list
+                .iter()
+                .map(|entity| entity.get_entity().entity_uuid)
+                .collect();
+            returned.clone_from(&entities);
+            returned.retain(|entity| !live.contains(&entity.get_entity().entity_uuid));
             let mut list = (**list).clone();
-            list.extend(entities.iter().cloned());
+            list.extend(returned.iter().cloned());
             list
         });
+        for entity in &returned {
+            let base = entity.get_entity();
+            base.removed.store(false, Ordering::Release);
+            base.removal_reason.store(None);
+        }
+        replaced.extend(
+            entities
+                .into_iter()
+                .filter(|entity| !returned.iter().any(|other| Arc::ptr_eq(other, entity))),
+        );
     }
+    replaced
 }
 
 fn remove_from_lists<'a>(removed: impl IntoIterator<Item = &'a Arc<dyn EntityBase>>) {
