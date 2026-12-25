@@ -1393,22 +1393,34 @@ async fn an_unreadable_entity_chunk_is_not_overwritten_by_an_empty_one() -> Test
             }
         })
     }
-    let (folder, server, _world, _cow) = restarted_with(&EntityType::COW).await?;
+    /// The place and the sectors of the chunk `HERE`, the first one of the header. The generation
+    /// around the forced chunk can add other chunks with animals to the file.
+    fn record(region: &[u8]) -> Option<(&[u8], &[u8])> {
+        let place = region.get(..4)?;
+        let sectors = u32::from_be_bytes(place.try_into().ok()?) as usize;
+        let (start, count) = ((sectors >> 8) * 4096, (sectors & 0xFF) * 4096);
+        Some((place, region.get(start..start + count)?))
+    }
+    let (folder, server, _world, cow) = restarted_with(&EntityType::COW).await?;
+    let uuid = cow.get_entity().entity_uuid;
     server.shutdown().await;
     let path = region_file(folder.path()).ok_or("no region file of entities")?;
     let mut broken = std::fs::read(&path)?;
     // After the two header sectors: the length and the compression, then the data.
     broken[8192 + 5..8192 + 37].fill(0xA5);
     std::fs::write(&path, &broken)?;
+    let stored = record(&broken).ok_or("the chunk is not in the file")?;
+    assert_eq!(stored.1[5..37], [0xA5; 32], "the chunk is in another place");
 
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     load_test_chunks(&world, &[HERE]);
     world.level.wait_for_tasks().await;
-    let live = world.entities.load().len();
+    let live = live_copies(&world, uuid);
     server.save_all().await?;
     server.shutdown().await;
     assert_eq!(live, 0);
-    assert!(std::fs::read(&path)? == broken, "the file changed");
+    let after = std::fs::read(&path)?;
+    assert!(record(&after) == Some(stored), "the stored chunk changed");
     Ok(())
 }
