@@ -1066,7 +1066,10 @@ impl ItemStack {
         let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
 
         // Try to get item by registry key
-        let Some(item) = Item::from_registry_key(registry_key) else {
+        // The placeholder is not an item that a save can name: such a record stays as it is.
+        let item = Item::from_registry_key(registry_key)
+            .filter(|item| item.registry_key != crate::dynamic::UNKNOWN_ITEM);
+        let Some(item) = item else {
             return Self::read_unknown(compound);
         };
         let components = match compound.get("components") {
@@ -1202,7 +1205,9 @@ impl ItemStack {
         match tag {
             NbtTag::String(full_id) => {
                 let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
-                let Some(item) = Item::from_registry_key(registry_key) else {
+                let item = Item::from_registry_key(registry_key)
+                    .filter(|item| item.registry_key != crate::dynamic::UNKNOWN_ITEM);
+                let Some(item) = item else {
                     let mut record = NbtCompound::new();
                     record.put_string("id", full_id.to_string());
                     return Self::read_unknown(&record);

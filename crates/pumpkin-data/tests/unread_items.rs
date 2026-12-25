@@ -103,6 +103,13 @@ fn a_record_that_is_no_item_stays() {
     ] {
         assert_eq!(read(saved).to_nbt(), Some(compound(saved)), "{saved}");
     }
+    // The id of the placeholder is no item that a save can name.
+    for saved in [
+        r#"{id:"ironpumpkin:unknown_item",count:1,components:{"gone:charge":5}}"#,
+        r#"{id:"minecraft:bundle",count:1,components:{"minecraft:bundle_contents":[{id:"ironpumpkin:unknown_item",count:4}]}}"#,
+    ] {
+        assert_eq!(read(saved).to_nbt(), Some(compound(saved)), "{saved}");
+    }
     // An empty slot has nothing to keep.
     for saved in ["{}", r#"{id:""}"#, "{Slot:3b}"] {
         assert!(ItemStack::read_item_stack(&compound(saved)).is_none());
