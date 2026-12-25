@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
-use pumpkin_world::data::safe_file::{keep_unreadable, try_exists_with_old};
+use pumpkin_world::data::safe_file::{keep_unreadable, old_path, try_exists_with_old};
 use pumpkin_world::world_info::data_files::{
     RandomSequencesData, minecraft_data_dir, read_random_sequences, read_saved_data_at,
     scheduled_events_path, write_random_sequences, write_saved_data_at,
@@ -72,6 +72,10 @@ impl DataFile {
         if data == self.written {
             return Ok(());
         }
+        // A save moves what is there to `_old`: a folder of another namespace must stay.
+        if self.path.is_dir() {
+            return Err(format!("{}: a folder is there", self.path.display()));
+        }
         write_saved_data_at(&self.path, data.clone())
             .map_err(|err| format!("{}: {err}", self.path.display()))?;
         self.written = data;
@@ -101,7 +105,22 @@ fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, 
     Ok(NbtCompound::new())
 }
 
-/// The namespaces whose folder in `data` has a command storage file.
+/// Whether the namespace `.` of vanilla has a file, which is `data/command_storage.dat`. A folder
+/// of that name belongs to the namespace `command_storage.dat`.
+fn has_dot_storage(data: &Path) -> std::io::Result<bool> {
+    let file = data.join(STORAGE_FILE);
+    for path in [old_path(&file), file] {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => return Ok(true),
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
+/// The namespaces with a command storage file.
 fn storage_namespaces(data: &Path) -> std::io::Result<Vec<String>> {
     let folders = match std::fs::read_dir(data) {
         Ok(folders) => folders,
@@ -109,9 +128,13 @@ fn storage_namespaces(data: &Path) -> std::io::Result<Vec<String>> {
         Err(err) => return Err(err),
     };
     let mut namespaces = Vec::new();
+    if has_dot_storage(data)? {
+        namespaces.push(".".to_string());
+    }
     for folder in folders {
         let folder = folder?;
-        if try_exists_with_old(&folder.path().join(STORAGE_FILE))? {
+        // A plain file in `data` is no namespace.
+        if folder.path().is_dir() && try_exists_with_old(&folder.path().join(STORAGE_FILE))? {
             match folder.file_name().into_string() {
                 Ok(name) if Identifier::new(name.clone(), "a".to_string()).is_ok() => {
                     namespaces.push(name);

@@ -111,7 +111,7 @@ async fn a_saved_data_file_is_written_only_for_new_content() -> TestResult {
     Ok(())
 }
 
-fn run(server: &Arc<Server>, command: &str) {
+fn try_run(server: &Arc<Server>, command: &str) -> Result<i32, String> {
     let source = CommandSource::new(
         CommandSender::Console,
         server.get_world_from_dimension(&Dimension::OVERWORLD),
@@ -127,7 +127,11 @@ fn run(server: &Arc<Server>, command: &str) {
         .command_dispatcher
         .load()
         .execute_input(command, &source)
-        .unwrap_or_else(|err| panic!("{command}: {}", err.message.get_text()));
+        .map_err(|err| err.message.get_text().to_string())
+}
+
+fn run(server: &Arc<Server>, command: &str) {
+    try_run(server, command).unwrap_or_else(|err| panic!("{command}: {err}"));
 }
 
 async fn restart(
@@ -676,6 +680,70 @@ async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
         times.sort_unstable();
         println!("  {name}: median {:?}, max {:?}", times[7], times[14]);
     }
+}
+
+/// A plain file in `<world>/data` (an old layout, a backup, `.DS_Store`) is no namespace.
+#[tokio::test]
+async fn a_plain_file_in_the_data_folder_does_not_stop_the_start() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    std::fs::create_dir_all(folder.path().join("data"))?;
+    std::fs::write(folder.path().join("data").join("villages.dat"), b"old")?;
+    let server = test_support::server(&folder).await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+/// Vanilla allows the namespace `.`, whose file is `data/command_storage.dat`, and refuses `..`.
+#[tokio::test]
+async fn the_dot_namespaces_stay_inside_the_data_folder() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("data").join("command_storage.dat");
+    // As vanilla writes it.
+    let value = NbtTag::Compound(compound(&[("a", NbtTag::Int(1))]));
+    write_data(
+        &path,
+        compound(&[(
+            "contents",
+            NbtTag::Compound(compound(&[("vanilla", value)])),
+        )]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    run(&server, "data modify storage .:x a set value 2");
+    assert!(try_run(&server, "data modify storage ..:x a set value 3").is_err());
+    let server = restart(&folder, server).await?;
+    {
+        let storage = server.command_storage.lock().unwrap();
+        let value = |id: &str| storage.get(id).and_then(|value| value.get_int("a"));
+        assert_eq!((value(".:vanilla"), value(".:x")), (Some(1), Some(2)));
+    }
+    server.shutdown().await;
+    assert!(!folder.path().join("command_storage.dat").exists());
+    Ok(())
+}
+
+/// A namespace can have the name of a file that the server or the upgrade reads.
+#[tokio::test]
+async fn a_namespace_with_the_name_of_a_file_stops_nothing() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    for namespace in ["command_storage.dat", "scoreboard.dat"] {
+        run(
+            &server,
+            &format!("data modify storage {namespace}:x a set value 1"),
+        );
+    }
+    server.save_all().await?;
+    run(&server, "data modify storage .:x a set value 1");
+    // `.` cannot have its file while a folder is there, and the save says so.
+    assert!(server.save_saved_data().await.is_err());
+    let server = restart(&folder, server).await?;
+    {
+        let storage = server.command_storage.lock().unwrap();
+        assert!(storage.contains_key("command_storage.dat:x"));
+        assert!(storage.contains_key("scoreboard.dat:x"));
+    }
+    server.shutdown().await;
+    Ok(())
 }
 
 /// Prints the cost of the tick that starts an autosave. Run it alone:
