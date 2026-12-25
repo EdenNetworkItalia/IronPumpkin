@@ -19,7 +19,7 @@ mod ironpumpkin;
 use crate::{
     anvil::anvil_screen_handler::calculate_increased_repair_cost,
     player::player_inventory::PlayerInventory,
-    result_take::{ResultTarget, give_result, result_target, return_input},
+    result_take::{ResultTarget, double_click_collects, give_result, result_target, return_input},
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
     slot::Slot,
 };
@@ -477,6 +477,8 @@ impl ScreenHandler for GrindstoneScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         let is_result = slot_index == Self::RESULT_SLOT as i32;
+        let collects = action_type == SlotActionType::PickupAll
+            && double_click_collects(self, slot_index, player);
         if is_result && self.inputs_changed() {
             // The click is for the result of other inputs.
         } else if is_result
@@ -501,7 +503,17 @@ impl ScreenHandler for GrindstoneScreenHandler {
         {
             self.update_result();
         }
+        if collects {
+            // The double click takes the result too, and the take has an event of its own.
+            let result = Self::RESULT_SLOT as i32;
+            self.on_slot_click(result, 0, SlotActionType::Pickup, player);
+            return;
+        }
         self.send_content_updates();
+    }
+
+    fn can_take_item_for_pick_all(&self, _carried: &ItemStack, slot_index: usize) -> bool {
+        slot_index != Self::RESULT_SLOT
     }
 }
 

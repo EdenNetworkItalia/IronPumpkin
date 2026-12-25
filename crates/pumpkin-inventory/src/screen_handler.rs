@@ -1386,6 +1386,7 @@ pub trait ScreenHandler: Send + Sync {
                             // Reverse order of operations, shouldn't affect anything
                             *cursor_stack = taken.clone();
                             slot.on_take_item(player, &taken);
+                            player.on_crafted_post_process(&mut cursor_stack);
 
                             if self.window_type().is_none() && (5..9).contains(&slot_index) {
                                 let equipment_slot = cursor_stack

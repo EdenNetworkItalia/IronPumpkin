@@ -41,6 +41,52 @@ pub fn finish_take<S: Slot + ?Sized>(
     taken
 }
 
+/// A click on the slot `result` of a menu that makes its result again with `update`. The drop key
+/// with Control drops each result that the inputs give, as in `AbstractContainerMenu.doClick`.
+pub fn click_result<M: ScreenHandler>(
+    menu: &mut M,
+    result: usize,
+    button: i32,
+    action_type: &SlotActionType,
+    player: &dyn InventoryPlayer,
+    update: impl Fn(&mut M),
+) {
+    // The inputs can be other ones since the last click.
+    update(menu);
+    let slot = menu.get_behaviour().slots[result].clone();
+    let first = slot.get_cloned_stack();
+    let drops_all = matches!(action_type, SlotActionType::Throw) && button == 1;
+    loop {
+        menu.internal_on_slot_click(result as i32, button, action_type.clone(), player);
+        let is_taken = !slot.has_stack();
+        update(menu);
+        let next = slot.get_cloned_stack();
+        if !drops_all || !is_taken || next.is_empty() || next.item.id != first.item.id {
+            return;
+        }
+    }
+}
+
+/// Whether a double click on the slot `clicked` collects items: the cursor holds a stack, and the
+/// slot has nothing to take.
+pub fn double_click_collects(
+    menu: &impl ScreenHandler,
+    clicked: i32,
+    player: &dyn InventoryPlayer,
+) -> bool {
+    let behaviour = menu.get_behaviour();
+    let is_free = usize::try_from(clicked)
+        .ok()
+        .and_then(|index| behaviour.slots.get(index))
+        .is_some_and(|slot| !slot.has_stack() || !slot.can_take_items(player));
+    is_free
+        && !behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+}
+
 /// Where the click that takes a result puts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultTarget {
@@ -132,7 +178,10 @@ pub fn give_result(
                 .unwrap_or_else(PoisonError::into_inner);
             if cursor.is_empty() && !behaviour.closed {
                 *cursor = output;
-            } else if cursor.are_items_and_components_equal(&output) {
+            } else if cursor.are_items_and_components_equal(&output)
+                && cursor.item_count.saturating_add(output.item_count)
+                    <= output.get_max_stack_size()
+            {
                 cursor.increment(output.item_count);
             } else {
                 drop(cursor);

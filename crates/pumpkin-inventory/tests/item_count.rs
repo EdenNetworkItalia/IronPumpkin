@@ -576,6 +576,54 @@ fn offers(player: &TestPlayer) -> Vec<Offer> {
 
 const NUMBER_OF_OFFERS: usize = 9;
 
+/// `AbstractContainerMenu.doClick`: the drop key with Control drops each result that the inputs give.
+#[test]
+fn the_drop_key_with_control_drops_every_result() {
+    let mut tested = 0;
+    for index in 0..NUMBER_OF_OFFERS {
+        let player = TestPlayer::new();
+        let mut offer = offers(&player).swap_remove(index);
+        if ["anvil", "grindstone", "smithing table", "merchant"].contains(&offer.name) {
+            // Their inputs give one result, or do not stack.
+            continue;
+        }
+        for slot in offer.inputs.clone() {
+            let slot = &offer.menu.get_behaviour().slots[slot];
+            let inventory = slot.get_inventory();
+            let one = inventory.get_stack(slot.get_index());
+            inventory.set_stack(slot.get_index(), one.copy_with_count(3 * one.item_count));
+        }
+        let slot = i32::try_from(offer.result).unwrap();
+        click(offer.menu.as_mut(), &player, slot, 1, SlotActionType::Throw);
+        let rest = in_menu(offer.menu.as_ref(), &player);
+        let expected = (3 * u32::from(offer.count), 0);
+        assert_eq!((held(&player), rest), expected, "{}", offer.name);
+        tested += 1;
+    }
+    assert_eq!(tested, 5);
+}
+
+/// Vanilla `CartographyTableMenu` calls `onCraftedBy` for each way to take the map.
+#[test]
+fn each_click_on_a_new_map_finishes_it() {
+    for (button, mode) in [
+        (0, SlotActionType::Pickup),
+        (0, SlotActionType::QuickMove),
+        (0, SlotActionType::Throw),
+        (3, SlotActionType::Swap),
+    ] {
+        let player = TestPlayer::new();
+        let mut offer = offers(&player)
+            .into_iter()
+            .find(|offer| offer.name == "cartography table")
+            .unwrap();
+        let slot = i32::try_from(offer.result).unwrap();
+        player.crafted.store(0, Ordering::Relaxed);
+        click(offer.menu.as_mut(), &player, slot, button, mode.clone());
+        assert_eq!(player.crafted.load(Ordering::Relaxed), 1, "{mode:?}");
+    }
+}
+
 /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
 #[test]
 fn each_click_on_a_result_gives_the_whole_result_once() {

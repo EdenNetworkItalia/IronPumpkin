@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::player::player_inventory::PlayerInventory;
+use crate::result_take::click_result;
 use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty,
 };
@@ -278,8 +279,8 @@ impl ScreenHandler for LoomScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         if slot_index == 3 {
-            // The inputs can be other ones since the last click.
-            self.slots_changed();
+            click_result(self, 3, button, &action_type, player, Self::slots_changed);
+            return;
         }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.slots_changed();

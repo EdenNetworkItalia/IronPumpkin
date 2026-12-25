@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use crate::crafting::recipe_provider::RecipeProvider;
 use crate::player::player_inventory::PlayerInventory;
 use crate::recipe_index::RecipeOutput;
+use crate::result_take::click_result;
 use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty,
 };
@@ -400,8 +401,10 @@ impl ScreenHandler for SmithingTableScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         if slot_index == 3 {
-            // The recipe and the ingredients can be other ones since the last click.
-            self.update_output();
+            click_result(self, 3, button, &action_type, player, |menu| {
+                menu.update_output();
+            });
+            return;
         }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.update_output();

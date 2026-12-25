@@ -1031,3 +1031,31 @@ fn a_hand_swap_stops_a_drink() {
     assert_eq!(carried(&player, &Item::MILK_BUCKET), 1);
     assert_eq!(carried(&player, &Item::BUCKET), 0);
 }
+
+/// A double click collects the result of the grindstone too, and the take fires its event.
+#[test]
+fn a_double_click_on_books_takes_the_grindstone_result_with_its_event() {
+    let _serial = support::serial();
+    let player = player_at("CollectsBooks", 5300.0);
+    let takes = Arc::new(AtomicUsize::new(0));
+    let seen = takes.clone();
+    on::<GrindstoneEventOnTakeItem, _>(move |event| {
+        if named(&event.player, "CollectsBooks") {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let inventory = Arc::new(SimpleInventory::new(3));
+    let mut book = ItemStack::new(1, &Item::ENCHANTED_BOOK);
+    book.set_data_component(StoredEnchantmentsImpl {
+        enchantment: vec![(&Enchantment::UNBREAKING, 1)].into(),
+    });
+    inventory.set_stack(0, book);
+    let menu = GrindstoneScreenHandler::new(1, &player.inventory, inventory.clone());
+    let cursor = menu.get_behaviour().cursor_stack.clone();
+    *cursor.lock().unwrap() = ItemStack::new(1, &Item::BOOK);
+    open(&player, menu);
+    click(&player, 1, 20, 0, SlotActionType::PickupAll);
+    assert_eq!(takes.load(Ordering::Relaxed), 1);
+    assert!(inventory.get_stack(0).is_empty());
+    assert_eq!(count(&cursor.lock().unwrap(), &Item::BOOK), 2);
+}

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 use crate::player::player_inventory::PlayerInventory;
+use crate::result_take::click_result;
 use crate::screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour};
 use crate::slot::Slot;
 
@@ -166,20 +167,19 @@ impl ScreenHandler for CartographyTableScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         if slot_index == Self::RESULT_SLOT as i32 {
-            // The inputs can be other ones since the last click.
-            self.slots_changed_with_player(Some(player));
+            click_result(
+                self,
+                Self::RESULT_SLOT,
+                button,
+                &action_type,
+                player,
+                |menu| {
+                    menu.slots_changed_with_player(Some(player));
+                },
+            );
+            return;
         }
         self.internal_on_slot_click(slot_index, button, action_type, player);
-        if slot_index == Self::RESULT_SLOT as i32 {
-            let mut cursor = self
-                .behaviour
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !cursor.is_empty() {
-                player.on_crafted_post_process(&mut cursor);
-            }
-        }
         self.slots_changed_with_player(Some(player));
     }
 
