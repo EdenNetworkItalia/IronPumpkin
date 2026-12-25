@@ -26,7 +26,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::world_seed::Seed;
 use pumpkin_world::chunk::io::{FileIO, LoadedData};
 use pumpkin_world::generation::generator::{WorldGenerator, flat::FlatGenerator};
-use pumpkin_world::level::{ChunkSaveHook, SyncChunk};
+use pumpkin_world::level::ChunkSaveHook;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -878,57 +878,44 @@ const NEXT: Vector2<i32> = Vector2::new(1, 0);
 
 /// Hoppers with 64 diamonds on the east border of the chunk `HERE`, and their chests in the chunk
 /// `NEXT`.
-struct Border {
-    here: SyncChunk,
-    ticking: Vec<Arc<dyn BlockEntity>>,
-    chests: Vec<Arc<ChestBlockEntity>>,
+fn border(world: &Arc<World>, layers: i32) -> Vec<Arc<ChestBlockEntity>> {
+    let mut facing_east = HopperLikeProperties::default(&Block::HOPPER);
+    facing_east.facing = FacingHopper::East;
+    let state = facing_east.to_state_id(&Block::HOPPER);
+    let mut chests = Vec::new();
+    for (y, z) in (0..layers).flat_map(|y| (0..16).map(move |z| (y, z))) {
+        let pos = BlockPos::new(15, y, z);
+        let hopper = Arc::new(HopperBlockEntity::new(pos));
+        hopper.set_stack(0, diamonds(64));
+        place(world, pos, state, hopper);
+        chests.push(chest_at(world, pos.add(1, 0, 0)));
+    }
+    chests
 }
 
-impl Border {
-    fn new(world: &Arc<World>, layers: i32) -> Self {
-        let here = ChunkData::empty_sync(HERE.x, HERE.y);
-        let next = ChunkData::empty_sync(NEXT.x, NEXT.y);
-        world.level.loaded_chunks.insert(HERE, here.clone());
-        world.level.loaded_chunks.insert(NEXT, next);
-        let mut facing_east = HopperLikeProperties::default(&Block::HOPPER);
-        facing_east.facing = FacingHopper::East;
-        let state = facing_east.to_state_id(&Block::HOPPER);
-        let mut chests = Vec::new();
-        for (y, z) in (0..layers).flat_map(|y| (0..16).map(move |z| (y, z))) {
-            let pos = BlockPos::new(15, y, z);
-            let hopper = Arc::new(HopperBlockEntity::new(pos));
-            hopper.set_stack(0, diamonds(64));
-            place(world, pos, state, hopper);
-            chests.push(chest_at(world, pos.add(1, 0, 0)));
-        }
-        Self {
-            here,
-            ticking: world.block_entities_to_tick(&std::iter::once(HERE).collect()),
-            chests,
-        }
-    }
-
-    /// The steps of `process_unload_queue`, which runs on the scheduler thread.
-    fn unload(world: &World, here: &ChunkData) {
-        world.level.loaded_chunks.remove(&HERE);
-        world.before_chunk_save(here, true);
-    }
-
-    /// The diamonds in the saved chunk, and in the chests of the chunk that stays loaded.
-    fn count(&self) -> (i32, i32) {
-        let saved = self.here.pending_block_entities.lock().unwrap();
-        (
-            saved.values().map(in_nbt).sum(),
-            self.chests
-                .iter()
-                .map(|chest| in_inventory(chest.as_ref()))
-                .sum(),
-        )
-    }
+fn in_chests(chests: &[Arc<ChestBlockEntity>]) -> i32 {
+    let chests = chests.iter();
+    chests.map(|chest| in_inventory(chest.as_ref())).sum()
 }
 
-/// Unloads the chunk of the hopper while the event of its move runs, as the scheduler thread can.
-struct UnloadsMeanwhile(Arc<World>, SyncChunk);
+/// Asks the scheduler to unload the chunk `HERE` while the event of a hopper move runs, and gives it
+/// the time for it.
+struct UnloadsMeanwhile(Arc<World>);
+
+impl UnloadsMeanwhile {
+    /// Whether the chunk unloads in the time.
+    fn unload(&self) -> bool {
+        let level = &self.0.level;
+        force(&self.0, false);
+        let start = Instant::now();
+        while level.is_chunk_loaded(&HERE) && start.elapsed() < Duration::from_secs(3) {
+            level.should_unload.store(true, Ordering::Relaxed);
+            level.level_channel.notify();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        !level.is_chunk_loaded(&HERE)
+    }
+}
 
 impl EventHandler<InventoryMoveItemEvent> for UnloadsMeanwhile {
     fn handle_blocking<'a>(
@@ -936,68 +923,103 @@ impl EventHandler<InventoryMoveItemEvent> for UnloadsMeanwhile {
         _server: &'a Arc<Server>,
         _event: &'a mut InventoryMoveItemEvent,
     ) -> BoxFuture<'a, ()> {
-        std::thread::scope(|scope| {
-            scope.spawn(|| Border::unload(&self.0, &self.1));
-        });
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if FIRST.swap(false, Ordering::Relaxed) {
+            self.unload();
+        }
         Box::pin(async {})
     }
 }
 
 /// Vanilla unloads a chunk on the server thread, between two ticks. Here the scheduler thread does
-/// it at any point of a tick: the saved hopper has the item, and the chest of the next chunk too.
+/// it. In the middle of a tick, the saved hopper would have the item, and the chest of the next
+/// chunk too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chunk_that_unloads_while_its_hopper_moves_an_item_makes_no_copy() -> TestResult {
-    let (_folder, server, world) = started(&[]).await?;
-    let border = Border::new(&world, 1);
+    let (_folder, server, _) = started(&[]).await?;
+    let world = empty_world(&server)?;
+    load_here(&world).await;
+    world.set_chunk_forced_for_test(NEXT, true);
+    world.level.chunk_loading.lock().unwrap().send_change();
+    wait_until("the next chunk loads", || {
+        world.level.is_chunk_loaded(&NEXT)
+    })
+    .await;
+    let chests = border(&world, 1);
     server.plugin_manager.register::<InventoryMoveItemEvent, _>(
-        Arc::new(UnloadsMeanwhile(world.clone(), border.here.clone())),
+        Arc::new(UnloadsMeanwhile(world.clone())),
         EventPriority::Normal,
         true,
     );
-    tokio::task::block_in_place(|| border.ticking[0].tick(&world));
-    let (saved, moved) = border.count();
+    let ticker = Ticker::start(&server);
+    wait_until("the hoppers move and their chunk unloads", || {
+        in_chests(&chests) > 0 && !world.level.is_chunk_loaded(&HERE)
+    })
+    .await;
+    ticker.stop();
+    let mut counts = (in_terrain(&world).await, in_chests(&chests));
+    let start = Instant::now();
+    while counts.0 == 0 && start.elapsed() < DEADLINE {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        counts.0 = in_terrain(&world).await;
+    }
     server.shutdown().await;
-    assert_eq!(
-        saved + moved,
-        16 * 64,
-        "(saved, moved): {:?}",
-        (saved, moved)
-    );
+    assert_eq!(counts.0 + counts.1, 16 * 64, "(saved, moved): {counts:?}");
     Ok(())
 }
 
-/// The same without a plugin: how often an unload hits a hopper between its check and its move.
+/// The same without a plugin and at any point of the tick. The steps are those of
+/// `process_unload_queue`, with its look at the holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chunk_that_unloads_during_a_tick_keeps_the_count_of_its_items() -> TestResult {
     const ROUNDS: u32 = 150;
     const LAYERS: i32 = 32;
     let (_folder, server, world) = started(&[]).await?;
-    let (mut wrong, mut overlaps) = (Vec::new(), 0);
+    let (mut wrong, mut deferred) = (Vec::new(), 0);
     for round in 0..ROUNDS {
-        let border = Border::new(&world, LAYERS);
+        let here = ChunkData::empty_sync(HERE.x, HERE.y);
+        let next = ChunkData::empty_sync(NEXT.x, NEXT.y);
+        world.level.loaded_chunks.insert(HERE, here.clone());
+        world.level.loaded_chunks.insert(NEXT, next);
+        let chests = border(&world, LAYERS);
+        let ticking = world.block_entities_to_tick(&std::iter::once(HERE).collect());
         let ticked = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            for batch in border.ticking.chunks(border.ticking.len().div_ceil(4)) {
-                let (world, ticked) = (&world, &ticked);
-                scope.spawn(move || {
-                    for entity in batch {
-                        entity.tick(world);
-                        ticked.store(true, Ordering::Relaxed);
-                    }
+            // As `Server::tick`, with the block entities on four threads.
+            scope.spawn(|| {
+                server.run_between_ticks_blocking(false, || {
+                    std::thread::scope(|scope| {
+                        for batch in ticking.chunks(ticking.len().div_ceil(4)) {
+                            let (world, ticked) = (&world, &ticked);
+                            scope.spawn(move || {
+                                for entity in batch {
+                                    entity.tick(world);
+                                    ticked.store(true, Ordering::Relaxed);
+                                }
+                            });
+                        }
+                    });
                 });
-            }
+            });
             while !ticked.load(Ordering::Relaxed) {
                 std::hint::spin_loop();
             }
             for _ in 0..(round % 50) * 20 {
                 std::hint::spin_loop();
             }
-            Border::unload(&world, &border.here);
+            deferred += u32::from(world.level.unloads_held());
+            while world.level.unloads_held() {
+                std::thread::yield_now();
+            }
+            world.level.loaded_chunks.remove(&HERE);
+            world.before_chunk_save(&here, true);
         });
         world.finish_unloaded_block_entities();
-        let (saved, moved) = border.count();
-        overlaps += u32::from(moved > 0 && moved < 16 * LAYERS);
-        let change = saved + moved - 16 * LAYERS * 64;
+        let saved: i32 = {
+            let pending = here.pending_block_entities.lock().unwrap();
+            pending.values().map(in_nbt).sum()
+        };
+        let change = saved + in_chests(&chests) - 16 * LAYERS * 64;
         if change != 0 {
             wrong.push(change);
         }
@@ -1005,8 +1027,8 @@ async fn a_chunk_that_unloads_during_a_tick_keeps_the_count_of_its_items() -> Te
         world.block_entities.remove(&NEXT);
     }
     server.shutdown().await;
-    assert!(overlaps > 0, "no unload hit a running tick");
-    assert!(wrong.is_empty(), "{overlaps} overlaps, changes: {wrong:?}");
+    assert!(wrong.is_empty(), "{deferred} deferred, changes: {wrong:?}");
+    assert!(deferred > 0, "no unload hit a running tick");
     Ok(())
 }
 
