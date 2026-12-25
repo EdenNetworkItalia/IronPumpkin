@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::AtomicU8;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,8 @@ pub struct Saves {
     world_change: RwLock<()>,
     queue: Mutex<Queue>,
     writer: tokio::sync::Mutex<()>,
+    /// The state of each [`Periodic`] save.
+    periodic: [AtomicU8; 2],
     /// What the files will hold after the writes that have not ended.
     unwritten: Mutex<Vec<Weak<Contents>>>,
     /// The players whose saved ride goes live now.
@@ -89,6 +92,27 @@ pub struct Saves {
     /// The entities whose last write panicked, in the code of a mod or in ours. Each one stays
     /// live, and its last stored record stays saved.
     unwritable: Mutex<FxHashSet<Uuid>>,
+}
+
+/// The saves that a timer starts.
+#[derive(Clone, Copy)]
+pub enum Periodic {
+    Entities,
+    Players,
+}
+
+/// The time in which a [`Periodic`] save runs.
+pub struct PeriodicSave(Arc<Saves>, Periodic);
+
+const IDLE: u8 = 0;
+const RUNS: u8 = 1;
+/// A later save was skipped, and the log says so.
+const BLOCKS: u8 = 2;
+
+impl Drop for PeriodicSave {
+    fn drop(&mut self) {
+        self.0.periodic[self.1 as usize].store(IDLE, Ordering::Release);
+    }
 }
 
 /// The time in which a thread of the tick waits for a plugin.
@@ -228,6 +252,29 @@ impl Saves {
         if let Some(index) = joining.iter().position(|other| Arc::ptr_eq(other, player)) {
             joining.swap_remove(index);
         }
+    }
+
+    /// Starts a periodic save. `None` while the last one is not written: the snapshots of a disk that
+    /// is slower than the timer would fill the memory.
+    pub(crate) fn start_periodic(self: &Arc<Self>, save: Periodic) -> Option<PeriodicSave> {
+        let state = &self.periodic[save as usize];
+        let (acquire, relaxed) = (Ordering::AcqRel, Ordering::Acquire);
+        if state.compare_exchange(IDLE, RUNS, acquire, relaxed).is_ok() {
+            return Some(PeriodicSave(self.clone(), save));
+        }
+        if state
+            .compare_exchange(RUNS, BLOCKS, acquire, relaxed)
+            .is_ok()
+        {
+            let what = match save {
+                Periodic::Entities => "entities",
+                Periodic::Players => "players",
+            };
+            warn!(
+                "The last periodic save of the {what} is not written yet. The next ones are skipped until it is"
+            );
+        }
+        None
     }
 
     /// Takes a snapshot at the end of the tick and waits for its write.

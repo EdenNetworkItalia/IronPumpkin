@@ -3,7 +3,7 @@ use super::{
     CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Ordering, Player,
     RemovalReason, StructureKeys, StructureStart, VarInt, Vector2, Vector3, World, WorldEvent,
     cause_id, load_entity_from_nbt, self_and_passengers,
-    snapshot::{Request, claim},
+    snapshot::{Periodic, Request, claim},
 };
 
 use std::cell::{Cell, RefCell};
@@ -165,6 +165,9 @@ impl World {
     /// The periodic save of the live entities and of the world data, as `ServerLevel.save` with
     /// `PersistentEntitySectionManager.autoSave`, for all worlds of the server.
     pub(super) async fn autosave(self: &Arc<Self>) {
+        let Some(_save) = self.saves().start_periodic(Periodic::Entities) else {
+            return;
+        };
         if let Err(error) = self.save_live_entities().await {
             error!("Failed to autosave the entities: {error}");
         }
