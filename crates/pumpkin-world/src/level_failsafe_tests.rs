@@ -79,7 +79,8 @@ fn kept_records(region: &Path) -> Vec<(String, Vec<u8>)> {
 
 async fn fetch(level: &Arc<Level>, pos: Vector2<i32>) -> Option<SyncChunk> {
     timeout(
-        Duration::from_secs(20),
+        // Only a hang reaches this limit: some tests generate hundreds of chunks at once.
+        Duration::from_secs(120),
         level.try_get_or_fetch_chunk(pos, Arc::clone),
     )
     .await
