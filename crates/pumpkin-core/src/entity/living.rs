@@ -5917,7 +5917,7 @@ impl EntityBase for LivingEntity {
                             if !player.inventory.insert_stack_anywhere(&mut extra)
                                 && !extra.is_empty()
                             {
-                                player.drop_item(extra);
+                                player.spawn_dropped_item(extra, false);
                             }
                         }
                     };

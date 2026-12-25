@@ -16,10 +16,12 @@ use std::{
 };
 
 use pumpkin_core::{
-    entity::{EntityBase, player::Player},
+    command::CommandSender,
+    entity::{EntityBase, item::ItemEntity, player::Player},
     net::java::neoforge::NegotiatedState,
 };
-use pumpkin_data::{Block, packet::CURRENT_MC_VERSION};
+use pumpkin_data::{Block, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
+use pumpkin_inventory::Inventory;
 use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
@@ -217,4 +219,60 @@ fn a_punch_always_resets_the_attack_strength() {
     assert_eq!(strength(), 0, "a swing that starts");
     user.tick(support::server());
     assert_eq!(strength(), 0, "a swing that is refused");
+}
+
+/// `LivingEntity.drop` swings the main hand. The player gets the swing when its client did not
+/// drop the item itself. `/give` creates its item without `drop`.
+#[test]
+fn a_drop_swings_the_arm() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8, 150, 8);
+    let watchers = watched("Dropper", pos);
+    let world = support::world();
+    let player = &watchers[0].player;
+    let swings = || watchers.each_ref().map(Watcher::swings);
+    let rest = || {
+        for _ in 0..8 {
+            world.tick(support::server());
+        }
+        assert_eq!(swings(), [0; 3], "without a drop");
+    };
+    let stone = |count| ItemStack::new(count, &Item::STONE);
+    player.inventory().set_selected_slot(0);
+
+    rest();
+    player.last_attacked_ticks.store(30, Ordering::Relaxed);
+    player.drop_held_item(false);
+    assert_eq!(swings(), [0; 3], "an empty hand");
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 0);
+
+    player.inventory().set_stack(0, stone(2));
+    player.last_attacked_ticks.store(30, Ordering::Relaxed);
+    player.drop_held_item(false);
+    assert_eq!(swings(), [0, 1, 0], "the drop key");
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 0);
+
+    rest();
+    player.drop_item(stone(1));
+    assert_eq!(swings(), [1, 1, 0], "a drop of the server");
+
+    rest();
+    for slot in 0..36 {
+        player.inventory().set_stack(slot, stone(64));
+    }
+    let source = CommandSender::Console
+        .into_source(support::server())
+        .with_silent();
+    support::server()
+        .command_dispatcher
+        .load()
+        .handle_command(&source, "give Dropper dirt 1");
+    let given = world.entities.load().iter().any(|entity| {
+        entity
+            .cast_any()
+            .downcast_ref::<ItemEntity>()
+            .is_some_and(|item| item.get_item_stack().lock().unwrap().item == &Item::DIRT)
+    });
+    assert!(given, "the item is on the ground");
+    assert_eq!(swings(), [0; 3], "/give");
 }

@@ -40,7 +40,7 @@ impl CommandExecutor for GiveExecutor {
                 stack.item_count = take as u8;
                 target.inventory().insert_stack_anywhere(&mut stack);
                 if !stack.is_empty() {
-                    target.drop_item(stack);
+                    target.add_dropped_item(stack, false);
                 }
                 remaining -= take;
             }

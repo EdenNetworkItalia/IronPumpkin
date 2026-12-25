@@ -7747,12 +7747,15 @@ impl Player {
         ));
     }
 
-    /// Vanilla `ServerPlayer.drop` without `thrownFromHand`: the item has no thrower.
+    /// Vanilla `ServerPlayer.drop` without `thrownFromHand`: the item has no thrower. The client
+    /// does not know of the drop (`Prediction.SERVER_ONLY`), so the player sees its own swing.
     pub fn drop_item(&self, item_stack: ItemStack) {
-        self.spawn_dropped_item(item_stack, false);
+        self.swing(Hand::Right, SwingAnimationImpl::DEFAULT, true);
+        self.add_dropped_item(item_stack, false);
     }
 
     /// Vanilla `ServerPlayer.drop` with `thrownFromHand`: the player is the thrower of the item.
+    /// The client swings by itself (`Prediction.PREDICTED`).
     pub fn throw_item(&self, item_stack: ItemStack) {
         self.spawn_dropped_item(item_stack, true);
     }
@@ -7762,8 +7765,20 @@ impl Player {
         self.leaving.load(Ordering::Acquire)
     }
 
-    /// Drops the stack. `None` when a plugin cancels the spawn.
+    /// Vanilla `ServerPlayer.drop` of an item that the client drops too (`Prediction.PREDICTED`).
+    /// `None` when a plugin cancels the spawn.
     pub(crate) fn spawn_dropped_item(
+        &self,
+        item_stack: ItemStack,
+        thrown_from_hand: bool,
+    ) -> Option<Arc<ItemEntity>> {
+        self.swing(Hand::Right, SwingAnimationImpl::DEFAULT, false);
+        self.add_dropped_item(item_stack, thrown_from_hand)
+    }
+
+    /// Vanilla `LivingEntity.createItemStackToDrop` and the spawn, without a swing. `None` when a
+    /// plugin cancels the spawn.
+    pub(crate) fn add_dropped_item(
         &self,
         item_stack: ItemStack,
         thrown_from_hand: bool,
@@ -7835,6 +7850,8 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
+        // Vanilla `ServerPlayer.drop(boolean)` does this also for an empty hand.
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
         let slot = self.hand_slot(Hand::Right);
         let held = self.inventory.get_slot(slot);
         if held.is_empty() {
