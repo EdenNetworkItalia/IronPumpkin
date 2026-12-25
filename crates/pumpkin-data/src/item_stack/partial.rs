@@ -132,15 +132,15 @@ pub fn text(tag: &NbtTag) -> Option<TextComponent> {
     ) {
         return None;
     }
-    let (text, unread) = TextComponent::from_saved_nbt_with(tag, &is_known_hover);
+    let (text, unread) = TextComponent::from_saved_nbt_with(tag, &is_known_event);
     if unread.is_some() {
         left_out(|| "leaving out a part of a text".to_owned());
     }
     Some(text)
 }
 
-/// Whether the item or the entity type of a hover event loads.
-fn is_known_hover(event: &NbtCompound) -> bool {
+/// Whether the item or the entity type of a hover event, or the dialog of a click event, loads.
+fn is_known_event(event: &NbtCompound) -> bool {
     match event.get_string("action") {
         Some("show_item") => {
             ItemStack::read_whole_item_stack(event).is_some_and(|stack| !stack.is_empty())
@@ -148,6 +148,9 @@ fn is_known_hover(event: &NbtCompound) -> bool {
         Some("show_entity") => event
             .get_string("id")
             .is_some_and(|id| EntityType::from_name(id).is_some()),
+        Some("show_dialog") => event
+            .get_string("dialog")
+            .is_none_or(crate::dialogs::is_known),
         _ => true,
     }
 }

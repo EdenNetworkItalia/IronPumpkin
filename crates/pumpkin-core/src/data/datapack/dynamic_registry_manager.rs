@@ -276,6 +276,9 @@ impl DynamicRegistryManager {
         {
             pumpkin_world::biome::custom::register(id, &normalized_entry);
         }
+        if reg_id == "minecraft:dialog" {
+            pumpkin_data::dialogs::add_loaded(normalized_entry);
+        }
         self.has_runtime_entries.store(true, Ordering::Relaxed);
         Ok(raw_id)
     }

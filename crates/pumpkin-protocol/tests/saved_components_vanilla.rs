@@ -794,6 +794,23 @@ fn a_text_that_does_not_decode_in_full_keeps_its_text() {
     }
 }
 
+/// A client does not decode a text that names a dialog which it does not have.
+#[test]
+fn a_text_loses_the_click_on_an_unknown_dialog_only_for_a_client() {
+    let click = |dialog: &str| {
+        format!(r#"{{text:"a",click_event:{{action:"show_dialog",dialog:"{dialog}"}}}}"#)
+    };
+    pumpkin_data::dialogs::add_loaded("mypack:here".to_owned());
+    assert_kept_and_sent(&[
+        ("custom_name", &click("mypack:gone"), Some(r#""a""#)),
+        (
+            "custom_name",
+            &click("mypack:here"),
+            Some(&click("mypack:here")),
+        ),
+    ]);
+}
+
 /// Asserts that a save keeps the value of each component, and that a client gets the other value,
 /// or no component for `None`.
 fn assert_kept_and_sent(cases: &[(&str, &str, Option<&str>)]) {

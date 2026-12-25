@@ -1488,8 +1488,9 @@ impl TextComponent {
         Self::from_saved_nbt_with(tag, &|_| true)
     }
 
-    /// [`Self::from_saved_nbt`], which also leaves out a hover event when `is_known` gives `false`
-    /// for its compound: a client does not decode an item or an entity type that it lacks.
+    /// [`Self::from_saved_nbt`], which also leaves out a hover event or a `show_dialog` click event
+    /// when `is_known` gives `false` for its compound: a client does not decode an item, an entity
+    /// type or a dialog that it lacks.
     #[must_use]
     pub fn from_saved_nbt_with(
         tag: &pumpkin_nbt::tag::NbtTag,
