@@ -324,10 +324,14 @@ pub fn on_button_click<'a>(
         );
         event = server.plugin_manager.fire_blocking(&server, event);
         guard = lock(handler);
-        if let Some(table) = as_table(&mut guard)
-            && table.inventory.get_stack(0).are_equal(&enchanted)
-        {
-            table.inventory.set_stack(0, event.enchanted_item);
+        if let Some(table) = as_table(&mut guard) {
+            table.inventory.update_stack(0, &mut |stack| {
+                let is_same = stack.are_equal(&enchanted);
+                if is_same {
+                    *stack = event.enchanted_item.clone();
+                }
+                is_same
+            });
         }
     }
     if let Some(table) = as_table(&mut guard) {

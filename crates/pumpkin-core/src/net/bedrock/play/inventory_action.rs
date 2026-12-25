@@ -58,12 +58,12 @@ impl BedrockClient {
                         let current_stack = player_screen_handler
                             .get_slot(screen_slot)
                             .get_cloned_stack();
-                        if !current_stack.is_empty() {
-                            player.throw_item(current_stack);
-
-                            player_screen_handler
-                                .get_slot(screen_slot)
-                                .set_stack(ItemStack::EMPTY.clone());
+                        // The items leave the slot before they lie on the ground.
+                        let dropped = player_screen_handler
+                            .get_slot(screen_slot)
+                            .take_matching(&current_stack, u8::MAX);
+                        if !dropped.is_empty() {
+                            player.throw_item(dropped);
                             player_screen_handler
                                 .set_received_stack(screen_slot, ItemStack::EMPTY.clone());
 
@@ -424,7 +424,10 @@ impl BedrockClient {
                         &server;
                         event;
                         'after: {
-                            server.item_registry.on_use(&stack_for_use, player, hand);
+                            // A handler can have moved the stack.
+                            if player.inventory().get_stack_in_hand(hand).are_equal(&held) {
+                                server.item_registry.on_use(&stack_for_use, player, hand);
+                            }
                         }
                     }}
                 }

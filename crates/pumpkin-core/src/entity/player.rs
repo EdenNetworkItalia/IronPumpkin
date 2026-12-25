@@ -324,6 +324,7 @@ use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
+use pumpkin_inventory::slot::{NormalSlot, Slot};
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -7796,14 +7797,15 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let mut item_stack = self.inventory().held_item();
+        let selected_slot = usize::from(self.inventory.get_selected_slot());
+        let slot = NormalSlot::new(self.inventory.clone(), selected_slot);
+        let held = slot.get_stack();
 
-        if item_stack.is_empty() {
+        if held.is_empty() {
             return;
         }
 
-        let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
-        let dropped_stack = item_stack.copy_with_count(drop_amount);
+        let drop_amount = if drop_stack { held.item_count } else { 1 };
 
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -7811,8 +7813,8 @@ impl Player {
             let mut event =
                 crate::plugin::api::events::player::player_drop_item::PlayerDropItemEvent::new(
                     player_arc,
-                    dropped_stack.item.registry_key.to_string(),
-                    dropped_stack.item_count,
+                    held.item.registry_key.to_string(),
+                    drop_amount,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -7820,11 +7822,12 @@ impl Player {
             }
         }
 
-        item_stack.decrement(drop_amount);
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
-
-        self.throw_item(dropped_stack);
+        // The items leave the slot before they lie on the ground. A handler can have moved the
+        // stack.
+        let dropped = slot.take_matching(&held, drop_amount);
+        if !dropped.is_empty() {
+            self.throw_item(dropped);
+        }
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -7834,9 +7837,10 @@ impl Player {
         let mut screen_handler = screen_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected_slot = self.inventory.get_selected_slot();
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
-            screen_handler.set_received_stack(slot_index, updated_stack);
+        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot) {
+            // The client shows this already, so it gets the slot only when it holds another stack.
+            let expected = held.copy_with_count(held.item_count - drop_amount);
+            screen_handler.set_received_stack(slot_index, expected);
             screen_handler.send_content_updates();
         }
     }

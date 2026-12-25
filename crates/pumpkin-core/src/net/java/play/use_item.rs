@@ -48,6 +48,11 @@ impl JavaClient {
         if consume_event.cancelled {
             return;
         }
+        // A handler can have moved the stack.
+        item_in_hand = inventory.get_stack_in_hand(hand);
+        if item_in_hand.is_empty() {
+            return;
+        }
 
         // `ServerPlayerGameMode.useItem` awards no `Stats.ITEM_USED`: the item use does.
         let stack_for_use = item_in_hand.clone();

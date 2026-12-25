@@ -304,6 +304,25 @@ fn a_death_during_a_click_drops_each_item_once() {
     );
 }
 
+/// A handler of the drop event moves the held stack to another slot.
+#[test]
+fn a_drop_handler_that_moves_the_stack_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInDrop", 3400.0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(64, &Item::IRON_INGOT));
+    on::<PlayerDropItemEvent, _>(|event| {
+        if named(&event.player, "MovesInDrop") {
+            let stack = event.player.inventory.remove_stack(0);
+            event.player.inventory.set_stack(20, stack);
+        }
+    });
+    player.drop_held_item(true);
+    let total = carried(&player, &Item::IRON_INGOT) + on_the_ground(3400.0, &Item::IRON_INGOT);
+    assert_eq!(total, 64);
+}
+
 /// The screen closes while the handlers of `AnvilCraftEventPre` run: a handler closes it, or the
 /// connection ends. The close gives the inputs back, so the take must not give the result too.
 #[test]
@@ -333,6 +352,35 @@ fn an_anvil_that_closes_in_its_event_gives_the_inputs_or_the_result() {
     };
     let (swords, diamonds) = (total(&Item::DIAMOND_SWORD), total(&Item::DIAMOND));
     assert_eq!((swords, diamonds), (1, 0), "the output without the inputs");
+}
+
+/// A handler of the edit event moves the book to another slot.
+#[test]
+fn a_book_handler_that_moves_the_book_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInEdit", 3800.0);
+    player.inventory.set_selected_slot(0);
+    let client = java_client(&player);
+    on::<PlayerEditBookEvent, _>(|event| {
+        if named(&event.player, "MovesInEdit") {
+            let book = event.player.inventory.remove_stack(0);
+            event.player.inventory.set_stack(20, book);
+        }
+    });
+    for title in [None, Some("title")] {
+        player.inventory.clear();
+        player
+            .inventory
+            .set_stack(0, ItemStack::new(1, &Item::WRITABLE_BOOK));
+        let packet = SEditBook {
+            slot: VarInt(0),
+            pages: vec!["page"],
+            title,
+        };
+        client.handle_edit_book(&player, &packet);
+        let books = carried(&player, &Item::WRITABLE_BOOK) + carried(&player, &Item::WRITTEN_BOOK);
+        assert_eq!(books, 1, "{title:?}");
+    }
 }
 
 /// The drop key on a writable book, then the packet that signs the book of the empty hand.
@@ -404,6 +452,36 @@ fn a_chestplate_dropped_from_the_hand_is_not_put_on() {
     let total = carried(&player, &Item::DIAMOND_CHESTPLATE)
         + on_the_ground(3700.0, &Item::DIAMOND_CHESTPLATE);
     assert_eq!(total, 1);
+}
+
+/// A handler of the use moves the chestplate out of the hand, and the player wears another one.
+#[test]
+fn a_use_handler_that_moves_the_chestplate_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInUse", 3750.0);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND_CHESTPLATE));
+    player.inventory.entity_equipment.lock().unwrap().put(
+        &EquipmentSlot::CHEST,
+        ItemStack::new(1, &Item::IRON_CHESTPLATE),
+    );
+    on::<PlayerItemConsumeEvent, _>(|event| {
+        if named(&event.player, "MovesInUse") {
+            let stack = event.player.inventory.remove_stack(0);
+            event.player.inventory.set_stack(20, stack);
+        }
+    });
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    java_client(&player).handle_use_item(&player, &packet, support::server());
+    assert_eq!(carried(&player, &Item::DIAMOND_CHESTPLATE), 1);
+    assert_eq!(carried(&player, &Item::IRON_CHESTPLATE), 1);
 }
 
 /// The drop key on a lava bucket, then a right click with the empty hand on a cauldron: a vanilla

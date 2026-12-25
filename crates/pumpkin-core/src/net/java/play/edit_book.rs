@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::BookSizeConfig;
+use pumpkin_inventory::slot::{NormalSlot, Slot};
 
 impl JavaClient {
     pub fn handle_edit_book(&self, player: &Player, packet: &SEditBook<'_>) {
@@ -28,7 +29,7 @@ impl JavaClient {
         let mut pages: Vec<String> = packet.pages.iter().map(|p| (*p).to_string()).collect();
         let mut title = packet.title.map(std::string::ToString::to_string);
         let signing = title.is_some();
-        let slot = player.inventory().get_selected_slot() as u32;
+        let selected_slot = usize::from(player.inventory().get_selected_slot());
 
         if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id)
             && let Some(server) = player.world().server.upgrade()
@@ -36,7 +37,7 @@ impl JavaClient {
             let mut event =
                 crate::plugin::api::events::player::player_edit_book::PlayerEditBookEvent {
                     player: player_arc,
-                    slot,
+                    slot: selected_slot as u32,
                     pages: pages.clone(),
                     title: title.clone(),
                     signing,
@@ -50,7 +51,7 @@ impl JavaClient {
             title = event.title;
         }
 
-        if let Some(title) = title {
+        let book = if let Some(title) = title {
             let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
             let content = WrittenBookContentImpl {
                 title: title.into(),
@@ -63,15 +64,18 @@ impl JavaClient {
                 resolved: false,
             };
             written_book.set_data_component(content);
-            player.inventory().set_held_item(written_book);
+            written_book
         } else {
-            let mut writable_book = held_stack;
+            let mut writable_book = held_stack.clone();
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
             writable_book.set_data_component(content);
-            player.inventory().set_held_item(writable_book);
-        }
+            writable_book
+        };
+        // A handler can have moved the book.
+        NormalSlot::new(player.inventory.clone(), selected_slot)
+            .exchange_stack(&|held| held.are_equal(&held_stack), &book);
     }
 }
 
