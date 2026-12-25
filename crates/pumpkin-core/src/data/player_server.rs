@@ -1,7 +1,7 @@
 use crate::{
     entity::player::Player,
     server::Server,
-    world::snapshot::{FileRides, Request, ride_uuids},
+    world::snapshot::{FileRides, Periodic, Request, ride_uuids},
 };
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
@@ -90,8 +90,21 @@ impl ServerPlayerData {
         let last_save = self.last_save.load();
         if now.duration_since(last_save) >= self.save_interval && self.storage.is_save_enabled() {
             self.last_save.store(now);
-            drop(self.save_players(server));
+            if let Some(running) = server.saves.start_periodic(Periodic::Players)
+                && let Some(save) = self.save_players(server)
+            {
+                server.runtime.spawn(async move {
+                    let _ = save.await;
+                    drop(running);
+                });
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save_at_next_tick(&self) {
+        let long_ago = Instant::now().checked_sub(self.save_interval);
+        self.last_save.store(long_ago.unwrap());
     }
 
     /// The online players whose data is saved.

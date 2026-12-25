@@ -555,3 +555,44 @@ async fn a_world_whose_unload_fails_still_retries_its_refused_entities() -> Test
     assert_eq!(copies, 1, "the entities of the full chunk stay dormant");
     Ok(())
 }
+
+/// The disk is slower than the timers. One periodic save of each kind waits, and the leave of a
+/// player is not skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    assert!(world.spawn_entity(entity(&world, &EntityType::COW)));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
+    let writes = server.saves.hold_writes().await;
+    let tick = async || {
+        world.level_time.lock().unwrap().world_age = world.level.autosave_ticks as i64 - 1;
+        world.tick_environment();
+        server.player_data_storage.save_at_next_tick();
+        server.player_data_storage.tick(&server);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    for _ in 0..5 {
+        tick().await;
+    }
+    let periodic = server.saves.queued_writes();
+    let leaves = {
+        let (server, player) = (server.clone(), player.clone());
+        tokio::spawn(async move { leave(&server, &player).await })
+    };
+    wait_for_snapshots(&server, periodic + 1).await;
+    drop(writes);
+    leaves.await?;
+    world.level.wait_for_tasks().await;
+    let copies = copies_after_a_crash(&folder, id, uuid).await?;
+    // The timers save again.
+    let writes = server.saves.hold_writes().await;
+    tick().await;
+    let later = server.saves.queued_writes();
+    drop(writes);
+    world.level.wait_for_tasks().await;
+    server.shutdown().await;
+    assert_eq!((periodic, copies, later), (2, (1, 0), 1));
+    Ok(())
+}
