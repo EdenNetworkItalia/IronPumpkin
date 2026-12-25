@@ -11,7 +11,9 @@ use crate::tag::NbtTag;
 /// mod returns. `Unread<NbtCompound>` is for a collection saved as a compound and
 /// `Unread<Vec<NbtTag>>` for one saved as a list. An empty store is one null pointer.
 ///
-/// The content is inactive: never give it to a mod or a plugin, and never send it to a client.
+/// The content is inactive: a mod or a plugin never gets it as a value, and a client never gets it.
+/// A plugin can carry it inside the saved form of its owner, such as the NBT of an item stack that
+/// it stores and reads back.
 ///
 /// ```
 /// use pumpkin_nbt::{NbtCompound, unread::Unread};

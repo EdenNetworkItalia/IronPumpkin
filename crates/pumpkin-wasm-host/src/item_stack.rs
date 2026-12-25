@@ -131,8 +131,7 @@ impl HostItemStack for PluginHostState {
         let Ok(NbtTag::Compound(compound)) = from_wit_nbt_tree(&nbt_data) else {
             return Ok(None);
         };
-        let Some(stack) = pumpkin_data::item_stack::ItemStack::read_whole_item_stack(&compound)
-        else {
+        let Some(stack) = pumpkin_data::item_stack::ItemStack::read_item_stack(&compound) else {
             return Ok(None);
         };
         Ok(Some(self.add(Arc::new(Mutex::new(stack)))?))
@@ -1060,5 +1059,36 @@ mod tests {
             Ok(())
         })
         .await
+    }
+
+    /// A plugin that stores a stack as NBT and reads it back, as a vault does, loses nothing of an
+    /// absent mod.
+    #[tokio::test]
+    async fn a_plugin_can_store_a_stack_with_data_that_does_not_load() -> wasmtime::Result<()> {
+        // An unknown item reads as a placeholder, which exists after the freeze.
+        let _ = pumpkin_data::dynamic::freeze();
+        for saved in [
+            r#"{id:"minecraft:stone",count:5,components:{"gone:charge":1,"minecraft:damage":-1}}"#,
+            r#"{id:"gone:backpack",count:3,components:{"gone:charge":1}}"#,
+        ] {
+            let saved = pumpkin_nbt::snbt::parse_snbt(saved);
+            let saved = saved.as_ref().and_then(NbtTag::extract_compound);
+            let stored = saved.and_then(ItemStack::read_item_stack);
+            let stored = stored.ok_or_else(|| wasmtime::Error::msg("no stack"))?;
+            let mut given = None;
+            call(&Arc::new(Mutex::new(stored)), async |guest, handle| {
+                given = Host::to_nbt(guest, handle()).await?.ok().flatten();
+                Ok(())
+            })
+            .await?;
+
+            let given = given.ok_or_else(|| wasmtime::Error::msg("no NBT"))?;
+            let mut state = PluginHostState::new();
+            let read = HostItemStack::from_nbt(&mut state, given)?;
+            let read = read.ok_or_else(|| wasmtime::Error::msg("the stack is lost"))?;
+            let read = state.get(&read)?.lock().await.to_nbt();
+            assert_eq!(read.as_ref(), saved);
+        }
+        Ok(())
     }
 }

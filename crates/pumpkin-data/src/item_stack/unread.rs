@@ -3,7 +3,8 @@
 //!
 //! An item with an unknown id is a stack of one [`dynamic::unknown_item`] that holds its whole
 //! record. A component that does not load stays under its saved name. A part leaves the stack when
-//! the game replaces or removes the component. No client and no typed getter gives it out.
+//! the game replaces or removes the component. No client and no typed getter gives it out. A
+//! plugin can carry it only inside the saved form of a stack.
 
 use std::cell::Cell;
 use std::collections::HashSet;
