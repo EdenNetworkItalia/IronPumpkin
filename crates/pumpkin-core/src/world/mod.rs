@@ -1323,6 +1323,20 @@ impl World {
         result
     }
 
+    /// The last save of a world that the server unloads: nothing ticks the world after its
+    /// snapshot. After an error the world ticks on.
+    pub(crate) async fn save_and_leave(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+    ) -> Result<(), String> {
+        self.prepare_to_close().await;
+        let result = self.saves().close_world(server, self).await;
+        if result.is_err() {
+            self.stay_open();
+        }
+        result
+    }
+
     fn stay_open(self: &Arc<Self>) {
         self.closing.store(false, Ordering::Release);
         self.level.stay_open();

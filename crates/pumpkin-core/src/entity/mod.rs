@@ -5839,6 +5839,10 @@ impl Entity {
             return None;
         }
 
+        // Nothing saves an entity that enters a world after its last snapshot.
+        if dest_world.closing.load(Ordering::Acquire) {
+            return None;
+        }
         let old_arc = source_world.get_entity_by_id(self.entity_id)?;
 
         // Dismount before claiming removal so dismount event handlers still see the entity in

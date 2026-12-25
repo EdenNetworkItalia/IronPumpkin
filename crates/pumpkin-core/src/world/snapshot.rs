@@ -492,6 +492,42 @@ impl Saves {
         unloaded
     }
 
+    /// Takes the world out of the server and writes its last snapshot. Both are one step, so
+    /// nothing ticks the world after the snapshot. The world comes back when the save fails.
+    pub(crate) async fn close_world(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        world: &Arc<World>,
+    ) -> Result<(), String> {
+        let (saves, closing) = (self.clone(), world.clone());
+        let request = Request::of_server(server).before_close();
+        let (index, write) = self
+            .at_tick_point(move |parallel| {
+                let server = request.server.as_ref().ok_or("The server is gone")?;
+                let mut players =
+                    closing.players.load().len() + closing.players_in_credits.load().len();
+                // Also one whose join has not reached the world yet.
+                let joined = server.players.load();
+                let of_world = |player: &&Arc<Player>| Arc::ptr_eq(&player.world(), &closing);
+                players = players.max(joined.iter().filter(of_world).count());
+                if players > 0 {
+                    return Err(format!("{players} players are still in this world"));
+                }
+                let index = server.take_out(&closing).ok_or("It is unloaded already")?;
+                let snapshot = saves.capture(&request, parallel);
+                Ok((index, saves.write(&request.runtime, snapshot, parallel)))
+            })
+            .await??;
+        let result = write
+            .await
+            .unwrap_or_else(|_| Outcome::failed())
+            .world(world);
+        if result.is_err() {
+            self.between_passes(|| server.put_back(index, world));
+        }
+        result
+    }
+
     /// Queues the snapshot. The writes run in the order of the snapshots. Player saves that wait
     /// together are one write, so players that leave together do not wait for each other's disk
     /// syncs.

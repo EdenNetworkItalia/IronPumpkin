@@ -1,12 +1,16 @@
 //! What starts a save: the autosave timer, `/save-all`, the unload of a world and the stop. [`snapshot`](crate::world::snapshot) takes and writes it.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use pumpkin_world::level::Level;
 use tracing::error;
 
-use super::Server;
+use pumpkin_data::dimension::Dimension;
+
+use super::{Server, same_folder};
 use crate::plugin::api::events::world::{
     world_load::{WorldLoadEvent, WorldUnloadEvent},
     world_save::WorldSaveEvent,
@@ -130,31 +134,76 @@ impl Server {
         }
         let server = self.shared().ok_or("No world is loaded")?;
 
+        if !self.start_closing(&world) {
+            return Err(failed("it closes already".to_owned()));
+        }
+        // A task of the server: the stop waits for it, and a caller that goes away does not end it
+        // between two files.
+        let closing = world.clone();
+        let task = self.spawn_task(async move { server.close_world(&closing).await });
+        let result = task
+            .await
+            .unwrap_or_else(|err| Err(format!("the unload failed: {err}")));
+        self.closing_worlds()
+            .retain(|other| !Arc::ptr_eq(other, &world));
+        result.map_err(failed)
+    }
+
+    async fn close_world(self: &Arc<Self>, world: &Arc<World>) -> Result<(), String> {
         // The handlers can still store data in the world, or cancel.
         let event = WorldUnloadEvent::new(world.clone());
-        if self.plugin_manager.fire(&server, event).await.cancelled {
-            return Err(failed("a plugin cancelled it".to_owned()));
+        if self.plugin_manager.fire(self, event).await.cancelled {
+            return Err("a plugin cancelled it".to_owned());
         }
-        if let Err(err) = world.save_for_shutdown().await {
-            let event = WorldLoadEvent::new(world);
-            self.plugin_manager.fire(&server, event).await;
-            return Err(failed(err));
+        if let Err(err) = world.save_and_leave(self).await {
+            let event = WorldLoadEvent::new(world.clone());
+            self.plugin_manager.fire(self, event).await;
+            return Err(err);
         }
         world.close_storage().await;
         // A handler that still runs can reopen a region after the storage closed.
         world.level.flush_all_regions().await;
         if !Arc::ptr_eq(&world.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(&world)
+            && let Err(err) = self.save_world_spawn(world)
         {
-            error!("Failed to save level.dat for {name}: {err}");
+            error!("Failed to save level.dat of an unloaded world: {err}");
         }
         // Break the Level-to-World reference after the last callback.
         world.level.world_portal.store(Arc::new(None));
-        self.worlds.rcu(|worlds| {
-            let mut worlds = (**worlds).clone();
-            worlds.retain(|other| !Arc::ptr_eq(other, &world));
-            worlds
-        });
+        Ok(())
+    }
+
+    fn closing_worlds(&self) -> MutexGuard<'_, Vec<Arc<World>>> {
+        self.closing_worlds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `false` when the world closes already.
+    fn start_closing(&self, world: &Arc<World>) -> bool {
+        let mut closing = self.closing_worlds();
+        let starts = !closing.iter().any(|other| Arc::ptr_eq(other, world));
+        if starts {
+            closing.push(world.clone());
+        }
+        starts
+    }
+
+    /// Two levels on the same files would write over each other. Ask after a look at the loaded
+    /// worlds: a world is here before it leaves them.
+    pub(super) fn check_not_closing(
+        &self,
+        path: &Path,
+        dimension: &Dimension,
+    ) -> Result<(), String> {
+        let folder = Level::dimension_folder(path, dimension);
+        let closes = self
+            .closing_worlds()
+            .iter()
+            .any(|world| same_folder(&world.level.level_folder.dim_folder, &folder));
+        if closes {
+            return Err(format!("the world at {} still closes", path.display()));
+        }
         Ok(())
     }
 
@@ -165,6 +214,28 @@ impl Server {
             let event = WorldUnloadEvent::new(world.clone());
             self.plugin_manager.fire(self, event).await;
         }
+    }
+
+    /// Takes the world out of the list, and returns its place there. `None` when it is not in it.
+    pub(crate) fn take_out(&self, world: &Arc<World>) -> Option<usize> {
+        let mut index = None;
+        self.worlds.rcu(|worlds| {
+            let mut worlds = (**worlds).clone();
+            index = worlds.iter().position(|other| Arc::ptr_eq(other, world));
+            if let Some(index) = index {
+                worlds.remove(index);
+            }
+            worlds
+        });
+        index
+    }
+
+    pub(crate) fn put_back(&self, index: usize, world: &Arc<World>) {
+        self.worlds.rcu(|worlds| {
+            let mut worlds = (**worlds).clone();
+            worlds.insert(index.min(worlds.len()), world.clone());
+            worlds
+        });
     }
 
     /// The copies of the files that belong to no world: `level.dat`, the maps and the saved data.

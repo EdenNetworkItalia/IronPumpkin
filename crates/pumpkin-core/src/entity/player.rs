@@ -6018,6 +6018,9 @@ impl Player {
             missing_respawn_block,
             ..
         } = transition;
+        if new_world.closing.load(Ordering::Acquire) {
+            return false;
+        }
         let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.

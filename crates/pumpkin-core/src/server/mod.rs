@@ -183,6 +183,8 @@ pub struct Server {
     pub player_data_storage: ServerPlayerData,
     pub(crate) saves: Arc<crate::world::snapshot::Saves>,
     save_timer: saving::SharedTimer,
+    /// The worlds that left `worlds` and still write their files.
+    closing_worlds: std::sync::Mutex<Vec<Arc<World>>>,
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
@@ -460,6 +462,7 @@ impl Server {
             player_data_storage,
             saves: Arc::default(),
             save_timer: saving::SharedTimer::default(),
+            closing_worlds: std::sync::Mutex::default(),
             command_storage: std::sync::Mutex::new(loaded.command_storage),
             stopwatches: std::sync::Mutex::new(loaded.stopwatches),
             random_sequences: std::sync::Mutex::new(loaded.sequences),
@@ -735,6 +738,7 @@ impl Server {
             if let Some(world) = self.find_world(&path, &dimension) {
                 return Ok(world);
             }
+            self.check_not_closing(&path, &dimension)?;
             let info = if let Some(info) = self.level_info_for_root(&path)? {
                 let saved = info.load().world_gen_settings.seed;
                 if let Some(custom_seed) = seed
@@ -806,6 +810,7 @@ impl Server {
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
             }
+            self.check_not_closing(&path, &dimension)?;
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
