@@ -72,6 +72,15 @@ impl BlockEntity for LecternBlockEntity {
         world.scatter_inventory(position, &inventory);
     }
 
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            let book = self.remove_stack(0);
+            *to.book
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = book;
+        }
+    }
+
     /// Vanilla `LecternBlockEntity` is no `Container`: hoppers, droppers and crafters skip it.
     fn get_container(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         None

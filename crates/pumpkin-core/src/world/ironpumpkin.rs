@@ -680,7 +680,7 @@ impl World {
             self.broadcast_to_chunk_editioned(position.chunk_position(), &je_packet, &be_packet);
         }
         if let Some(items) = items {
-            params.block_entity = change.block_entity();
+            params.block_entity = change.block_entity().map(AsRef::as_ref);
             crate::block::drop_rolled_loot(self, block, position, exp.is_none(), &params, items);
             if let Some(exp) = exp {
                 crate::block::drop_experience(self, position, exp);

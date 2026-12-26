@@ -577,8 +577,8 @@ type RemovedBlock = (BlockStateId, BlockStateId, Option<Arc<dyn BlockEntity>>);
 
 impl BlockChange {
     /// The block entity of the replaced block. Its loot reads this one: the world has none.
-    pub(crate) fn block_entity(&self) -> Option<&dyn BlockEntity> {
-        self.outgoing_entity.as_deref()
+    pub(crate) const fn block_entity(&self) -> Option<&Arc<dyn BlockEntity>> {
+        self.outgoing_entity.as_ref()
     }
 }
 

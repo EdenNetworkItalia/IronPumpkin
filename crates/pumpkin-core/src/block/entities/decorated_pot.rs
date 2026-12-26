@@ -171,6 +171,21 @@ impl BlockEntity for DecoratedPotBlockEntity {
         world.scatter_inventory(position, &inventory);
     }
 
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        let Some(to) = to.as_any().downcast_ref::<Self>() else {
+            return;
+        };
+        let loot = self.take_loot_table();
+        to.loot_table_seed.store(
+            loot.as_ref().map_or(0, |(_, seed)| *seed),
+            Ordering::Relaxed,
+        );
+        *to.loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = loot.map(|(key, _)| key);
+        super::move_slots(self.as_ref(), to);
+    }
+
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         Some(self)
     }

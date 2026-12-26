@@ -1150,7 +1150,10 @@ impl<'a> Explosion<'a> {
                     }
                     if let Some(items) = items {
                         let params = LootContextParameters {
-                            block_entity: change.as_ref().and_then(BlockChange::block_entity),
+                            block_entity: change
+                                .as_ref()
+                                .and_then(BlockChange::block_entity)
+                                .map(AsRef::as_ref),
                             ..Default::default()
                         };
                         for stack in finish_loot(world, block, pos, &params, items) {

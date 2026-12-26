@@ -929,6 +929,22 @@ macro_rules! impl_block_entity_for_cooking {
                 Some(self)
             }
 
+            fn move_content(self: Arc<Self>, to: &Arc<dyn $crate::block::entities::BlockEntity>) {
+                let Some(to) = to.as_any().downcast_ref::<Self>() else {
+                    return;
+                };
+                let recipes = std::mem::take(
+                    &mut *self
+                        .recipes_used
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                *to.recipes_used
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = recipes;
+                $crate::block::entities::move_slots(self.as_ref(), to);
+            }
+
             fn is_comparator_dirty(&self) -> bool {
                 self.comparator_dirty.load(Ordering::Relaxed)
             }

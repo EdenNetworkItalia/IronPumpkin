@@ -217,6 +217,21 @@ impl BlockEntity for CampfireBlockEntity {
         super::collect_container_items_from_slice(&items, stack);
     }
 
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        let Some(to) = to.as_any().downcast_ref::<Self>() else {
+            return;
+        };
+        for (from, to) in self.items.iter().zip(&to.items) {
+            let stack = std::mem::replace(
+                &mut *from
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ItemStack::EMPTY.clone(),
+            );
+            *to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+        }
+    }
+
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
         for item in &self.items {
             let stack = std::mem::replace(

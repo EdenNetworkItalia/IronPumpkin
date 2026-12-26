@@ -150,6 +150,21 @@ macro_rules! impl_block_entity_for_chest {
                 }
             }
 
+            fn move_content(self: Arc<Self>, to: &Arc<dyn $crate::block::entities::BlockEntity>) {
+                let Some(to) = to.as_any().downcast_ref::<Self>() else {
+                    return;
+                };
+                let loot_table = self
+                    .loot_table
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                *to.loot_table
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = loot_table;
+                $crate::block::entities::move_slots(self.as_ref(), to);
+            }
+
             fn loot_table_key(&self) -> Option<String> {
                 self.loot_table
                     .lock()

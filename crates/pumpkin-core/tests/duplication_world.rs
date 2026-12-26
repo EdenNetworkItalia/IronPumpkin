@@ -32,6 +32,7 @@ use pumpkin_core::{
             furnace_like_block_entity::CookingBlockEntityBase, lectern::LecternBlockEntity,
         },
     },
+    command::CommandSender,
     entity::{
         Entity, EntityBase,
         ai::goal::{Goal, pick_up_block::PickUpBlockGoal, place_block::PlaceBlockGoal},
@@ -89,7 +90,7 @@ use pumpkin_protocol::{
     RawPacket,
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::server::play::{
-        SChatCommand, SClickSlot, SInteract, SPlayerAction, SUseItemOn, SlotActionType, Status,
+        SClickSlot, SInteract, SPlayerAction, SUseItemOn, SlotActionType, Status,
     },
     packet::MultiVersionJavaPacket,
 };
@@ -891,12 +892,11 @@ fn a_player_who_dies_while_placing_a_shulker_box_leaves_one_box() {
     );
 }
 
-/// `/clone ... move` reads its containers, and removes them later. It runs between two ticks, so
-/// no hopper and no player takes an item in between.
-#[test]
-fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
-    let _serial = support::serial();
-    let from = BlockPos::new(5_808, 100, 0);
+/// `/clone ... move` of 1024 barrels with a diamond each to the place beside them, while `pass`
+/// runs a pass of a hopper again and again on another thread. A hopper holds the inventory that it
+/// takes from, and can take from it after the block has left. Counts the diamonds.
+fn clone_move_beside_a_hopper(x: i32, pass: fn(&mut (dyn FnMut() + Send))) {
+    let from = BlockPos::new(x, 100, 0);
     load_chunk(from);
     let world = support::world();
     let mut sources = Vec::new();
@@ -906,56 +906,66 @@ fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
                 let pos = from.add(x, y, z);
                 set(pos, Block::BARREL.default_state.id);
                 let entity = world.get_block_entity(&pos).unwrap();
-                let inventory = entity.clone().get_inventory().unwrap();
+                let inventory = entity.get_inventory().unwrap();
                 inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
-                sources.push((pos, entity, inventory));
+                sources.push((pos, inventory));
             }
         }
     }
-    let operator = player_at("Operator", from.add(0, 0, 40));
     let total = u32::try_from(sources.len()).unwrap();
     let moved = AtomicBool::new(false);
 
     let taken = std::thread::scope(|scope| {
         let taker = scope.spawn(|| {
             let (mut taken, mut passes) = (0, 0);
-            // Each pass is the part of a tick that moves items.
             while !moved.load(Ordering::Acquire) {
-                support::server()
-                    .run_between_ticks_blocking(|| {
-                        for (pos, entity, inventory) in sources.iter().skip(passes % 7).step_by(7) {
-                            let live = world.get_block_entity(pos);
-                            if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
-                                taken += u32::from(inventory.remove_stack(0).item_count);
-                            }
-                            // Slower than the command, so both want the region at the same time.
-                            std::thread::sleep(Duration::from_micros(5));
-                        }
-                    })
-                    .unwrap();
+                pass(&mut || {
+                    for (_, inventory) in sources.iter().skip(passes % 7).step_by(7) {
+                        taken += u32::from(inventory.remove_stack(0).item_count);
+                        // Slower than the command, so both want the region at the same time.
+                        std::thread::sleep(Duration::from_micros(5));
+                    }
+                });
                 passes += 1;
             }
             taken
         });
-        let command = SChatCommand {
-            command: "clone 5808 100 0 5815 115 7 5808 100 8 replace move",
-        };
-        support::RUNTIME.block_on(java(&operator).handle_chat_command(
-            &operator,
-            support::server(),
-            &command,
-        ));
+        let server = support::server();
+        let command = format!("clone {x} 100 0 {} 115 7 {x} 100 8 replace move", x + 7);
+        let run = server.run_between_ticks_blocking(|| {
+            let source = CommandSender::Console.into_source(server).with_silent();
+            let dispatcher = server.command_dispatcher.load();
+            dispatcher.handle_command(&source, &command);
+        });
         moved.store(true, Ordering::Release);
+        run.unwrap();
         taker.join().unwrap()
     });
 
     let mut arrived = 0;
-    for (pos, ..) in &sources {
+    for (pos, _) in &sources {
         assert_eq!(world.get_block(pos), &Block::AIR);
         let entity = world.get_block_entity(&pos.add(0, 0, 8)).unwrap();
         arrived += in_container(entity.get_inventory().unwrap().as_ref(), &Item::DIAMOND);
     }
     assert_eq!(taken + arrived + on_ground(&Item::DIAMOND), total);
+}
+
+/// The hopper runs in a tick, and the command between two ticks.
+#[test]
+fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
+    let _serial = support::serial();
+    clone_move_beside_a_hopper(5_808, |pass| {
+        support::server().run_between_ticks_blocking(pass).unwrap();
+    });
+}
+
+/// A handler that runs in a parallel phase of a tick performs the command, and a hopper on another
+/// thread of the same phase takes.
+#[test]
+fn a_clone_move_inside_a_parallel_phase_keeps_the_count() {
+    let _serial = support::serial();
+    clone_move_beside_a_hopper(6_208, |pass| pass());
 }
 
 /// `ItemStack.hurtAndBreak` changes the live armor stack. A copy that is written back brings the

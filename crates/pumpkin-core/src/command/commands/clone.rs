@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::block::entities::take_data;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::block_predicate::BlockPredicateArgumentType;
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
@@ -96,11 +97,40 @@ struct CloneExecutor {
 }
 
 struct CloneBlockInfo {
+    src_pos: BlockPos,
     dest_pos: BlockPos,
     state_id: BlockStateId,
     block_entity_nbt: Option<NbtCompound>,
     unread: Option<UnreadBlock>,
     previous_dest_state_id: BlockStateId,
+}
+
+/// Takes the block at `pos` with its content out of `world` and leaves a barrier, when it is still
+/// `block`. Another command or a running tick can have taken the block or an item since the command
+/// read them, so only what leaves its place here arrives at the other one.
+fn take_block(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    block: &Block,
+    flags: BlockFlags,
+) -> Option<(BlockStateId, Option<NbtCompound>)> {
+    let barrier = Block::BARRIER.default_state.id;
+    let (state_id, change) = loop {
+        let state_id = world.get_block_state_id(pos);
+        if state_id.to_block() != block {
+            return None;
+        }
+        if let Some(change) = world.claim_block_for(pos, state_id, barrier) {
+            break (state_id, change);
+        }
+    };
+    let nbt = change.block_entity().map(|entity| {
+        let mut nbt = take_data(entity);
+        crate::plugin::attachments::write_block_entity(world, entity, &mut nbt);
+        nbt
+    });
+    world.on_block_state_set(pos, change, barrier, flags);
+    Some((state_id, nbt))
 }
 
 fn resolve_dimension(
@@ -258,6 +288,7 @@ impl CommandExecutor for CloneExecutor {
                         // Vanilla copies `saveCustomOnly`, which holds the attachments.
                         crate::plugin::attachments::write_block_entity(&from_world, &be, &mut nbt);
                         block_entities_list.push(CloneBlockInfo {
+                            src_pos,
                             dest_pos,
                             state_id,
                             block_entity_nbt: Some(nbt),
@@ -268,6 +299,7 @@ impl CommandExecutor for CloneExecutor {
                     } else {
                         let state = BlockState::from_id(state_id);
                         let info = CloneBlockInfo {
+                            src_pos,
                             dest_pos,
                             state_id,
                             block_entity_nbt: None,
@@ -294,12 +326,23 @@ impl CommandExecutor for CloneExecutor {
             };
 
         if self.clone_mode == CloneMode::Move {
-            for pos in &clear_blocks_list {
-                from_world.set_block_state(
-                    pos,
-                    Block::BARRIER.default_state.id,
-                    default_update_flags | STRICT_SKIP_FLAGS,
-                );
+            for list in [
+                &mut solid_list,
+                &mut block_entities_list,
+                &mut other_blocks_list,
+            ] {
+                list.retain_mut(|info| {
+                    let block = info.state_id.to_block();
+                    let flags = default_update_flags | STRICT_SKIP_FLAGS;
+                    let Some((state_id, nbt)) =
+                        take_block(&from_world, &info.src_pos, block, flags)
+                    else {
+                        return false;
+                    };
+                    info.state_id = state_id;
+                    info.block_entity_nbt = nbt;
+                    true
+                });
             }
             let standard_flags = if self.strict {
                 default_update_flags
@@ -307,7 +350,9 @@ impl CommandExecutor for CloneExecutor {
                 BlockFlags::NOTIFY_LISTENERS | BlockFlags::NOTIFY_NEIGHBORS
             };
             for pos in &clear_blocks_list {
-                from_world.set_block_state(pos, BlockStateId::AIR, standard_flags);
+                from_world.set_block_state_if(pos, BlockStateId::AIR, standard_flags, |id| {
+                    id.to_block() == &Block::BARRIER
+                });
             }
         }
 
@@ -315,9 +360,7 @@ impl CommandExecutor for CloneExecutor {
             solid_list.len() + block_entities_list.len() + other_blocks_list.len(),
         );
         block_info_list.extend(solid_list);
-        let be_start = block_info_list.len();
         block_info_list.extend(block_entities_list);
-        let be_end = block_info_list.len();
         block_info_list.extend(other_blocks_list);
 
         for info in block_info_list.iter().rev() {
@@ -337,11 +380,11 @@ impl CommandExecutor for CloneExecutor {
             }
         }
 
-        for info in &block_info_list[be_start..be_end] {
+        for info in &block_info_list {
             if let Some(tag) = &info.block_entity_nbt {
                 let _ = to_world.load_block_entity_nbt(info.dest_pos, tag);
+                to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags);
             }
-            to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags);
         }
 
         for info in &block_info_list {

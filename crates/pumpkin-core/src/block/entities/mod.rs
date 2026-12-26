@@ -224,6 +224,15 @@ pub trait BlockEntity: Any + Send + Sync {
         }
     }
 
+    /// Moves the items, the bees, the experience and the loot table to `to`, a copy of `self`. A
+    /// hopper, a screen or a running tick can still hold `self`, so each of them leaves it in one
+    /// step, and `to` gets what left. See [`take_data`].
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let (Some(from), Some(to)) = (self.get_inventory(), to.clone().get_inventory()) {
+            move_slots(from.as_ref(), to.as_ref());
+        }
+    }
+
     fn on_player_destroyed(
         &self,
         _world: &Arc<World>,
@@ -263,6 +272,36 @@ pub trait BlockEntity: Any + Send + Sync {
 
     /// Called when detached, including chunk unloads and replacements that suppress drops.
     fn set_removed(&self, _world: &World) {}
+}
+
+/// Moves each stack of `from` to its slot in `to`, a copy of `from`.
+fn move_slots(from: &dyn Inventory, to: &dyn Inventory) {
+    for slot in 0..from.size() {
+        let stack = from.remove_stack(slot);
+        // A write can have more effects, as on the disabled slots of a crafter.
+        if !to.get_stack(slot).are_equal(&stack) {
+            to.set_stack(slot, stack);
+        }
+    }
+}
+
+/// Takes the data out of `block_entity`, which has left its block, for the block that it moves to.
+/// Its content is in the data and no longer in `block_entity`.
+pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
+    let data = |block_entity: &dyn BlockEntity| {
+        let mut nbt = NbtCompound::new();
+        block_entity.write_internal(&mut nbt);
+        nbt
+    };
+    let read = data(block_entity.as_ref());
+    let Some(copy) = block_entity_from_nbt(&read) else {
+        return read;
+    };
+    let before = data(copy.as_ref());
+    block_entity.clone().move_content(&copy);
+    let after = data(copy.as_ref());
+    // The first data also has what the type reads only in a world.
+    if before == after { read } else { after }
 }
 
 fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> {
@@ -767,12 +806,100 @@ pub fn create_block_entity(
 mod test {
     use super::{
         BlockEntity, block_entity_from_nbt, create_block_entity, furnace::FurnaceBlockEntity,
+        take_data,
     };
     use pumpkin_data::{block_properties::BLOCK_ENTITY_TYPES, item::Item, item_stack::ItemStack};
     use pumpkin_inventory::Inventory;
-    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_util::math::position::BlockPos;
     use std::sync::Arc;
+
+    /// Block entities with a content, each with the key of the content in its data.
+    fn with_content() -> Vec<(&'static str, NbtCompound)> {
+        let stack = |slot: Option<i8>| {
+            let mut nbt = ItemStack::new(3, &Item::DIAMOND).to_nbt().unwrap();
+            if let Some(slot) = slot {
+                nbt.put_byte("Slot", slot);
+            }
+            NbtTag::Compound(nbt)
+        };
+        let items = || NbtTag::List(vec![stack(Some(0)), stack(Some(1))]);
+        let mut recipes = NbtCompound::new();
+        recipes.put_int("minecraft:iron_ingot_from_smelting_iron_ore", 9);
+        let loot = || NbtTag::String("minecraft:chests/simple_dungeon".into());
+        let bee = NbtTag::Compound(NbtCompound::new());
+        [
+            ("barrel", "Items", items()),
+            ("hopper", "Items", items()),
+            ("shulker_box", "Items", items()),
+            ("crafter", "Items", items()),
+            ("brewing_stand", "Items", items()),
+            ("chest", "Items", items()),
+            ("chest", "LootTable", loot()),
+            ("trapped_chest", "LootTable", loot()),
+            ("furnace", "Items", items()),
+            ("furnace", "RecipesUsed", NbtTag::Compound(recipes)),
+            ("decorated_pot", "item", stack(None)),
+            ("decorated_pot", "LootTable", loot()),
+            ("brushable_block", "item", stack(None)),
+            ("brushable_block", "LootTable", loot()),
+            ("campfire", "Items", items()),
+            ("lectern", "Book", stack(None)),
+            ("jukebox", "RecordItem", stack(None)),
+            ("beehive", "bees", NbtTag::List(vec![bee])),
+        ]
+        .into_iter()
+        .map(|(id, key, content)| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", format!("minecraft:{id}"));
+            for axis in ["x", "y", "z"] {
+                nbt.put_int(axis, 0);
+            }
+            nbt.put(key, content);
+            (key, nbt)
+        })
+        .collect()
+    }
+
+    fn data_of(entity: &Arc<dyn BlockEntity>) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        entity.write_internal(&mut nbt);
+        nbt
+    }
+
+    fn has_content(nbt: &NbtCompound, key: &str) -> bool {
+        match nbt.get(key) {
+            None => false,
+            Some(NbtTag::List(entries)) => !entries.is_empty(),
+            Some(_) => true,
+        }
+    }
+
+    /// A block that moves leaves nothing in the entity that a hopper or a screen still holds.
+    #[test]
+    fn the_data_of_a_moved_block_takes_the_content() {
+        for (key, nbt) in with_content() {
+            let id = nbt.get_string("id").unwrap().to_owned();
+            let entity = block_entity_from_nbt(&nbt).unwrap();
+            let before = data_of(&entity);
+            assert!(has_content(&before, key), "{id} has no {key}");
+            assert_eq!(take_data(&entity), before, "{id} {key}");
+            assert!(!has_content(&data_of(&entity), key), "{id} keeps its {key}");
+        }
+    }
+
+    /// What a hopper or a screen takes between the read and the move does not arrive.
+    #[test]
+    fn a_content_that_left_before_the_move_does_not_arrive() {
+        for (key, nbt) in with_content() {
+            let id = nbt.get_string("id").unwrap().to_owned();
+            let entity = block_entity_from_nbt(&nbt).unwrap();
+            let copy = block_entity_from_nbt(&data_of(&entity)).unwrap();
+            take_data(&entity);
+            entity.move_content(&copy);
+            assert!(!has_content(&data_of(&copy), key), "{id} has two {key}");
+        }
+    }
 
     /// A loaded block entity is serialized back into its chunk with
     /// `write_internal`, so whatever it holds has to survive that round trip or

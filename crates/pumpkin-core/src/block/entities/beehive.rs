@@ -210,6 +210,20 @@ impl BlockEntity for BeehiveBlockEntity {
         }
     }
 
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            let bees = std::mem::take(
+                &mut *self
+                    .bees
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            *to.bees
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = bees;
+        }
+    }
+
     fn set_changed(&self, world: &Arc<World>) {
         if !self.is_empty() && self.is_fire_nearby(world) {
             self.empty_all_living_from_hive(world, world.get_block_state_id(&self.position), None);

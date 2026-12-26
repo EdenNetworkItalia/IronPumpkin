@@ -2,7 +2,7 @@ use super::BlockEntity;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub struct BrushableBlockBlockEntity {
     pub position: BlockPos,
@@ -88,6 +88,24 @@ impl BlockEntity for BrushableBlockBlockEntity {
             nbt.put_byte("hit_direction", dir as i8);
         }
         Some(nbt)
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        let Some(to) = to.as_any().downcast_ref::<Self>() else {
+            return;
+        };
+        let loot_table = self
+            .loot_table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        *to.loot_table.lock().unwrap_or_else(PoisonError::into_inner) = loot_table;
+        let item = self
+            .item
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        *to.item.lock().unwrap_or_else(PoisonError::into_inner) = item;
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
