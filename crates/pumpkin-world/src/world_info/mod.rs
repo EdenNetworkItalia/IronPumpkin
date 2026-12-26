@@ -11,6 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod chunk_tickets;
 pub mod data_files;
+pub mod old_data;
 pub mod start_checks;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
@@ -102,6 +103,10 @@ pub struct LevelData {
     /// World generation settings – persisted to `data/minecraft/world_gen_settings.dat`.
     #[serde(skip_serializing, default)]
     pub world_gen_settings: WorldGenSettings,
+
+    /// Vanilla `Level.getGameTime`: the ticks that the world has run, in `level.dat`.
+    #[serde(rename = "Time", default)]
+    pub game_time: i64,
 
     /// In-game time of day (overworld dimension clock).
     /// Persisted to `data/minecraft/world_clocks.dat`.
@@ -610,6 +615,7 @@ impl LevelData {
             // fields now in data/minecraft/*.dat
             game_rules: GameRuleRegistry::default(),
             world_gen_settings: WorldGenSettings::new(seed),
+            game_time: 0,
             day_time: 0,
             clear_weather_time: -1,
             wandering_trader_spawn_delay: data_files::DEFAULT_WANDERING_TRADER_SPAWN_DELAY,

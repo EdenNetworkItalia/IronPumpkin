@@ -3313,6 +3313,7 @@ version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "pumpkin-data",
  "pumpkin-nbt",
+ "serde_json",
 ]
 
 [[package]]

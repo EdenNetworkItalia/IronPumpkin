@@ -3529,12 +3529,12 @@ impl World {
                 let world = self.clone();
                 self.level.spawn_task(async move { world.autosave().await });
             }
-            // The random sequences belong to the server: the overworld saves them for all worlds.
+            // The saved data belongs to the server: the overworld saves it for all worlds.
             if self.dimension == Dimension::OVERWORLD
                 && let Some(server) = self.server.upgrade()
-                && let Err(err) = server.save_random_sequences()
             {
-                error!("Failed to save random_sequences.dat: {err}");
+                // The tick does not wait for the write, and the writer logs a failure.
+                drop(server.queue_saved_data());
             }
         }
 
@@ -5625,17 +5625,7 @@ impl World {
                 .await;
         }
 
-        let player_bossbars = server
-            .bossbars
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_player_bars(&player.gameprofile.id)
-            .map(|bars| bars.into_iter().cloned().collect::<Vec<_>>());
-        if let Some(bossbars) = player_bossbars {
-            for bossbar in &bossbars {
-                player.send_bossbar(bossbar);
-            }
-        }
+        server.send_custom_bossbars(player);
 
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);

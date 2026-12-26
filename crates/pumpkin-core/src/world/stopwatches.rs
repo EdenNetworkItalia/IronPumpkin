@@ -1,6 +1,8 @@
-use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
+use std::time::Instant;
 
+use crate::server::inactive::Inactive;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
@@ -43,9 +45,14 @@ impl Stopwatch {
 
 /// Persistent manager for all server stopwatches.
 #[derive(Debug, Clone, Default)]
+#[expect(clippy::struct_field_names, reason = "the upstream name of the map")]
 pub struct Stopwatches {
     stopwatches: HashMap<String, Stopwatch>,
     dirty: bool,
+    /// The stopwatches of the file that the server cannot use.
+    pub(crate) inactive: Inactive,
+    /// The inactive ids that an operator removed since the last save.
+    released: BTreeSet<String>,
 }
 
 impl Stopwatches {
@@ -54,15 +61,17 @@ impl Stopwatches {
         Self {
             stopwatches: HashMap::new(),
             dirty: false,
+            inactive: Inactive::new(),
+            released: BTreeSet::new(),
         }
     }
 
+    /// Vanilla `Util.getMillis`: a clock that only goes forward, whatever the system clock does.
+    /// Only the difference of two readings counts.
     #[must_use]
     pub fn current_time() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        START.elapsed().as_millis() as u64
     }
 
     #[must_use]
@@ -70,7 +79,24 @@ impl Stopwatches {
         self.stopwatches.get(id)
     }
 
+    /// For the remove command of an operator: drops the inactive stopwatch of this id.
+    pub(crate) fn release(&mut self, id: &str) -> bool {
+        let released = self.inactive.release("stopwatch", id) > 0;
+        if released {
+            self.released.insert(id.to_string());
+        }
+        released
+    }
+
+    /// The elapsed times that a save writes, and the inactive ids removed since the last one.
+    pub(crate) fn save_copy(&mut self) -> (HashMap<String, u64>, BTreeSet<String>) {
+        (self.pack(), std::mem::take(&mut self.released))
+    }
+
     pub fn add(&mut self, id: String, stopwatch: Stopwatch) -> bool {
+        if self.inactive.holds(&id) {
+            return false;
+        }
         if let std::collections::hash_map::Entry::Vacant(e) = self.stopwatches.entry(id) {
             e.insert(stopwatch);
             self.dirty = true;
