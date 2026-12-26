@@ -5,8 +5,8 @@ use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
-use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
+use crate::entity::player::{CustomScoreboard, advancement::PlayerAdvancement};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -20,7 +20,7 @@ use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::scoreboard::Scoreboard;
-use crate::world::snapshot::Request;
+use crate::world::snapshot::{Request, Wait};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -86,7 +86,7 @@ pub mod server_test_manager;
 pub mod session_key_exchange;
 pub mod structure_editor;
 mod test_environment;
-mod tick_gate;
+pub(crate) mod tick_gate;
 pub mod tick_rate_manager;
 pub mod ticker;
 
@@ -154,7 +154,6 @@ pub struct Server {
     pub online_profiles: Arc<OnlineProfiles>,
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
-    metadata_save: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -185,6 +184,8 @@ pub struct Server {
     pub player_data_storage: ServerPlayerData,
     pub(crate) saves: Arc<crate::world::snapshot::Saves>,
     save_timer: saving::SharedTimer,
+    /// Whether `/save-off` stopped the saves that the ticks start.
+    saving_off: AtomicBool,
     /// The worlds that left `worlds` and still write their files.
     closing_worlds: std::sync::Mutex<Vec<Arc<World>>>,
     /// Command storage for `/data` command
@@ -448,7 +449,6 @@ impl Server {
             worlds: ArcSwap::from_pointee(vec![]),
             online_profiles: Arc::default(),
             world_creation: std::sync::Mutex::default(),
-            metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -468,6 +468,7 @@ impl Server {
             player_data_storage,
             saves: Arc::default(),
             save_timer: saving::SharedTimer::default(),
+            saving_off: AtomicBool::new(false),
             closing_worlds: std::sync::Mutex::default(),
             command_storage: std::sync::Mutex::new(loaded.command_storage),
             stopwatches: std::sync::Mutex::new(loaded.stopwatches),
@@ -947,15 +948,7 @@ impl Server {
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
-        let mut world = World::load(level, l_info, dimension, registry, weak);
-        if let Some(sibling) = self
-            .worlds
-            .load()
-            .iter()
-            .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
-        {
-            world.metadata_save = sibling.metadata_save.clone();
-        }
+        let world = World::load(level, l_info, dimension, registry, weak);
         let world = Arc::new(world);
         crate::plugin::attachments::load_level(&world);
         world.load_forced_chunks();
@@ -1000,48 +993,6 @@ impl Server {
                 world.level.level_folder.root_folder == first.level.level_folder.root_folder
             })
             .then(|| Arc::clone(first))
-    }
-
-    pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
-        if Arc::ptr_eq(&world.level_info, &self.level_info) {
-            return self.save_world_info();
-        }
-        let _save = world
-            .metadata_save
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
-            &world.level.level_folder.root_folder,
-        )
-    }
-
-    pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
-        self.write_world_info(self.saved_times())
-    }
-
-    /// The time of day and the game time for `level.dat`.
-    fn saved_times(&self) -> Option<(i64, i64)> {
-        let worlds = self.worlds.load();
-        let overworld = worlds.iter().find(|world| {
-            world.dimension == Dimension::OVERWORLD
-                && Arc::ptr_eq(&world.level_info, &self.level_info)
-        })?;
-        Some((overworld.get_time_of_day(), overworld.get_world_age()))
-    }
-
-    fn write_world_info(&self, times: Option<(i64, i64)>) -> Result<(), WorldInfoError> {
-        let _save = self
-            .metadata_save
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut level_data = (**self.level_info.load()).clone();
-        if let Some((day_time, game_time)) = times {
-            level_data.day_time = day_time;
-            level_data.game_time = game_time;
-        }
-        self.world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
     /// Loads the data packs and fires the loot table events before the manager stores the tables.
@@ -1243,14 +1194,21 @@ impl Server {
                 .advancements
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(e) = advancements.load() {
-                warn!("Error loading player {}: {e}", player.gameprofile.id);
-            }
+            self.load_advancements(&mut advancements, &player.gameprofile.id);
             advancements.player = Arc::downgrade(&player);
         };
 
         let admitted = self.admit_new_player(player, world, config, Some(&online_profile));
         admitted.map(|(player, world)| (player, world, online_profile))
+    }
+
+    /// The advancements that wait for a save since the last leave, or the file.
+    fn load_advancements(&self, advancements: &mut PlayerAdvancement, player: &uuid::Uuid) {
+        if let Some(waiting) = self.player_data_storage.waiting_advancements(player) {
+            advancements.load_copy(waiting);
+        } else if let Err(e) = advancements.load() {
+            warn!("Error loading player {player}: {e}");
+        }
     }
 
     /// `online_profile` is the claim of a real player. A simulated player has none.
@@ -1416,9 +1374,7 @@ impl Server {
                         .advancements
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Err(error) = advancements.load() {
-                        warn!("Error loading player {id}: {error}");
-                    }
+                    server.load_advancements(&mut advancements, &id);
                     drop(advancements);
                     Ok::<_, PlayerDataError>(player)
                 })
@@ -1474,17 +1430,20 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
         self.forget_player(player);
+        self.player_data_storage.leave(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
     }
 
-    /// Adds the player to `world` unless shutdown already closed admission.
+    /// Adds the player to `world` unless shutdown already closed admission, or the world leaves the
+    /// server.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        let arrival = world.admit();
+        !*closed && arrival.is_some() && world.add_player(player).is_ok()
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
@@ -1575,8 +1534,14 @@ impl Server {
         }
         // The last snapshot, then the storages close.
         if let Some(server) = self.shared() {
-            let request = Request::of_server(&server).before_close();
-            if let Err(err) = self.saves.save(request).await.result() {
+            let save = || self.saves.save(Request::of_server(&server), Wait::ForTick);
+            let mut outcome = save().await;
+            if outcome.has_failed() {
+                // The code of a mod can panic in a snapshot. There is no later save.
+                error!("The last snapshot failed, a second one follows");
+                outcome = save().await;
+            }
+            if let Err(err) = outcome.result() {
                 error!("The last save failed: {err}");
             }
         }

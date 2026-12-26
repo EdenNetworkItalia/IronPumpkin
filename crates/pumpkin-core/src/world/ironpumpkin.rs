@@ -95,16 +95,6 @@ impl UnreadEntities {
         self.world.unread_entities().extend(records);
     }
 
-    pub(super) fn merge(&mut self, mut later: Self) {
-        self.records.append(&mut later.records);
-    }
-
-    pub(super) fn uuids(&self, pos: Vector2<i32>, uuids: &mut Vec<Uuid>) {
-        for (_, record) in self.records.iter().filter(|(chunk, _)| *chunk == pos) {
-            entity_record_uuids(record, uuids);
-        }
-    }
-
     pub(super) fn is_in(&self, pos: Vector2<i32>) -> bool {
         self.records.iter().any(|(chunk, _)| *chunk == pos)
     }
@@ -292,8 +282,10 @@ impl World {
     /// The snapshot of an autosave.
     #[cfg(test)]
     pub(crate) async fn save_live_entities(self: &Arc<Self>) -> Result<(), String> {
-        let request = super::snapshot::Request::of_world(self).unforced();
-        self.saves().save(request).await.world(self)
+        let request = super::snapshot::Request::of_world(self);
+        let saves = self.saves();
+        let outcome = saves.save(request, super::snapshot::Wait::ForTick).await;
+        outcome.world(self)
     }
 
     /// Makes the saved entities of the chunk live, and returns whether no activation runs. Another

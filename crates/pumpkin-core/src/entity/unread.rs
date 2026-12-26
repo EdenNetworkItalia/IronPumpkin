@@ -194,30 +194,6 @@ impl Entity {
         !self.unread_passengers().is_empty()
     }
 
-    /// Drops the inactive passengers in `held`: a player file holds them.
-    pub(crate) fn forget_unread_passengers(&self, held: &[uuid::Uuid]) {
-        let mut passengers = Vec::new();
-        let mut unread = self.unread_passengers();
-        std::mem::take(&mut *unread).write_into(&mut passengers);
-        for passenger in passengers {
-            let uuid = passenger
-                .extract_compound()
-                .and_then(|passenger| passenger.get_uuid("UUID"));
-            if uuid.is_none_or(|uuid| !held.contains(&uuid)) {
-                unread.keep(passenger);
-            }
-        }
-    }
-
-    /// Adds the UUIDs of the entities of the inactive passengers to `uuids`.
-    pub(crate) fn unread_passenger_uuids(&self, uuids: &mut Vec<uuid::Uuid>) {
-        let mut passengers = Vec::new();
-        self.write_unread_passengers(&mut passengers);
-        for passenger in passengers.iter().filter_map(NbtTag::extract_compound) {
-            pumpkin_world::chunk::entity_record_uuids(passenger, uuids);
-        }
-    }
-
     /// Takes the inactive passengers off a vehicle that is destroyed. They get its position, where
     /// the game puts the passengers down.
     pub(crate) fn drop_unread_passengers(&self) -> Vec<NbtCompound> {

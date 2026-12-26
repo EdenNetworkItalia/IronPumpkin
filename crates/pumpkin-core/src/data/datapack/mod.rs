@@ -1877,10 +1877,6 @@ impl DatapackManager {
             }
         }
 
-        if let Err(err) = server.save_world_info() {
-            tracing::error!("Failed to save world info: {err}");
-        }
-
         server.reload_datapacks(server);
         Ok(())
     }
@@ -1920,10 +1916,6 @@ impl DatapackManager {
             }
             new_info
         });
-
-        if let Err(err) = server.save_world_info() {
-            tracing::error!("Failed to save world info: {err}");
-        }
 
         server.reload_datapacks(server);
         Ok(())

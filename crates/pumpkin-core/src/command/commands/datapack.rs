@@ -290,10 +290,6 @@ impl CommandExecutor for DatapackEnableExecutor {
             new_info
         });
 
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
-
         server.reload_datapacks(server);
 
         context.source.send_feedback(
@@ -376,10 +372,6 @@ impl CommandExecutor for DatapackEnableExistingExecutor {
             new_info
         });
 
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
-
         server.reload_datapacks(server);
 
         context.source.send_feedback(
@@ -431,10 +423,6 @@ impl CommandExecutor for DatapackDisableExecutor {
             }
             new_info
         });
-
-        if let Err(err) = server.save_world_info() {
-            error!("Failed to save world info: {err}");
-        }
 
         server.reload_datapacks(server);
 

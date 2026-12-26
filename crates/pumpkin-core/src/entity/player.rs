@@ -395,10 +395,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{
-    BlockBreakingProgress, LoadedRide, World,
-    snapshot::{ChunkPlace, Touched},
-};
+use crate::world::{BlockBreakingProgress, LoadedRide, World};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -761,12 +758,6 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
-    /// The chunks that the player changed since its last write, see [`Player::touch_reach`].
-    touched_chunks: std::sync::Mutex<rustc_hash::FxHashSet<ChunkPlace>>,
-    /// The entities that the player used, see [`Player::touch_entity`].
-    touched_entities: std::sync::Mutex<rustc_hash::FxHashSet<Uuid>>,
-    /// One of these chunks unloaded, see [`Player::note_unload`].
-    touched_chunk_unloaded: AtomicBool,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -1158,9 +1149,6 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
-            touched_chunks: std::sync::Mutex::default(),
-            touched_entities: std::sync::Mutex::default(),
-            touched_chunk_unloaded: AtomicBool::new(false),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
@@ -1722,9 +1710,8 @@ impl Player {
             .map_err(|e| format!("Player disconnect task failed: {e}"))?;
         server
             .player_data_storage
-            .handle_player_leave(self)
-            .await
-            .map_err(|e| format!("Failed to save player data: {e}"))
+            .handle_player_leave(server, self)
+            .map_err(|e| format!("Failed to keep the player data: {e}"))
     }
 
     /// Removes the [`Player`] out of the current [`World`]. `fire_event` announces the leave with
@@ -1745,7 +1732,10 @@ impl Player {
             .as_any()
             .is::<PlayerScreenHandler>()
         {
-            self.on_handled_screen_closed();
+            // A stack of the screen goes to the inventory or to the ground.
+            self.world()
+                .saves()
+                .step(|| self.on_handled_screen_closed());
         }
 
         // A creative packet changes slots under this lock, and only of a player that does not leave.
@@ -1812,26 +1802,10 @@ impl Player {
 
         let level = &world.level;
 
-        // Release tickets before retention checks so the last departing player's
-        // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
+        // The world unloads the chunks that nobody else watches.
         self.clean_up_chunk_tickets();
-
-        // Decrement the value of watched chunks
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
+        level.mark_chunks_as_not_watched(radial_chunks);
         crate::plugin::level_events::chunk_unwatch(self, &world, cylindrical.all_chunks_within());
-        // Remove left over entries from all possiblily loaded chunks
-        // The full chunk watcher keeps the entities of raid and captured chunks (fork c46361110),
-        // so no raid retention here.
-        let cleaned_chunks = world.entity_chunks_to_clean();
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -6135,6 +6109,10 @@ impl Player {
                 let pitch = (requested_pitch.is_some() || event.pitch != current_pitch)
                     .then_some(event.pitch);
                 let new_world = event.new_world;
+                // The world stays in the server until the player is in its list.
+                let Some(arrival) = new_world.admit() else {
+                    return false;
+                };
 
                 // Fired before anything moves, so a cancel leaves the player where they are.
                 let Some((position, yaw, pitch)) =
@@ -6202,6 +6180,7 @@ impl Player {
                     new_list.push(player.clone());
                     new_list
                 });
+                drop(arrival);
                 new_world.update_sleeping_player_list();
                 let watched = self.watched_section.load();
                 self.unload_watched_chunks(&current_world).await;
@@ -6832,100 +6811,6 @@ impl Player {
         self.client.try_kick(reason, message);
     }
 
-    /// Notes that the player can move an item, an entity or experience between itself and the
-    /// chunks in its reach now. The next write of the player takes these chunks along, and a save of
-    /// one of them the player: see [`snapshot`](crate::world::snapshot).
-    pub(crate) fn touch_reach(&self) {
-        // A screen stays open up to 4 blocks past the interaction range. An attribute can raise the
-        // range.
-        let range = self
-            .block_interaction_range()
-            .max(self.entity_interaction_range());
-        let reach = (range + 4.5).max(9.0);
-        let world = crate::world::snapshot::key(&self.world());
-        let pos = self.position();
-        let chunks = |at: f64| {
-            let chunk = |at: f64| pumpkin_util::math::get_section_cord(at.floor() as i32);
-            chunk(at - reach)..=chunk(at + reach)
-        };
-        let mut touched = self
-            .touched_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for x in chunks(pos.x) {
-            touched.extend(chunks(pos.z).map(|z| (world, Vector2::new(x, z))));
-        }
-    }
-
-    pub(crate) fn touched_chunks(&self) -> Vec<ChunkPlace> {
-        self.touched_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .copied()
-            .collect()
-    }
-
-    /// [`Self::touch_reach`] for the use of an entity, which can end it: a pickup, or an attack on a
-    /// boat. The entity can have moved since its last save, so the next write of the player also
-    /// takes along the chunk that stores it.
-    pub(crate) fn touch_entity(&self, entity: &dyn EntityBase) {
-        self.touch_reach();
-        self.touched_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(entity.get_entity().entity_uuid);
-    }
-
-    pub(crate) fn touched(&self) -> Touched {
-        let entities = self
-            .touched_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .copied()
-            .collect();
-        Touched {
-            chunks: self.touched_chunks(),
-            entities,
-        }
-    }
-
-    /// The unload of a chunk writes it. When the player touched the chunk, the server saves the
-    /// player within a second: a crash with its old file copies or loses what it moved there.
-    pub(crate) fn note_unload(&self, chunk: &ChunkPlace) {
-        let touched = self
-            .touched_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if touched.contains(chunk) {
-            self.touched_chunk_unloaded.store(true, Ordering::Release);
-        }
-    }
-
-    pub(crate) fn take_unload_note(&self) -> bool {
-        self.touched_chunk_unloaded.swap(false, Ordering::AcqRel)
-    }
-
-    /// A save writes the player with these chunks and entities.
-    pub(crate) fn forget_touched(&self, touched: &Touched) {
-        let mut chunks = self
-            .touched_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for chunk in &touched.chunks {
-            chunks.remove(chunk);
-        }
-        drop(chunks);
-        let mut entities = self
-            .touched_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for entity in &touched.entities {
-            entities.remove(entity);
-        }
-    }
-
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.
     pub fn update_last_action_time(&self) {
         self.last_action_time.store(std::time::Instant::now());
@@ -7554,7 +7439,6 @@ impl Player {
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
     ) {
         // The experience of the player goes to the ground.
-        self.touch_reach();
         self.release_shoulders();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
@@ -7921,7 +7805,6 @@ impl Player {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
         let item = Arc::new(item);
-        self.touch_entity(item.as_ref());
         let spawned = self.world().spawn_entity(item.clone());
         if spawned && thrown_from_hand {
             self.increment_stat(
@@ -9028,7 +8911,6 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         self.update_last_action_time();
-        self.touch_reach();
 
         let (
             sync_id,
@@ -9446,7 +9328,6 @@ impl Player {
             return;
         }
         // The button of a lectern gives the book.
-        self.touch_reach();
 
         let (controller, book) = if packet.button_id.0
             == pumpkin_inventory::lectern_screen_handler::LecternScreenHandler::TAKE_BOOK_BUTTON_ID

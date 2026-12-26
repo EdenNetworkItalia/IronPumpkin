@@ -1,5 +1,6 @@
-//! What starts a save: the autosave timer, the eager save of changed chunks, `/save-all`, the
-//! unload of a world and the stop. [`snapshot`](crate::world::snapshot) takes and writes it.
+//! What starts a save of the whole server: the autosave timer, a player that left or a chunk that
+//! unloaded, `/save-all`, the unload of a world and the stop. [`snapshot`](crate::world::snapshot)
+//! takes and writes it.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,70 +9,98 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use pumpkin_world::level::Level;
-use rustc_hash::FxHashMap;
+use pumpkin_world::world_info::anvil::AnvilLevelInfo;
 use tracing::error;
 
 use pumpkin_data::dimension::Dimension;
 
 use super::{Server, same_folder};
-use crate::data::player_server::ServerPlayerData;
-use crate::entity::player::Player;
 use crate::plugin::api::events::world::{
     world_load::{WorldLoadEvent, WorldUnloadEvent},
     world_save::WorldSaveEvent,
 };
 use crate::world::World;
-use crate::world::snapshot::{
-    ChunkPlace, Outcome, Periodic, PeriodicSave, Request, SaveJob, all_of, copied, key,
-};
+use crate::world::snapshot::{HELD, IN_TICK, Outcome, Request, SaveJob, Wait, all_of, copied};
 
-/// Vanilla `ChunkMap.saveChunksEagerly`: the most chunks in one tick.
-const EAGER_CHUNKS_PER_TICK: usize = 20;
-/// Vanilla `ChunkMap.EAGER_CHUNK_SAVE_COOLDOWN_IN_MILLIS`: the least time between two eager saves
-/// of a chunk.
-const EAGER_COOLDOWN: Duration = Duration::from_secs(10);
-/// The ticks between two searches for changed chunks, and for players whose chunks unloaded.
-const SEARCH_TICKS: u64 = 20;
+/// The least time between two saves that players that left or unloaded chunks start.
+const ASKED_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The unloaded chunks that wait for a save before one starts at once.
+const MAX_WAITING_CHUNKS: usize = 4096;
 
 /// When the ticks save.
 #[derive(Default)]
 pub struct SaveTimer {
-    ticks: u64,
     since_autosave: u64,
-    /// The changed chunks that the next ticks save.
-    changed: Vec<ChunkPlace>,
-    /// The end of the cooldown of each chunk that an eager save wrote.
-    cooldown: FxHashMap<ChunkPlace, Instant>,
+    last_start: Option<Instant>,
+    /// The error of the last save that a tick started. The log has it once.
+    last_error: Option<String>,
+}
+
+impl SaveTimer {
+    /// Whether a save starts before the autosave, for what waits in memory.
+    fn is_time_for(&self, chunks: usize, is_asked: bool) -> bool {
+        let is_early = |start: Instant| start.elapsed() < ASKED_INTERVAL;
+        // The chunks of a disk that does not write wait on, and each tick would save again.
+        chunks >= MAX_WAITING_CHUNKS && self.last_error.is_none()
+            || (chunks > 0 || is_asked) && !self.last_start.is_some_and(is_early)
+    }
 }
 
 impl Server {
     /// Vanilla `MinecraftServer.tickServer` counts the ticks to the autosave, also of a frozen game.
     pub(crate) fn tick_saves(self: &Arc<Self>) {
-        let mut timer = self
-            .save_timer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        timer.ticks = timer.ticks.wrapping_add(1);
-        if timer.ticks.is_multiple_of(SEARCH_TICKS) {
-            self.save_users_of_unloaded_chunks();
-        }
         let interval = self.advanced_config.world.autosave_ticks;
-        if interval == 0 {
+        let mut timer = self.save_timer();
+        timer.since_autosave = timer.since_autosave.saturating_add(1);
+        if self.is_saving_off() {
             return;
         }
-        timer.since_autosave += 1;
-        if timer.since_autosave >= interval {
-            timer.since_autosave = 0;
-            drop(timer);
-            self.autosave();
-        } else {
-            self.save_chunks_eagerly(&mut timer);
+        let is_due = interval != 0 && timer.since_autosave >= interval;
+        let worlds = self.worlds.load();
+        let chunks: usize = worlds.iter().map(|w| w.level.waiting_chunks()).sum();
+        if !is_due && !timer.is_time_for(chunks, self.saves.is_asked()) {
+            return;
         }
+        let Some(running) = self.saves.start_background() else {
+            if is_due {
+                timer.since_autosave = 0;
+                self.saves.note_skipped();
+            }
+            return;
+        };
+        timer.since_autosave = 0;
+        timer.last_start = Some(Instant::now());
+        let server = self.clone();
+        self.spawn_task(async move {
+            let error = server.save_everything(Wait::ForTick).await.result().err();
+            let mut timer = server.save_timer();
+            if let Some(err) = &error
+                && timer.last_error != error
+            {
+                error!("The autosave failed: {err}");
+            }
+            timer.last_error = error;
+            drop(timer);
+            drop(running);
+        });
+    }
+
+    fn save_timer(&self) -> MutexGuard<'_, SaveTimer> {
+        self.save_timer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
     pub(crate) fn autosave_at_next_tick(&self) {
-        self.save_timer.lock().unwrap().since_autosave = u64::MAX - 1;
+        self.save_timer().since_autosave = u64::MAX - 1;
+    }
+
+    /// As after a save: waiting leaves and unloads start the next one in 30 s.
+    #[cfg(test)]
+    pub(crate) fn delay_asked_saves(&self) {
+        self.save_timer().last_start = Some(Instant::now());
     }
 
     /// Runs the tick of an autosave and waits for the save that it starts.
@@ -79,129 +108,73 @@ impl Server {
     pub(crate) async fn run_autosave(self: &Arc<Self>) {
         self.autosave_at_next_tick();
         self.tick_saves();
-        while self.saves.runs_periodic() {
+        self.end_autosave().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn end_autosave(&self) {
+        while self.saves.runs_background() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
-    /// Vanilla `MinecraftServer.autoSave`. It writes nothing while `/save-off` holds all worlds: the
-    /// files of a backup fit together then, and a crash gives back one moment.
-    fn autosave(self: &Arc<Self>) {
-        let worlds = self.worlds.load();
-        if !worlds.iter().any(|world| world.saves_on_its_own()) {
-            return;
-        }
-        let Some(running) = self.saves.start_periodic(Periodic::Everything) else {
-            return;
-        };
-        let server = self.clone();
-        self.spawn_task(async move {
-            if let Err(err) = server.save_everything(false).await.result() {
-                error!("The autosave failed: {err}");
-            }
-            drop(running);
-        });
+    /// Whether `/save-off` stopped the saves that the ticks start.
+    #[must_use]
+    pub fn is_saving_off(&self) -> bool {
+        self.saving_off.load(Ordering::Acquire)
     }
 
-    fn save_users_of_unloaded_chunks(self: &Arc<Self>) {
-        let mut players = ServerPlayerData::saved_players(self);
-        players.retain(|player| player.take_unload_note());
-        if !players.is_empty() {
-            self.save_in_background(Request::of_players(self, players), None);
-        }
+    /// `/save-off` and `/save-on`. Returns whether it changed.
+    pub fn set_saving_off(&self, off: bool) -> bool {
+        self.saving_off.swap(off, Ordering::AcqRel) != off
     }
 
-    fn save_in_background(self: &Arc<Self>, request: Request, running: Option<PeriodicSave>) {
-        let saves = self.saves.clone();
-        self.spawn_task(async move {
-            if let Err(err) = saves.save(request).await.result() {
-                error!("A save between two autosaves failed: {err}");
-            }
-            drop(running);
-        });
-    }
-
-    /// Vanilla `ChunkMap.saveChunksEagerly`: the terrain and the block entities. A chunk that an
-    /// online player touched waits for the next save of this player: in vanilla, a crash after the
-    /// eager save copies a stack that the player put into a chest, or a block that it placed.
-    fn save_chunks_eagerly(self: &Arc<Self>, timer: &mut SaveTimer) {
-        let SaveTimer {
-            ticks,
-            changed,
-            cooldown,
-            ..
-        } = timer;
-        if changed.is_empty() && ticks.is_multiple_of(SEARCH_TICKS) {
-            let now = Instant::now();
-            cooldown.retain(|_, end| *end > now);
-            let players = self.get_all_players();
-            let touched: HashSet<_> = players
-                .iter()
-                .flat_map(|player| player.touched_chunks())
-                .collect();
-            for world in self.worlds.load().iter() {
-                if world.saves_on_its_own() {
-                    let chunks = world.changed_chunks().into_iter();
-                    let chunks = chunks.map(|pos| (key(world), pos));
-                    changed.extend(
-                        chunks.filter(|chunk| {
-                            !cooldown.contains_key(chunk) && !touched.contains(chunk)
-                        }),
-                    );
-                }
-            }
-        }
-        if changed.is_empty() {
-            return;
-        }
-        // The last one is not on the disk yet.
-        let Some(running) = self.saves.start_periodic(Periodic::Eager) else {
-            return;
-        };
-        let rest = changed.len().saturating_sub(EAGER_CHUNKS_PER_TICK);
-        let chunks = changed.split_off(rest);
-        let end = Instant::now() + EAGER_COOLDOWN;
-        cooldown.extend(chunks.iter().map(|chunk| (*chunk, end)));
-        self.save_in_background(Request::of_chunks(self, chunks), Some(running));
-    }
-
-    /// Vanilla `MinecraftServer.saveEverything`, with the worlds that `/save-off` holds if `forced`.
-    /// The events fire before the snapshot, so it has what their handlers store.
-    pub(crate) async fn save_everything(self: &Arc<Self>, forced: bool) -> Outcome {
+    /// Vanilla `MinecraftServer.saveEverything`. The events fire before the snapshot, so it has what
+    /// their handlers store.
+    pub(crate) async fn save_everything(self: &Arc<Self>, wait: Wait) -> Outcome {
         for world in self.worlds.load().iter() {
-            if forced || world.saves_on_its_own() {
-                let event = WorldSaveEvent::new(format!("{:?}", world.dimension));
-                self.plugin_manager.fire(self, event).await;
-            }
+            let event = WorldSaveEvent::new(format!("{:?}", world.dimension));
+            self.plugin_manager.fire(self, event).await;
         }
-        let request = Request::of_server(self);
-        let request = if forced { request } else { request.unforced() };
-        let outcome = self.saves.save(request).await;
-        for player in ServerPlayerData::saved_players(self) {
-            if outcome.has_file(&player) {
-                self.player_data_storage.fire_save_to_file(&player);
-            }
-        }
-        outcome
+        self.saves.save(Request::of_server(self), wait).await
     }
 
     /// Saves everything. It returns once all of it is on the disk, or with the errors of all parts.
+    ///
+    /// The snapshot is taken at the end of a tick. A caller that the tick waits for, as an event
+    /// handler, gets an error at once: the save runs after the tick, and the log has its errors.
     pub async fn save_all(&self) -> Result<(), String> {
+        self.save_and_report(Wait::Short).await
+    }
+
+    /// Whether the tick does not wait for this caller, so that it can wait for [`Self::save_all`].
+    #[must_use]
+    pub fn can_wait_for_save(&self) -> bool {
+        self.saves.can_wait()
+    }
+
+    /// [`Self::save_all`] for a task that no tick waits for.
+    pub(crate) async fn save_all_in_task(&self) -> Result<(), String> {
+        self.save_and_report(Wait::ForTick).await
+    }
+
+    async fn save_and_report(&self, wait: Wait) -> Result<(), String> {
         let Some(server) = self.shared() else {
             return Err("No world is loaded".to_owned());
         };
         self.management_hub.broadcast_server_saving();
-        let outcome = server.save_everything(true).await;
+        let outcome = server.save_everything(wait).await;
         let worlds = self.worlds.load_full();
         let fights = worlds.iter().map(|world| world.check_dragon_fight());
         let result = all_of(std::iter::once(outcome.result()).chain(fights));
-        match &result {
-            Ok(()) => self.management_hub.broadcast_server_saved(),
-            Err(err) => error!("The save failed: {err}"),
+        if result.is_ok() {
+            self.management_hub.broadcast_server_saved();
         }
         result
     }
 
+    /// Saves the whole server and takes the world out of it. A caller that the tick waits for, as an
+    /// event handler, gets an error: call it from a task.
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
         let world = self
             .get_world_by_name(name)
@@ -217,6 +190,13 @@ impl Server {
         let players = world.players.load().len() + world.players_in_credits.load().len();
         if players > 0 {
             return Err(failed(format!("{players} players are still in this world")));
+        }
+        // Before the unload event.
+        if self.is_saving_off() {
+            return Err(failed(HELD.to_owned()));
+        }
+        if self.saves.is_inside() {
+            return Err(failed(IN_TICK.to_owned()));
         }
         let server = self.shared().ok_or("No world is loaded")?;
 
@@ -249,11 +229,6 @@ impl Server {
         world.close_storage().await;
         // A handler that still runs can reopen a region after the storage closed.
         world.level.flush_all_regions().await;
-        if !Arc::ptr_eq(&world.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(world)
-        {
-            error!("Failed to save level.dat of an unloaded world: {err}");
-        }
         // Break the Level-to-World reference after the last callback.
         world.level.world_portal.store(Arc::new(None));
         Ok(())
@@ -291,14 +266,6 @@ impl Server {
             return Err(format!("the world at {} still closes", path.display()));
         }
         Ok(())
-    }
-
-    /// The players that leave and whose last save has not run. They are in no world any more, and
-    /// the chunks that they touched must not reach the disk without their files.
-    pub(crate) fn leaving_players(&self) -> Vec<Arc<Player>> {
-        let mut players = self.online_profiles.players();
-        players.retain(|player| player.is_leaving() && !player.touched_chunks().is_empty());
-        players
     }
 
     /// Fires the unload of each world, as `NeoForge` does in `MinecraftServer.stopServer`. The last
@@ -340,12 +307,11 @@ impl Server {
         let mut folders = HashSet::from([Arc::as_ptr(&self.level_info)]);
         for world in self.worlds.load().iter() {
             if folders.insert(Arc::as_ptr(&world.level_info)) {
-                let (server, world) = (self.clone(), world.clone());
+                let info = world.level_info.load_full();
+                let folder = world.level.level_folder.root_folder.clone();
                 jobs.push(Box::new(move || {
-                    let folder = world.level.level_folder.root_folder.display();
-                    server
-                        .save_world_spawn(&world)
-                        .map_err(|err| format!("level.dat in {folder}: {err}"))
+                    AnvilLevelInfo::write_spawn(&info, &folder)
+                        .map_err(|err| format!("level.dat in {}: {err}", folder.display()))
                 }));
             }
         }
@@ -355,21 +321,42 @@ impl Server {
     }
 
     fn copy_world_info(self: &Arc<Self>) -> SaveJob {
-        let (server, times) = (self.clone(), self.saved_times());
+        let mut info = (**self.level_info.load()).clone();
+        let worlds = self.worlds.load();
+        let overworld = worlds.iter().find(|world| {
+            world.dimension == Dimension::OVERWORLD
+                && Arc::ptr_eq(&world.level_info, &self.level_info)
+        });
+        if let Some(overworld) = overworld {
+            info.day_time = overworld.get_time_of_day();
+            info.game_time = overworld.get_world_age();
+        }
+        let server = self.clone();
         Box::new(move || {
-            // The rest of the data is the last one: a command can write it before this job runs.
-            server
-                .write_world_info(times)
-                .map_err(|err| format!("level.dat: {err}"))
+            let folder = server.basic_config.get_world_path();
+            let written = server.world_info_writer.write_world_info(&info, &folder);
+            written.map_err(|err| format!("level.dat: {err}"))
         })
     }
 }
 
-impl World {
-    /// Whether the periodic saves write this world.
-    pub(crate) fn saves_on_its_own(&self) -> bool {
-        self.level.save_enabled.load(Ordering::Relaxed) && !self.closing.load(Ordering::Acquire)
+pub type SharedTimer = Mutex<SaveTimer>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_leaves_and_chunks_start_a_save_at_most_each_30_s() {
+        let mut timer = SaveTimer::default();
+        assert!(!timer.is_time_for(0, false));
+        assert!(timer.is_time_for(0, true) && timer.is_time_for(1, false));
+        timer.last_start = Some(Instant::now());
+        assert!(!timer.is_time_for(0, true) && !timer.is_time_for(MAX_WAITING_CHUNKS - 1, true));
+        assert!(timer.is_time_for(MAX_WAITING_CHUNKS, false));
+        timer.last_error = Some("the disk is full".to_owned());
+        assert!(!timer.is_time_for(MAX_WAITING_CHUNKS, false));
+        timer.last_start = Instant::now().checked_sub(ASKED_INTERVAL);
+        assert!(timer.is_time_for(0, true));
     }
 }
-
-pub type SharedTimer = Mutex<SaveTimer>;

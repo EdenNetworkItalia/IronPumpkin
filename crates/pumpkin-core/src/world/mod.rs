@@ -405,7 +405,6 @@ pub struct World {
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     pub level_info: Arc<ArcSwap<LevelData>>,
-    pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
     /// Players watching the end credits after leaving this world through the End's exit
@@ -478,6 +477,10 @@ pub struct World {
     unloading_entity_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
     /// Set when the world starts to close: no entity chunk goes live after the final save.
     pub(crate) closing: std::sync::atomic::AtomicBool,
+    /// Set while the last snapshot of this world runs and after it: no player comes in.
+    door_closed: std::sync::atomic::AtomicBool,
+    /// The players that come into this world and are not in its list yet.
+    arriving: std::sync::atomic::AtomicUsize,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -688,7 +691,6 @@ impl World {
             uuid: Uuid::new_v4(),
             level,
             level_info,
-            metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
@@ -737,6 +739,8 @@ impl World {
             full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             closing: std::sync::atomic::AtomicBool::new(false),
+            door_closed: std::sync::atomic::AtomicBool::new(false),
+            arriving: std::sync::atomic::AtomicUsize::new(0),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
@@ -1263,37 +1267,30 @@ impl World {
         loading.send_change();
     }
 
-    /// Copies the changed chunks, all or those of `positions`, for their write.
-    pub(crate) fn copy_terrain(
-        &self,
-        positions: Option<&[Vector2<i32>]>,
-        parallel: bool,
-    ) -> pumpkin_world::level::QueuedTerrain {
-        let loaded = &self.level.loaded_chunks;
-        let all = || loaded.iter().map(|chunk| chunk.value().clone()).collect();
-        let chunks: Vec<_> = positions.map_or_else(all, |positions| {
-            let chunks = positions.iter().filter_map(|pos| loaded.get(pos));
-            chunks.map(|chunk| chunk.value().clone()).collect()
-        });
+    /// Copies the changed chunks for their write, with the ones that unloaded since the last save.
+    pub(crate) fn copy_terrain(&self, parallel: bool) -> pumpkin_world::level::QueuedTerrain {
+        let loaded = self.level.loaded_chunks.iter();
+        let chunks: Vec<_> = loaded.map(|chunk| chunk.value().clone()).collect();
         self.level.queue_terrain(&chunks, parallel)
     }
 
-    /// The loaded chunks with a change since their last save, also of a block entity.
-    pub(crate) fn changed_chunks(&self) -> Vec<Vector2<i32>> {
-        let loaded = &self.level.loaded_chunks;
-        let mut changed: FxHashSet<_> = loaded
-            .iter()
-            .filter(|chunk| chunk.is_dirty())
-            .map(|chunk| *chunk.key())
-            .collect();
-        changed.extend(
-            self.block_entities
-                .iter()
-                .filter(|chunk| chunk.values().any(|entity| entity.is_dirty()))
-                .map(|chunk| *chunk.key())
-                .filter(|pos| loaded.contains_key(pos)),
-        );
-        changed.into_iter().collect()
+    /// The chunks whose entities leave the world now: a write into the chunk still waits.
+    fn entity_chunks_in_unload(&self) -> Vec<Vector2<i32>> {
+        self.unloading_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    /// Lets a player come into this world. The world stays in the server while the result lives:
+    /// drop it when the player is in the list of players. `None` when the world leaves the server.
+    pub(crate) fn admit(&self) -> Option<Arrival<'_>> {
+        // The unload closes the door before it looks at the arrivals, so one of both sees the other.
+        self.arriving.fetch_add(1, Ordering::SeqCst);
+        let arrival = Arrival(self);
+        (!self.door_closed.load(Ordering::SeqCst)).then_some(arrival)
     }
 
     /// The copies of the files of the world that hold no chunk and no entity, and that
@@ -1309,11 +1306,12 @@ impl World {
         jobs.push(copied("the level attachments", || {
             crate::plugin::attachments::save_level(self).unwrap_or_else(|| Box::new(|| Ok(())))
         }));
-        // The points of interest follow from the blocks.
-        let world = self.clone();
-        jobs.push(Box::new(move || {
-            portal::PortalPoiStorage::save_shared(&world.portal_poi)
-                .map_err(|err| format!("The points of interest: {err}"))
+        jobs.push(copied("the points of interest", || {
+            let world = self.clone();
+            let write = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            Box::new(move || {
+                write(&world.portal_poi).map_err(|err| format!("The points of interest: {err}"))
+            })
         }));
         jobs
     }
@@ -1343,8 +1341,10 @@ impl World {
     pub(crate) async fn save_for_shutdown(self: &Arc<Self>) -> Result<(), String> {
         self.prepare_to_close().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        let request = snapshot::Request::of_world(self).before_close();
-        let result = self.saves().save(request).await.world(self);
+        let request = snapshot::Request::of_world(self);
+        let saves = self.saves();
+        let outcome = saves.save(request, snapshot::Wait::ForTick).await;
+        let result = outcome.world(self);
         if result.is_err() {
             // A failed save stops a live unload, and the world stays usable.
             self.stay_open();
@@ -3546,15 +3546,9 @@ impl World {
             // this increment.
             level_time.tick(advance_time);
 
-            // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                // The chunks stay too while `/save-off` holds the files.
-                let cleaned_chunks = if self.level.save_enabled.load(Relaxed) {
-                    self.entity_chunks_to_clean()
-                } else {
-                    Vec::new()
-                };
+                let cleaned_chunks = self.entity_chunks_to_clean();
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
@@ -6060,10 +6054,13 @@ impl World {
                 };
                 event = s.plugin_manager.fire(s, event).await;
 
-                if event.cancelled {
+                let destination = event.new_world;
+                // The world stays in the server until the player is in its list.
+                let arrival = destination.admit();
+                let is_refused = arrival.is_none() && destination.uuid != self.uuid;
+                if event.cancelled || is_refused {
                     (None, position, yaw, pitch)
                 } else {
-                    let destination = event.new_world;
                     let position = event.position;
                     let yaw = event.yaw;
                     let pitch = event.pitch;
@@ -6099,6 +6096,7 @@ impl World {
                         });
                         destination.update_sleeping_player_list();
                     }
+                    drop(arrival);
 
                     (Some(destination), position, yaw, pitch)
                 }
@@ -7080,6 +7078,9 @@ impl World {
             new_list.push(player.clone());
             new_list
         });
+        if let Some(server) = self.server.upgrade() {
+            server.player_data_storage.enter(player);
+        }
         self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -11133,13 +11134,8 @@ impl World {
             .live_entity_chunk_positions()
             .into_iter()
             .collect();
-        for pos in self
-            .unloading_entity_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-        {
-            live.remove(pos);
+        for pos in self.entity_chunks_in_unload() {
+            live.remove(&pos);
         }
         live
     }
@@ -11164,12 +11160,7 @@ impl World {
             if fight.arena_updates != 0 {
                 return Err("Dragon arena update in progress".to_owned());
             }
-            let arena = if fight.is_respawning() || fight.arena_revision != 0 {
-                fight.arena_chunks().collect()
-            } else {
-                Vec::new()
-            };
-            Ok((fight.arena_revision, fight.save(), arena))
+            Ok(fight.save())
         });
         DimensionData {
             raids,
@@ -11177,65 +11168,35 @@ impl World {
         }
     }
 
-    /// Writes the raids, and the dragon fight after the terrain of its arena. The caller wrote the
-    /// entities of the same snapshot. Sets `arena_changed` when the arena is no longer the one of
-    /// the snapshot: the fight is not written then.
-    async fn write_dimension_data(
-        &self,
-        data: DimensionData,
-        arena_changed: &mut bool,
-    ) -> Result<(), String> {
-        let fight = match data.dragon_fight {
-            None => Ok(None),
-            Some(Err(err)) => Err(err),
-            Some(Ok(fight)) => self
-                .write_dragon_arena(fight, arena_changed)
-                .await
-                .map(Some),
-        };
-        let (folder, raids) = (self.level.level_folder.dim_folder.clone(), data.raids);
-        tokio::task::spawn_blocking(move || {
-            let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids)
+    /// Writes the raids and the dragon fight. The caller wrote the terrain and the entities of the
+    /// same snapshot.
+    async fn write_dimension_data(&self, data: DimensionData) -> Result<(), String> {
+        let folder = self.level.level_folder.dim_folder.clone();
+        let write = move || {
+            let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &data.raids)
                 .map_err(|err| format!("Failed to save raids: {err}"));
-            if let Some(data) = fight? {
+            if let Some(fight) = data.dragon_fight {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
                     dragon_fight::SAVE_FILE,
-                    data,
+                    fight?,
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
             raids
-        })
-        .await
-        .map_err(|err| format!("Dimension save task failed: {err}"))?
-    }
-
-    async fn write_dragon_arena(
-        &self,
-        (revision, data, arena): DragonFightSave,
-        changed: &mut bool,
-    ) -> Result<NbtCompound, String> {
-        if !arena.is_empty() {
-            self.level
-                .save_chunk_snapshot(&arena)
-                .await
-                .map_err(|err| format!("Failed to save dragon arena: {err}"))?;
-        }
+        };
+        tokio::task::spawn_blocking(write)
+            .await
+            .map_err(|err| format!("Dimension save task failed: {err}"))??;
         if let Some(fight) = &self.dragon_fight {
             let mut fight = fight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if fight.arena_revision != revision || fight.arena_updates != 0 {
-                *changed = true;
-                return Err("Dragon arena changed during save".into());
-            }
-            fight.arena_revision = 0;
-            if !fight.is_respawning() {
+            if !fight.is_respawning() && fight.arena_updates == 0 {
                 fight.respawn_crystals.clear();
             }
         }
-        Ok(data)
+        Ok(())
     }
 
     pub(crate) fn check_dragon_fight(&self) -> Result<(), String> {
@@ -11248,13 +11209,14 @@ impl World {
     }
 
     /// Saves everything of the server, as `/save-all`: an entity or an item can come from another
-    /// world. Returns the errors of this world.
+    /// world. Returns the errors of this world. A handler inside a tick gets an error at once: the
+    /// save runs at the end of the tick.
     pub async fn save(self: &Arc<Self>) -> Result<(), String> {
         let outcome = if let Some(server) = self.server.upgrade() {
-            server.save_everything(true).await
+            server.save_everything(snapshot::Wait::Short).await
         } else {
             let request = snapshot::Request::of_world(self);
-            self.saves().save(request).await
+            self.saves().save(request, snapshot::Wait::Short).await
         };
         outcome.world(self)?;
         self.check_dragon_fight()
@@ -11660,21 +11622,23 @@ impl Drop for PromotionClaim<'_> {
     }
 }
 
+/// A player that comes into a world, see [`World::admit`].
+pub(crate) struct Arrival<'a>(&'a World);
+
+impl Drop for Arrival<'_> {
+    fn drop(&mut self) {
+        self.0.arriving.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) -> bool {
+        // The code of a mod writes attachments, and a save that it waits for needs this chunk.
+        let _inside = snapshot::InsideMark::set();
         let changed = chunk.take_dirty();
         // An unload runs on the chunk scheduler thread. A handler that waits for a chunk load there
         // blocks the thread that loads chunks, so `World::tick` calls `set_removed`.
         let (removed, written) = self.collect_block_entities(chunk, unloading, changed);
-        if unloading && let Some(server) = self.server.upgrade() {
-            let place = (
-                std::ptr::from_ref(self) as usize,
-                Vector2::new(chunk.x, chunk.z),
-            );
-            for player in server.get_all_players() {
-                player.note_unload(&place);
-            }
-        }
         if !removed.is_empty() {
             self.unloaded_block_entities
                 .lock()
@@ -11840,13 +11804,10 @@ fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
 /// The records of a snapshot for each chunk, and whether the chunk was live.
 type EntityChunkRecords = FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)>;
 
-/// The revision of the arena, the dragon fight, and the chunks to write before it.
-type DragonFightSave = (u64, NbtCompound, Vec<Vector2<i32>>);
-
 /// The saved data of a dimension that is not in a chunk.
 struct DimensionData {
     raids: pumpkin_world::world_info::data_files::RaidsData,
-    dragon_fight: Option<Result<DragonFightSave, String>>,
+    dragon_fight: Option<Result<NbtCompound, String>>,
 }
 
 /// What a saved chunk record gives: see [`World::build_chunk_record`].

@@ -1,22 +1,103 @@
 use crate::{
-    entity::player::Player,
+    entity::player::{Player, advancement::AdvancementsCopy},
     server::Server,
-    world::snapshot::{FileRides, Request, ride_uuids},
+    world::snapshot::{FileRides, Outcome, ride_uuids},
 };
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+use rustc_hash::FxHashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use uuid::Uuid;
 
 /// Helper for managing player data in the server context.
 ///
-/// This struct provides server-wide access to the `PlayerDataStorage` and
-/// convenience methods for player handling.
+/// The files change only with a save of the whole server, see [`snapshot`](crate::world::snapshot).
 pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     /// The entities of the ride in each file.
     file_rides: Arc<FileRides>,
+    /// The players from their join until their state waits in `left`, also between two worlds.
+    present: Mutex<Vec<Arc<Player>>>,
+    left: Mutex<FxHashMap<Uuid, Arc<LeftPlayer>>>,
+}
+
+/// The state of a player since its leave. It waits until a save has written it, and a join before
+/// that takes it.
+pub struct LeftPlayer {
+    pub(crate) player: Arc<Player>,
+    pub(crate) data: NbtCompound,
+    /// The entities of the ride in `data`.
+    pub(crate) ride: Vec<Uuid>,
+    pub(crate) advancements: Result<Option<AdvancementsCopy>, String>,
+    /// Whether `SaveToFile` fired for this state.
+    announced: AtomicBool,
+}
+
+impl LeftPlayer {
+    pub(crate) const fn new(
+        player: Arc<Player>,
+        data: NbtCompound,
+        ride: Vec<Uuid>,
+        advancements: Result<Option<AdvancementsCopy>, String>,
+    ) -> Self {
+        Self {
+            player,
+            data,
+            ride,
+            advancements,
+            announced: AtomicBool::new(false),
+        }
+    }
+}
+
+/// The players that a save writes.
+pub struct SavedPlayers {
+    server: Arc<Server>,
+    live: Vec<Arc<Player>>,
+    left: Vec<Arc<LeftPlayer>>,
+}
+
+impl SavedPlayers {
+    pub(crate) const fn new(
+        server: Arc<Server>,
+        live: Vec<Arc<Player>>,
+        left: Vec<Arc<LeftPlayer>>,
+    ) -> Self {
+        Self { server, live, left }
+    }
+
+    /// Forgets the states that the files hold now. A state whose file did not write waits for the
+    /// next save. Returns the players for `SaveToFile`.
+    pub(crate) fn finish(self, outcome: &Outcome) -> (Arc<Server>, Vec<Arc<Player>>) {
+        let mut written = self.live;
+        written.retain(|player| outcome.has_file(&player.gameprofile.id));
+        let mut waiting = lock(&self.server.player_data_storage.left);
+        for left in self.left {
+            let id = left.player.gameprofile.id;
+            if !outcome.has_file(&id) {
+                continue;
+            }
+            let is_newest = waiting
+                .get(&id)
+                .is_some_and(|newest| Arc::ptr_eq(newest, &left));
+            if is_newest && outcome.has_advancements(&id) {
+                waiting.remove(&id);
+            }
+            let is_live = written.iter().any(|player| player.gameprofile.id == id);
+            if !is_live && !left.announced.swap(true, Ordering::AcqRel) {
+                written.push(left.player.clone());
+            }
+        }
+        drop(waiting);
+        (self.server, written)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl ServerPlayerData {
@@ -25,29 +106,26 @@ impl ServerPlayerData {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             file_rides: Arc::default(),
+            present: Mutex::default(),
+            left: Mutex::default(),
         }
     }
 
-    /// Handles a player leaving the server.
-    ///
-    /// This function saves player data when they disconnect.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player who left.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
-    pub async fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        player
-            .player_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(player.as_ref());
-        player.on_handled_screen_closed();
-
-        self.extract_data_and_save_player(player).await
+    /// Ends the leave of a player that is out of its world: its screens close, and its state waits
+    /// for the next save.
+    pub fn handle_player_leave(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
+        server.saves.step(|| {
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .on_closed(player.as_ref());
+            player.on_handled_screen_closed();
+        });
+        if player.client.should_persist_player_data() && self.storage.is_save_enabled() {
+            server.saves.park(server, player)?;
+        }
+        Ok(())
     }
 
     /// The directory of the player data files.
@@ -70,38 +148,61 @@ impl ServerPlayerData {
         }
     }
 
-    /// The online players that a save writes: the data and the advancements, as the configuration
-    /// asks for each.
-    pub(crate) fn saved_players(server: &Server) -> Vec<Arc<Player>> {
-        let mut players = server.get_all_players();
-        for leaving in server.leaving_players() {
-            if !players.iter().any(|player| Arc::ptr_eq(player, &leaving)) {
-                players.push(leaving);
+    /// The player is in a world for the first time: from now on the saves write it.
+    pub(crate) fn enter(&self, player: &Arc<Player>) {
+        let mut present = lock(&self.present);
+        if !present.iter().any(|other| Arc::ptr_eq(other, player)) {
+            present.push(player.clone());
+        }
+    }
+
+    pub(crate) fn leave(&self, player: &Player) {
+        lock(&self.present).retain(|other| !std::ptr::eq(other.as_ref(), player));
+    }
+
+    /// Called in a pass, so a save sees the player once.
+    pub(crate) fn park(&self, state: LeftPlayer) {
+        self.leave(&state.player);
+        let id = state.player.gameprofile.id;
+        lock(&self.left).insert(id, Arc::new(state));
+    }
+
+    /// The players whose state is live, wherever they are, and the states that wait.
+    pub(crate) fn players_of_save(
+        &self,
+        server: &Server,
+    ) -> (Vec<Arc<Player>>, Vec<Arc<LeftPlayer>>) {
+        let left: Vec<_> = lock(&self.left).values().cloned().collect();
+        let mut live = lock(&self.present).clone();
+        for player in server.get_all_players() {
+            if !live.iter().any(|other| Arc::ptr_eq(other, &player)) {
+                live.push(player);
             }
         }
-        players.retain(|player| player.client.should_persist_player_data());
-        players
+        live.retain(|player| !left.iter().any(|left| Arc::ptr_eq(&left.player, player)));
+        (live, left)
     }
 
-    /// Saves all online players at the end of the tick, with the chunks that change with them.
-    #[cfg(test)]
-    pub(crate) fn save_players(server: &Arc<Server>) -> Option<tokio::task::JoinHandle<()>> {
-        let players = Self::saved_players(server);
-        if players.is_empty() {
-            return None;
-        }
-        let request = Request::of_players(server, players);
-        let saves = server.saves.clone();
-        Some(server.runtime.spawn(async move {
-            saves.save(request).await;
-        }))
+    /// The advancements of a player that left, while they wait for a save.
+    pub(crate) fn waiting_advancements(&self, uuid: &Uuid) -> Option<AdvancementsCopy> {
+        let left = lock(&self.left).get(uuid).cloned()?;
+        left.advancements.clone().ok().flatten()
     }
 
-    /// Loads the data of a player, `None` for a new player.
+    /// Loads the data of a player, `None` for a new player: the state that waits since its last
+    /// leave, or its file.
     ///
     /// After an error the player must not play: it would get default data. The storage logged the
     /// path. [`PlayerDataError::Io`] can pass, any other error stays until an administrator acts.
-    pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+    pub fn load_data(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let left = lock(&self.left).get(uuid).cloned();
+        if let Some(left) = left {
+            // A mod reads its own file next, so it has to be as new as the state.
+            if !left.announced.swap(true, Ordering::AcqRel) {
+                self.fire_save_to_file(&left.player);
+            }
+            return Ok(Some(left.data.clone()));
+        }
         let (found, data) = self.storage.load_player_data(uuid)?;
         if let Some(ride) = data.get_compound("RootVehicle").map(ride_uuids)
             && !ride.is_empty()
@@ -109,38 +210,6 @@ impl ServerPlayerData {
             self.file_rides.entry(*uuid).or_insert(ride);
         }
         Ok(found.then_some(data))
-    }
-
-    /// Extracts and saves data from a player.
-    ///
-    /// This function extracts NBT data from a player and saves it to disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player to extract and save data for.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
-    pub async fn extract_data_and_save_player(
-        &self,
-        player: &Arc<Player>,
-    ) -> Result<(), PlayerDataError> {
-        if !player.client.should_persist_player_data() {
-            return Ok(());
-        }
-
-        let Some(server) = player.world().server.upgrade() else {
-            return Ok(());
-        };
-        let request = Request::of_players(&server, vec![player.clone()]);
-        let mut outcome = server.saves.save(request).await;
-        outcome.take_error(player)?;
-        self.fire_save_to_file(player);
-        // The write logged what else failed.
-        outcome
-            .advancements_of(player)
-            .map_err(PlayerDataError::Nbt)
     }
 }
 

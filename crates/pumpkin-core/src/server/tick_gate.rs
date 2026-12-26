@@ -29,6 +29,11 @@ impl Drop for InsideMark {
     }
 }
 
+/// Whether this thread holds the gate of a server.
+pub fn is_inside_gate() -> bool {
+    INSIDE.get()
+}
+
 impl Server {
     /// Whether the current thread already belongs to a tick or to a call between two ticks: a
     /// command block, a function, an event handler. Such a caller must not wait for the gate.

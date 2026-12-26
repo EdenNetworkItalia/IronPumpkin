@@ -22,6 +22,7 @@ use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRa
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
 use crate::server::{Server, ticker::Ticker};
+use crate::world::snapshot::Wait;
 use plugin::server::server_lifecycle::{
     GameShuttingDownEvent, ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent,
 };
@@ -657,7 +658,7 @@ impl PumpkinServer {
 
         // Vanilla `stopServer` saves the players here. With the worlds, a kill during the stop finds
         // one moment on the disk.
-        if let Err(e) = self.server.save_everything(true).await.result() {
+        if let Err(e) = self.server.save_everything(Wait::ForTick).await.result() {
             error!("Error saving the server during shutdown: {e}");
         }
 

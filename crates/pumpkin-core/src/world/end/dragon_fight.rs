@@ -90,7 +90,6 @@ pub struct DragonFight {
 
     // ── Transient counters & testing flags ────────────────────────────────────
     check_saved_arena: bool,
-    pub(in crate::world) arena_revision: u64,
     pub(in crate::world) arena_updates: usize,
     pub skip_arena_loaded_check: bool,
     pub alive_crystals: i32,
@@ -115,7 +114,6 @@ pub(crate) struct ArenaUpdate<'a>(&'a Mutex<DragonFight>);
 impl<'a> ArenaUpdate<'a> {
     const fn begin(mutex: &'a Mutex<DragonFight>, fight: &mut DragonFight) -> Self {
         fight.arena_updates += 1;
-        fight.arena_revision += 1;
         Self(mutex)
     }
 }
@@ -162,7 +160,6 @@ impl DragonFight {
             gateways,
             respawn_crystals: Vec::new(),
             check_saved_arena: false,
-            arena_revision: 0,
             arena_updates: 0,
             skip_arena_loaded_check: false,
             alive_crystals: 0,
@@ -1010,7 +1007,7 @@ impl DragonFight {
         let Some(stage) = fight.respawn_stage else {
             return;
         };
-        if fight.arena_updates != 0 || world.has_unwritten_snapshot() {
+        if fight.arena_updates != 0 {
             return;
         }
         let time = fight.respawn_time;

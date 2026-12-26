@@ -303,6 +303,7 @@ pub enum AdvancementDataError {
 }
 
 /// The progress of one moment, for its write.
+#[derive(Clone)]
 pub struct AdvancementsCopy {
     path: PathBuf,
     records: BTreeMap<Identifier, disk::Progress>,
@@ -522,9 +523,18 @@ impl PlayerAdvancement {
                 return Err(error);
             }
         };
-        self.load_failed = false;
         mark_readable(&self.path);
+        self.use_records(loaded_data);
+        Ok(())
+    }
 
+    /// Takes the progress that waits since the last leave of the player.
+    pub(crate) fn load_copy(&mut self, copy: AdvancementsCopy) {
+        self.use_records(copy.records);
+    }
+
+    fn use_records(&mut self, loaded_data: BTreeMap<Identifier, disk::Progress>) {
+        self.load_failed = false;
         self.progress.clear();
         self.unloaded_progress.clear();
         for (id, mut record) in loaded_data {
@@ -550,7 +560,6 @@ impl PlayerAdvancement {
             }
         }
         self.register_all_listeners();
-        Ok(())
     }
 
     fn mark_for_visibility_update(&mut self, advancement: &'static Advancement) {

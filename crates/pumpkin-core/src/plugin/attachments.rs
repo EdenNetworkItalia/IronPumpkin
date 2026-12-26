@@ -31,6 +31,10 @@ pub use crate::world::snapshot::SaveJob;
 use crate::{block::entities::BlockEntity, entity::Entity, entity::player::Player, world::World};
 
 /// The attachment host of `ironpumpkin-mods`.
+///
+/// The writes and the copies run inside the snapshot of a save, on the thread of the tick. A save, a
+/// world unload or a leave that they wait for never starts, so `Server::save_all` and
+/// `Server::unload_world` return an error there.
 pub trait AttachmentHooks: Send + Sync {
     /// Writes the attachments of `entity` into its NBT.
     ///
