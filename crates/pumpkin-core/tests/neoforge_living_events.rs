@@ -377,6 +377,14 @@ fn cancel_living_entity_use_item_event_start() {
     );
 }
 
+/// Starts to eat a bread. `LivingEntity.updatingUsingItem` stops the use of an item that is not in
+/// the hand.
+fn eat_bread(entity: &Arc<dyn EntityBase>) {
+    let bread = ItemStack::new(1, &Item::BREAD);
+    living(entity).set_item_slot(entity.as_ref(), &EquipmentSlot::MAIN_HAND, bread.clone());
+    living(entity).set_active_hand(Hand::Right, bread, 32);
+}
+
 /// `LivingEntityUseItemEvent.Tick` (`LivingEntityUseItemEventTick`) fires in each tick of a use.
 /// A duration of 0 finishes the use of a consumable in that tick.
 #[test]
@@ -392,7 +400,7 @@ fn change_a_settable_field_living_entity_use_item_event_tick() {
             event.duration = 0;
         }
     });
-    living(&zombie).set_active_hand(Hand::Right, ItemStack::new(1, &Item::BREAD), 32);
+    eat_bread(&zombie);
 
     living(&zombie).tick(zombie.as_ref(), support::server());
 
@@ -1356,7 +1364,7 @@ fn cancel_living_entity_use_item_event_tick() {
             event.set_cancelled(true);
         }
     });
-    living(&zombie).set_active_hand(Hand::Right, ItemStack::new(1, &Item::BREAD), 32);
+    eat_bread(&zombie);
 
     living(&zombie).tick(zombie.as_ref(), support::server());
 

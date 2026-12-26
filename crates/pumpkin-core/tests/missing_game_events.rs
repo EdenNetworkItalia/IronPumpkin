@@ -42,6 +42,7 @@ use pumpkin_data::{
     Block, BlockStateId,
     block_properties::{ChestLikeProperties, ChestType, HorizontalFacing, LecternLikeProperties},
     damage::DamageType,
+    data_component_impl::EquipmentSlot,
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -398,7 +399,10 @@ fn a_consumed_item_emits_eat_or_drink() {
         let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
         let id = pig.get_entity().entity_id;
         let living = pig.get_living_entity().unwrap();
-        living.set_active_hand(Hand::Right, ItemStack::new(1, item), 1);
+        // `LivingEntity.updatingUsingItem` stops the use of an item that is not in the hand.
+        let stack = ItemStack::new(1, item);
+        living.set_item_slot(pig.as_ref(), &EquipmentSlot::MAIN_HAND, stack.clone());
+        living.set_active_hand(Hand::Right, stack, 1);
         let seen = watch(x);
 
         pig.tick(pig.as_ref(), support::server());
