@@ -4,8 +4,14 @@ use super::*;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_data::Block;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::chunk::{ChunkSections, io::FileIO};
-use std::time::{Duration, Instant};
+use pumpkin_world::chunk::{
+    ChunkSections,
+    io::{FileIO, LoadedData},
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 const DEEP: i32 = -128;
 /// The chunk with the lost part, away from the world spawn.
@@ -284,5 +290,107 @@ async fn a_rider_below_the_dimension_joins_without_its_ride() -> TestResult {
     assert!(!file.has("RootVehicle"));
     let saved = file.get_list("Pos").ok_or("no position")?;
     assert_eq!(saved[1].extract_double(), Some(position.y));
+    Ok(())
+}
+
+fn at(kind: &str, uuid: Uuid, y: f64) -> NbtCompound {
+    let mut nbt = record(kind, uuid);
+    nbt.put_list("Pos", [CART.x, y, CART.z].map(NbtTag::Double).to_vec());
+    nbt
+}
+
+async fn unload(server: &Arc<Server>, world: &Arc<World>, pos: Vector2<i32>) {
+    let chunks = std::iter::once(pos).collect();
+    server.saves.unload(world, chunks).await;
+}
+
+/// The root decides for the whole ride, and each entity has one copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ride_across_the_bottom_stays_whole() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let format = ChunkConfig::default();
+    let (server, world) = open(&folder, &format, -64).await?;
+    save_deep_terrain(&world).await?;
+    load(&world).await;
+    let mut seen = Vec::new();
+    for (root_y, rider_y) in [(-100.0, 70.0), (70.0, -100.0)] {
+        unload(&server, &world, FAR).await;
+        let uuids = [Uuid::new_v4(), Uuid::new_v4()];
+        let mut boat = at("minecraft:oak_boat", uuids[0], root_y);
+        let rider = at("minecraft:pig", uuids[1], rider_y);
+        boat.put_list("Passengers", vec![NbtTag::Compound(rider)]);
+        let chunk = world.level.get_entity_chunk(FAR).await;
+        chunk.data.lock().unwrap().push(boat);
+        activate(&world).await;
+        let live = uuids.map(|uuid| live_copies(&world, uuid));
+        server.save_all().await?;
+        let mut saved = [0; 2];
+        for (saved, uuid) in saved.iter_mut().zip(uuids) {
+            *saved = in_arena(&folder, &format, uuid).await?;
+        }
+        seen.push((live, saved));
+    }
+    server.shutdown().await;
+    assert_eq!(seen, [([0; 2], [1; 2]), ([1; 2], [1; 2])]);
+    Ok(())
+}
+
+/// A live entity that an unload saves during its fall is a record of the lost part from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_falling_entity_has_one_copy() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let format = ChunkConfig::default();
+    let (server, world) = open(&folder, &format, -64).await?;
+    save_deep_terrain(&world).await?;
+    load(&world).await;
+    let uuid = Uuid::new_v4();
+    let place = Vector3::new(CART.x, -80.0, CART.z);
+    let pig = load_entity_from_nbt(&at("minecraft:pig", uuid, -80.0), place, &world);
+    assert!(world.spawn_entity(pig.ok_or("no pig")?));
+    let mut seen = vec![live_copies(&world, uuid)];
+    unload(&server, &world, FAR).await;
+    activate(&world).await;
+    seen.push(live_copies(&world, uuid));
+    server.save_all().await?;
+    seen.push(in_arena(&folder, &format, uuid).await?);
+    server.shutdown().await;
+    // Live before the unload, live after the reload, saved.
+    assert_eq!(seen, [1, 0, 1]);
+    Ok(())
+}
+
+/// The chunk that holds the record has no lost part, the chunk of its position has one. The record
+/// stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_in_the_wrong_chunk_stays_inactive() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let format = ChunkConfig::default();
+    let next = Vector2::new(FAR.x + 1, FAR.y);
+    let (server, world) = open(&folder, &format, -64).await?;
+    save_deep_terrain(&world).await?;
+    load(&world).await;
+    world.level.get_or_fetch_chunk(next, |_| ()).await;
+    unload(&server, &world, next).await;
+    let uuid = Uuid::new_v4();
+    let chunk = world.level.get_entity_chunk(next).await;
+    let cart = at("minecraft:chest_minecart", uuid, CART.y);
+    // The chunk of this one is not loaded, and the activation does not load it.
+    let (far_uuid, far_x) = (Uuid::new_v4(), CART.x + 16_000.0);
+    let mut far_cart = at("minecraft:chest_minecart", far_uuid, CART.y);
+    let place = [far_x, CART.y, CART.z].map(NbtTag::Double);
+    far_cart.put_list("Pos", place.to_vec());
+    chunk.data.lock().unwrap().extend([cart, far_cart]);
+    world.activate_entity_chunk(&chunk);
+    let live = [uuid, far_uuid].map(|uuid| live_copies(&world, uuid));
+    let far = Vector2::new(far_x as i32 >> 4, FAR.y);
+    assert!(!world.level.is_chunk_loaded(&far));
+    server.save_all().await?;
+    server.shutdown().await;
+    assert_eq!(live, [0; 2], "live in the void");
+    let (server, world) = open(&folder, &format, -64).await?;
+    let chunk = world.level.get_entity_chunk(next).await;
+    let in_next = [uuid, far_uuid].map(|uuid| count(&chunk.data.lock().unwrap(), uuid));
+    assert_eq!((in_next, in_chunk(&world, uuid).await), ([1; 2], 0));
+    server.shutdown().await;
     Ok(())
 }

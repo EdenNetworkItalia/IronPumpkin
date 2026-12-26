@@ -6572,7 +6572,7 @@ impl World {
             // These entities are in the world, or they left it since the save that added them.
             let snapshot = chunk.take_snapshot(&mut data);
             let mut entity_nbts = crate::content::take_spawnable_records(&mut data);
-            let below = self.take_records_below(pos, &mut entity_nbts);
+            let below = self.take_records_below(&mut entity_nbts);
             if listens {
                 let mut matched = vec![false; fired.len()];
                 let unfired: Vec<NbtCompound> = entity_nbts

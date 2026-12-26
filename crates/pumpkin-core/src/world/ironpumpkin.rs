@@ -438,20 +438,20 @@ impl World {
         }
     }
 
-    /// Takes the records out of `records` whose root stands in the saved part of the chunk below this
+    /// Takes the records out of `records` whose root stands in the saved part of its chunk below this
     /// dimension: the dimension was deeper. They stay in the save, as the blocks around them, and go
-    /// back with [`Self::add_unread_records`]. Without its terrain, a chunk keeps each entity below
-    /// the dimension.
-    pub(super) fn take_records_below(
-        &self,
-        pos: Vector2<i32>,
-        records: &mut Vec<NbtCompound>,
-    ) -> Vec<NbtCompound> {
+    /// back with [`Self::add_unread_records`]. The root can stand in another chunk than the one that
+    /// holds its record. Without the terrain there, each entity below the dimension stays.
+    pub(super) fn take_records_below(&self, records: &mut Vec<NbtCompound>) -> Vec<NbtCompound> {
         let is_below = |record: &mut NbtCompound| {
             record_position(record).is_some_and(|place| {
-                let y = place.y.floor() as i32;
-                let is_saved = |chunk: &Arc<_>| ChunkData::is_below_dimension(chunk, y);
-                y < self.min_y && self.level.read_chunk_sync(&pos, is_saved).unwrap_or(true)
+                let place = BlockPos::floored_v(place);
+                let is_saved = |chunk: &Arc<_>| ChunkData::is_below_dimension(chunk, place.0.y);
+                let saved = || {
+                    self.level
+                        .read_chunk_sync(&place.chunk_position(), is_saved)
+                };
+                place.0.y < self.min_y && saved().unwrap_or(true)
             })
         };
         let mut below: Vec<_> = records.extract_if(.., is_below).collect();
