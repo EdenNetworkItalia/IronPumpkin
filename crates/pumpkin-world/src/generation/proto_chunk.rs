@@ -139,6 +139,12 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     /// it. The full chunk runs the fluid tick of the block, then the `LiquidBlock` tick or
     /// `Block.updateFromNeighbourShapes` (`LevelChunk.postProcessGeneration`).
     fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>);
+    /// Vanilla `Block.updateFromNeighbourShapes` in `StructureTemplate.placeInWorld`, for a block
+    /// whose shape code needs the `World`. World generation has no `World`, so the full chunk
+    /// updates the block from a mark. A live world updates it when the blocks are placed.
+    fn update_placed_shape(&mut self, pos: &Vector3<i32>) {
+        self.mark_pos_for_post_processing(pos);
+    }
     /// Vanilla `Feature.markAboveForPostProcessing`: marks the blocks above `pos` up to the
     /// first block that is not air.
     fn mark_above_for_post_processing(&mut self, pos: &Vector3<i32>) {

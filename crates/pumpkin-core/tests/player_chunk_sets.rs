@@ -84,6 +84,23 @@ fn wait_until_loaded(chunks: &[Vector2<i32>]) {
     });
 }
 
+/// Waits until `chunks` tick. Vanilla `ChunkMap.prepareTickingChunk`: a chunk starts to tick when
+/// its neighbours are loaded and its post-processing marks ran.
+fn wait_until_ticking(chunks: &[Vector2<i32>]) {
+    wait_until("the marks of the chunks did not run", |world| {
+        chunks.iter().all(|chunk| {
+            world
+                .level
+                .read_chunk_sync(chunk, |chunk| {
+                    chunk.post_processing.lock().unwrap().is_empty()
+                })
+                .unwrap_or(false)
+        })
+    });
+    // A chunk without marks can be in the map before its load notice.
+    world().update_active_chunks();
+}
+
 /// Moves `player` to the center of chunk `chunk` and updates its chunk tickets.
 fn teleport(player: &Arc<Player>, chunk: Vector2<i32>) {
     let entity = player.get_entity();
@@ -188,8 +205,7 @@ fn a_forced_chunk_without_a_player_gains_no_inhabited_time() {
     let world = world();
     let chunk = Vector2::new(40, 40);
     world.set_chunk_forced(chunk, true);
-    wait_until_loaded(&[chunk]);
-    world.update_active_chunks();
+    wait_until_ticking(&[chunk]);
     assert!(world.active_chunks.read().unwrap().contains(&chunk));
     let data = world.level.loaded_chunks.get(&chunk).unwrap().clone();
     let before = data.inhabited_time.load(Relaxed);
@@ -209,7 +225,7 @@ fn a_chunk_near_a_player_gains_inhabited_time_each_tick() {
     let player = player("Inhabitant", 10);
     let center = player.get_entity().chunk_pos.load();
     let near = center.add_raw(2, -1);
-    wait_until_loaded(&[center, near]);
+    wait_until_ticking(&[near]);
     let data = world.level.loaded_chunks.get(&near).unwrap().clone();
     let before = data.inhabited_time.load(Relaxed);
 
@@ -228,8 +244,7 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
     let world = world();
     let chunk = Vector2::new(44, 44);
     world.set_chunk_forced(chunk, true);
-    wait_until_loaded(&[chunk]);
-    world.update_active_chunks();
+    wait_until_ticking(&[chunk]);
     assert!(world.active_chunks.read().unwrap().contains(&chunk));
     assert!(!is_spawning_chunk(&world, chunk));
 
@@ -246,7 +261,7 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
     let candidates: Vec<_> = (-8..=8)
         .flat_map(|dx| (-8..=8).map(move |dz| center.add_raw(dx, dz)))
         .collect();
-    wait_until_loaded(&candidates);
+    wait_until_ticking(&candidates);
     let spawning_in_range = {
         let active = world.active_chunks.read().unwrap().clone();
         world
@@ -369,7 +384,7 @@ fn the_spawning_chunks_are_the_candidates_near_a_player_or_with_forced_natural_s
     let near = center.add_raw(5, 0);
     let far_candidate = center.add_raw(8, 8);
     let outside = center.add_raw(9, 0);
-    wait_until_loaded(&[center, near, far_candidate, outside]);
+    wait_until_ticking(&[center, near, far_candidate, outside]);
     let active = world.active_chunks.read().unwrap().clone();
     assert!(active.contains(&far_candidate) && active.contains(&outside));
 
@@ -856,7 +871,7 @@ fn a_player_that_moved_since_the_last_update_leaves_no_spawning_chunk() {
     let player = player("Runner", 10);
     let old = Vector2::new(-900, -900);
     teleport(&player, old);
-    wait_until_loaded(&[old]);
+    wait_until_ticking(&[old]);
     assert!(is_spawning_chunk(&world, old));
 
     // The move does not reach `update_active_chunks`: the candidates and the ticket stay.
@@ -982,7 +997,7 @@ fn the_spawning_chunks_match_the_vanilla_128_block_scan() {
             (-8..=8).flat_map(move |dx| (-8..=8).map(move |dz| center.add_raw(dx, dz)))
         })
         .collect();
-    wait_until_loaded(&candidates);
+    wait_until_ticking(&candidates);
 
     for (offset_x, offset_z) in [
         (0.001, 0.001),

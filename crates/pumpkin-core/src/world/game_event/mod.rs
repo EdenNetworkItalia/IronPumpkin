@@ -235,6 +235,16 @@ impl World {
         }
         let slot = ((pos.x & 3) + 4 * (pos.y & 3)) as usize;
         let Some(snapshot) = self.level.read_chunk_sync(&pos, |chunk| {
+            // Vanilla `LevelChunk.postProcessGeneration` makes the saved listeners of a generated
+            // chunk after its marks ran.
+            if !chunk
+                .post_processing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+            {
+                return None;
+            }
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
             let seen = PROMOTED.with_borrow(|entries| {
                 let (previous, version) = &entries[slot];

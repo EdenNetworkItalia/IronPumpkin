@@ -20,7 +20,8 @@ use pumpkin_world::{
     tick::TickPriority,
     world::{BlockAccessor, BlockFlags},
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+use tracing::debug;
 
 use crate::block::entities::block_entity_from_nbt;
 use crate::entity::r#type::load_static_entity_from_nbt;
@@ -35,8 +36,7 @@ pub struct WorldGenerationCache {
     entities: Vec<NbtCompound>,
     block_ticks: Vec<(BlockPos, &'static Block, u8)>,
     fluid_ticks: Vec<(BlockPos, &'static Fluid, u8)>,
-    post_processing: Vec<BlockPos>,
-    marked: FxHashSet<BlockPos>,
+    shape_updates: Vec<BlockPos>,
 }
 
 impl WorldGenerationCache {
@@ -53,8 +53,7 @@ impl WorldGenerationCache {
             entities: Vec::new(),
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
-            post_processing: Vec::new(),
-            marked: FxHashSet::default(),
+            shape_updates: Vec::new(),
         }
     }
 
@@ -101,8 +100,13 @@ impl WorldGenerationCache {
                 self.world.add_block_entity(block_entity);
             }
         }
-        // A live world has no full chunk step: the marks run after the blocks are placed.
-        self.world.run_post_processing(&self.post_processing);
+        for pos in &self.shape_updates {
+            // Vanilla `StructureTemplate.placeInWorld`: `updateMode & -2 | 16`.
+            self.world.apply_neighbour_shapes(
+                pos,
+                BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
+            );
+        }
         for (pos, block, delay) in self.block_ticks {
             self.world
                 .schedule_block_tick(block, pos, delay, TickPriority::Normal);
@@ -216,11 +220,13 @@ impl GenerationCache for WorldGenerationCache {
         self.fluid_ticks.push((BlockPos(*pos), fluid, delay));
     }
 
+    /// Vanilla `ChunkAccess.markPosForPostProcessing`: a loaded chunk drops the mark.
     fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
-        let pos = BlockPos(*pos);
-        if self.marked.insert(pos) {
-            self.post_processing.push(pos);
-        }
+        debug!("dropped the post-processing mark at {pos:?} of a loaded chunk");
+    }
+
+    fn update_placed_shape(&mut self, pos: &Vector3<i32>) {
+        self.shape_updates.push(BlockPos(*pos));
     }
 
     fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
@@ -275,26 +281,60 @@ impl GenerationCache for WorldGenerationCache {
 
 #[cfg(test)]
 mod tests {
-    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-    use pumpkin_world::generation::proto_chunk::GenerationCache;
+    use std::sync::Arc;
+
+    use pumpkin_data::{Block, block_properties::OakFenceLikeProperties};
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use pumpkin_world::{chunk::ChunkData, generation::proto_chunk::GenerationCache};
 
     use super::WorldGenerationCache;
+    use crate::world::World;
+
+    const POS: BlockPos = BlockPos::new(8, 64, 8);
+
+    fn loaded_world(folder: &tempfile::TempDir) -> Arc<World> {
+        let world = crate::entity::ai::test_support::world(folder);
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        world
+    }
 
     #[tokio::test]
-    async fn a_position_is_marked_once_in_mark_order() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_loaded_chunk_drops_a_post_processing_mark() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Vanilla `ChunkAccess.markPosForPostProcessing` logs a warning in a `LevelChunk`. So
+        // the water waits for its scheduled fluid tick.
         let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let mut cache = WorldGenerationCache::new(world.clone(), &BlockPos::new(0, 64, 0));
-        for pos in [
-            Vector3::new(1, 64, 1),
-            Vector3::new(0, 64, 0),
-            Vector3::new(1, 64, 1),
-        ] {
-            cache.mark_pos_for_post_processing(&pos);
-        }
-        let marks = cache.post_processing.clone();
+        let world = loaded_world(&folder);
+        let mut cache = WorldGenerationCache::new(world.clone(), &POS);
+        GenerationCache::set_block_state(&mut cache, &POS.0, Block::WATER.default_state);
+        cache.mark_pos_for_post_processing(&POS.0);
+        cache.apply();
+        let (placed, below) = (world.get_block(&POS), world.get_block(&POS.down()));
         world.level.shutdown().await;
-        assert_eq!(marks, [BlockPos::new(1, 64, 1), BlockPos::new(0, 64, 0)]);
+        assert_eq!(placed.id, Block::WATER.id);
+        assert_eq!(below.id, Block::AIR.id, "the water flowed at the placement");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_template_block_in_a_loaded_chunk_gets_its_shape()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `StructureTemplate.placeInWorld` runs `Block.updateFromNeighbourShapes` on each
+        // block that it placed, also in a loaded chunk.
+        let folder = tempfile::tempdir()?;
+        let world = loaded_world(&folder);
+        world
+            .level
+            .set_block_state(&POS.east(), Block::STONE.default_state.id);
+        let mut cache = WorldGenerationCache::new(world.clone(), &POS);
+        GenerationCache::set_block_state(&mut cache, &POS.0, Block::OAK_FENCE.default_state);
+        cache.update_placed_shape(&POS.0);
+        cache.apply();
+        let fence = OakFenceLikeProperties::from_state_id(world.get_block_state_id(&POS));
+        world.level.shutdown().await;
+        assert!(fence.east && !fence.west);
         Ok(())
     }
 }
