@@ -853,8 +853,8 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             }
         }
         let start = std::time::Instant::now();
-        let leaves: Vec<_> = players
-            .drain(..)
+        let leaves: Vec<_> = std::mem::take(&mut players)
+            .into_iter()
             .map(|player| {
                 let server = server.clone();
                 tokio::spawn(async move {
