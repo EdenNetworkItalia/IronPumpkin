@@ -8,8 +8,7 @@ use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
-use crate::chunk::{ChunkData, io::Dirtiable};
-use crate::level::{ChunkSaveHook, Level, LoadedChunkChange, SyncChunk};
+use crate::level::{Level, LoadedChunkChange, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -137,17 +136,14 @@ pub struct GenerationSchedule {
     generation_pool: Arc<rayon::ThreadPool>,
 }
 
-/// Puts the live state of a chunk into it for its last save. Returns whether there is something to
-/// save, and marks the chunk then: the writer looks for the mark.
-fn prepare_save(hook: Option<&dyn ChunkSaveHook>, chunk: &ChunkData, unloading: bool) -> bool {
-    let changed = hook.map_or_else(
-        || chunk.take_dirty(),
-        |hook| hook.before_chunk_save(chunk, unloading),
-    );
-    if changed {
-        chunk.mark_dirty(true);
+/// Whether the generation of a proto chunk has something to save.
+fn has_progress(chunk: &Chunk) -> bool {
+    match chunk {
+        Chunk::Level(_) => true,
+        Chunk::Proto(proto) => {
+            !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+        }
     }
-    changed
 }
 
 impl GenerationSchedule {
@@ -1016,20 +1012,16 @@ impl GenerationSchedule {
     }
 
     fn process_unload_queue(&mut self, level: &Level) {
-        // Vanilla `ChunkMap.tick`: no chunk unloads while `/save-off` holds the region files. The
-        // next `hold_unloads` must not wait for the chunks that stay.
-        if self.unload_chunks.is_empty() || !level.may_unload() {
+        if self.unload_chunks.is_empty() {
             level.finish_unload_pass();
             return;
         }
 
-        let hook = level.chunk_save_hook();
         let mut deferred = false;
 
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
-        let mut chunks = Vec::with_capacity(unload_chunks.len());
-        let mut clean = Vec::new();
+        let mut protos = Vec::new();
         for pos in unload_chunks {
             let Some(mut holder) = self.chunk_map.remove(&pos) else {
                 continue;
@@ -1072,103 +1064,48 @@ impl GenerationSchedule {
             self.graph.drop_edge_chain(holder.occupied_by);
             holder.occupied_by = EdgeKey::null();
 
-            // Register the write before the chunk disappears from snapshots.
-            if holder.chunk.is_some() {
-                let mut pending = self
-                    .io_lock
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *pending.entry(pos).or_default() += 1;
-            }
-            if holder.public {
-                self.unpublish_chunk(pos);
-                holder.public = false;
-            }
-
-            if let Some(chunk) = holder.chunk {
-                let dirty = match &chunk {
-                    Chunk::Level(chunk) => prepare_save(hook.as_deref(), chunk, true),
-                    Chunk::Proto(proto) => {
-                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+            // No tick and no command runs between the look at the holds and the save of the block
+            // entities: they are in the world, or in the copy that waits.
+            match holder.chunk {
+                Some(Chunk::Level(chunk)) => level.park_unloaded(&chunk, || {
+                    if holder.public {
+                        self.unpublish_chunk(pos);
                     }
-                };
-                // No tick and no command runs between the look at the holds and the save of the
-                // block entities: they are in the world, or in the save.
-                drop(finishing);
-                if dirty {
-                    chunks.push((pos, chunk));
-                } else {
-                    clean.push(pos);
+                }),
+                Some(chunk @ Chunk::Proto(_)) => {
+                    if holder.public {
+                        self.unpublish_chunk(pos);
+                    }
+                    if has_progress(&chunk) {
+                        protos.push((pos, chunk));
+                    }
                 }
+                None => {}
             }
+            drop(finishing);
         }
         if !deferred {
             level.finish_unload_pass();
         }
-        if !clean.is_empty() {
-            super::worker_logic::release_chunk_writes(&self.io_lock, clean);
-        }
-        if chunks.is_empty() {
-            return;
-        }
-        if let Err(e) = self.io_write.blocking_send(chunks) {
-            super::worker_logic::release_chunk_writes(
-                &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
-            );
-            error!(
-                "Failed to send chunks to io write thread during save (may have shut down): {:?}",
-                e
-            );
-        }
+        self.park_protos(protos);
     }
 
-    /// Saves the chunks that changed since the last save of the world, and the proto chunks. The
-    /// chunk system ends after it.
-    fn save_all_chunk(&mut self, level: &Level) {
-        let mut chunks = Vec::with_capacity(self.chunk_map.len());
-        let hook = level.chunk_save_hook();
-
-        for (pos, holder) in &mut self.chunk_map {
-            if let Some(chunk) = &holder.chunk {
-                let should_save = match chunk {
-                    Chunk::Level(chunk) => prepare_save(hook.as_deref(), chunk, false),
-                    Chunk::Proto(proto) => {
-                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
-                    }
-                };
-
-                if should_save {
-                    let chunk_to_save = match chunk {
-                        Chunk::Level(sync_chunk) => Chunk::Level(sync_chunk.clone()),
-                        Chunk::Proto(_) => holder.chunk.take().expect("proto chunk exists"),
-                    };
-                    chunks.push((*pos, chunk_to_save));
-                }
-            }
-        }
-
+    /// Lets the chunks of an unfinished generation wait for the next save. A load waits until they
+    /// do.
+    fn park_protos(&self, chunks: Vec<(ChunkPos, Chunk)>) {
         if chunks.is_empty() {
             return;
         }
-
-        info!(
-            "Saving {} chunks (collected from {} holders)...",
-            chunks.len(),
-            self.chunk_map.len()
-        );
-
-        let mut data = self
-            .io_lock
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pos, _) in &chunks {
-            *data.entry(*pos).or_insert(0) += 1;
+        {
+            let mut pending = self
+                .io_lock
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (pos, _) in &chunks {
+                *pending.entry(*pos).or_default() += 1;
+            }
         }
-        drop(data);
-
         if let Err(e) = self.io_write.blocking_send(chunks) {
             super::worker_logic::release_chunk_writes(
                 &self.io_lock,
@@ -1176,6 +1113,23 @@ impl GenerationSchedule {
             );
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
+    }
+
+    /// Queues the chunks that changed since the last save of the world, and the proto chunks. The
+    /// level writes them when the chunk system has ended.
+    fn save_all_chunk(&mut self, level: &Level) {
+        let (mut chunks, mut protos) = (Vec::new(), Vec::new());
+        for (pos, holder) in &mut self.chunk_map {
+            match &holder.chunk {
+                Some(Chunk::Level(chunk)) => chunks.push(chunk.clone()),
+                Some(chunk) if has_progress(chunk) => {
+                    protos.extend(holder.chunk.take().map(|chunk| (*pos, chunk)));
+                }
+                _ => {}
+            }
+        }
+        drop(level.queue_terrain(&chunks, false));
+        self.park_protos(protos);
     }
 
     fn park_stage(

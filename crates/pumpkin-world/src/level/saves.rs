@@ -1,13 +1,13 @@
 //! The terrain of a save. The copies of the changed chunks are taken at one moment, and the region
-//! files get them later.
+//! files get them later. The chunks that unload between two saves wait here for the next one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::{
-    Arc, ChunkSaver, ChunkStatus, Dirtiable, FileIO, FxHashMap, Level, Ordering, SyncChunk,
-    Vector2, error, run_cpu,
+    Arc, ChunkSaver, ChunkStatus, Dirtiable, FileIO, FxHashMap, Level, SyncChunk, Vector2, error,
+    run_cpu,
 };
-use crate::chunk::ChunkWritingError;
+use crate::chunk::{ChunkData, ChunkWritingError};
 use rayon::prelude::*;
 
 /// The chunk copies of one save, for [`Level::write_terrain`]. A save that ends without the write,
@@ -21,13 +21,6 @@ pub struct QueuedTerrain {
 }
 
 impl QueuedTerrain {
-    /// Adds the copies of a later save of the same level.
-    pub fn extend(&mut self, mut later: Self) {
-        self.copies.append(&mut later.copies);
-        self.saver = self.saver.take().or_else(|| later.saver.take());
-        self.failed += later.failed;
-    }
-
     /// The copied chunks.
     pub fn positions(&self) -> impl Iterator<Item = Vector2<i32>> {
         self.copies.iter().map(|(pos, _)| *pos)
@@ -43,71 +36,101 @@ impl Drop for QueuedTerrain {
 }
 
 impl Level {
-    /// Whether chunks may unload: not while `/save-off` holds the region files, unless the level
-    /// closes.
-    pub(crate) fn may_unload(&self) -> bool {
-        self.save_enabled.load(Ordering::Relaxed)
-            || self.shut_down_chunk_system.load(Ordering::Relaxed)
+    fn lock_waiting(&self) -> std::sync::MutexGuard<'_, Vec<(Vector2<i32>, SyncChunk)>> {
+        self.waiting_terrain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Copies those of `chunks` that changed since their last save, and queues the copies. From now
-    /// on a load finds them. The region files get them with [`Self::write_terrain`]: a save writes
-    /// other files first. With `parallel` the copies use the Rayon pool of the caller.
+    /// How many copies of unloaded chunks wait for the next save.
+    pub fn waiting_chunks(&self) -> usize {
+        self.lock_waiting().len()
+    }
+
+    /// The copy of a chunk with changes, and its live block entities in it. `Err` after a panic: the
+    /// code of a mod writes attachments.
+    fn copy_changed(&self, chunk: &ChunkData, unloading: bool) -> Result<Option<SyncChunk>, ()> {
+        let hook = self.chunk_save_hook();
+        catch_unwind(AssertUnwindSafe(|| {
+            let changed = hook.as_ref().map_or_else(
+                || chunk.take_dirty(),
+                |hook| hook.before_chunk_save(chunk, unloading),
+            );
+            changed.then(|| Arc::new(chunk.copy_for_save()))
+        }))
+        .map_err(|_| {
+            chunk.mark_dirty(true);
+            error!("Chunk ({}, {}) panicked in its save", chunk.x, chunk.z);
+        })
+    }
+
+    /// Unloads a full chunk: `unpublish` takes it out of the loaded chunks, and its changes wait for
+    /// the next save. A save finds the chunk in one of both places, and a load reads the newest copy.
+    pub(crate) fn park_unloaded(&self, chunk: &SyncChunk, unpublish: impl FnOnce()) {
+        let mut waiting = self.lock_waiting();
+        unpublish();
+        // The chunk itself waits after a panic: its write is tried again.
+        let copy = self
+            .copy_changed(chunk, true)
+            .unwrap_or_else(|()| Some(chunk.clone()));
+        if let Some(copy) = copy {
+            self.park(&mut waiting, vec![(Vector2::new(chunk.x, chunk.z), copy)]);
+        }
+    }
+
+    /// The chunks of an unfinished generation wait for the next save too.
+    pub(crate) fn park_generated(&self, chunks: Vec<(Vector2<i32>, SyncChunk)>) {
+        self.park(&mut self.lock_waiting(), chunks);
+    }
+
+    fn park(
+        &self,
+        waiting: &mut Vec<(Vector2<i32>, SyncChunk)>,
+        chunks: Vec<(Vector2<i32>, SyncChunk)>,
+    ) {
+        self.chunk_saver.queue_held(&self.level_folder, &chunks);
+        waiting.extend(chunks);
+    }
+
+    /// Copies those of `chunks` that changed since their last save, and queues the copies with the
+    /// ones of the unloaded chunks. From now on a load finds them. The region files get them with
+    /// [`Self::write_terrain`]: a save writes other files first. With `parallel` the copies use the
+    /// Rayon pool of the caller.
     #[must_use]
     pub fn queue_terrain(&self, chunks: &[SyncChunk], parallel: bool) -> QueuedTerrain {
-        let hook = self.chunk_save_hook();
-        let copy = |chunk: &SyncChunk| {
-            // The code of a mod writes attachments.
-            catch_unwind(AssertUnwindSafe(|| {
-                let changed = hook.as_ref().map_or_else(
-                    || chunk.take_dirty(),
-                    |hook| hook.before_chunk_save(chunk, false),
-                );
-                changed.then(|| Arc::new(chunk.copy_for_save()))
-            }))
-            .map_err(|_| {
-                chunk.mark_dirty(true);
-                error!("Chunk ({}, {}) panicked in its save", chunk.x, chunk.z);
-            })
-        };
         // From the copy to the queue, so that the newest copy is the last one there.
-        let _order = self
-            .terrain_copies
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waiting = self.lock_waiting();
+        let copy = |chunk: &SyncChunk| self.copy_changed(chunk, false);
         let copied: Vec<_> = if parallel {
             chunks.par_iter().map(copy).collect()
         } else {
             chunks.iter().map(copy).collect()
         };
         let mut terrain = QueuedTerrain {
-            copies: Vec::new(),
+            copies: std::mem::take(&mut *waiting),
             saver: Some(self.chunk_saver.clone()),
             failed: 0,
         };
+        let mut copies = Vec::new();
         for copied in copied {
             match copied {
-                Ok(Some(copy)) => terrain.copies.push((Vector2::new(copy.x, copy.z), copy)),
+                Ok(Some(copy)) => copies.push((Vector2::new(copy.x, copy.z), copy)),
                 Ok(None) => {}
                 Err(()) => terrain.failed += 1,
             }
         }
-        self.chunk_saver
-            .queue_held(&self.level_folder, &terrain.copies);
+        self.chunk_saver.queue_held(&self.level_folder, &copies);
+        terrain.copies.extend(copies);
         terrain
     }
 
-    /// Writes the copies of a save to the region files, which are on the disk when it returns. With
-    /// `all`, also what earlier saves could not write.
-    pub async fn write_terrain(
-        &self,
-        terrain: QueuedTerrain,
-        all: bool,
-    ) -> Result<(), ChunkWritingError> {
+    /// Writes the copies of a save to the region files, and what earlier saves could not write. They
+    /// are on the disk when it returns.
+    pub async fn write_terrain(&self, terrain: QueuedTerrain) -> Result<(), ChunkWritingError> {
         let positions: Vec<_> = terrain.positions().collect();
         self.fill_block_biomes(&terrain.copies).await;
         self.chunk_saver.release(&terrain.copies);
-        self.chunk_saver.sync_regions(&positions, all).await?;
+        self.chunk_saver.sync_regions(&positions, true).await?;
         if terrain.failed > 0 {
             let failed = format!("{} chunks panicked in their save", terrain.failed);
             return Err(ChunkWritingError::ChunkSerializingError(failed));
@@ -147,8 +170,7 @@ impl Level {
         }
     }
 
-    /// Every save of terrain that is not a [`QueuedTerrain`] goes through here.
-    pub(crate) async fn save_terrain(
+    pub(super) async fn save_terrain(
         &self,
         chunks: Vec<(Vector2<i32>, SyncChunk)>,
     ) -> Result<(), ChunkWritingError> {
@@ -156,5 +178,12 @@ impl Level {
         self.chunk_saver
             .save_chunks(&self.level_folder, chunks)
             .await
+    }
+
+    /// Writes the chunks at once. Only for tests: a server writes chunks with a whole save.
+    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
+        if let Err(error) = self.save_terrain(chunks_to_write).await {
+            error!("Failed writing Chunk to disk {error}");
+        }
     }
 }

@@ -1189,18 +1189,27 @@ impl PoiStorage {
         write_files(files, result, |region, ok| self.written(region, ok))
     }
 
-    /// [`Self::save_all`] for a storage that the tick thread locks: the files are written without
-    /// that lock.
+    /// Copies the regions that changed. The result writes them, without the lock of the storage.
+    /// Write the copies in the order in which they were taken.
+    pub fn copy_changed(
+        storage: &Mutex<Self>,
+    ) -> impl FnOnce(&Mutex<Self>) -> std::io::Result<()> + Send + use<> {
+        let (files, result) = lock(storage).take_files();
+        move |storage| {
+            let saving = lock(storage).saving.clone();
+            let _saving = lock(&saving);
+            write_files(files, result, |region, ok| {
+                lock(storage).written(region, ok);
+            })
+        }
+    }
+
+    /// [`Self::save_all`] for a storage that other threads lock.
     ///
     /// # Errors
     /// See [`Self::save_all`].
     pub fn save_shared(storage: &Mutex<Self>) -> std::io::Result<()> {
-        let saving = lock(storage).saving.clone();
-        let _saving = lock(&saving);
-        let (files, result) = lock(storage).take_files();
-        write_files(files, result, |region, ok| {
-            lock(storage).written(region, ok);
-        })
+        Self::copy_changed(storage)(storage)
     }
 
     /// The files of the regions that changed, and the last failure.

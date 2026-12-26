@@ -1092,13 +1092,13 @@ async fn a_change_during_the_save_of_a_chunk_stays_marked() {
     let terrain = level.queue_terrain(std::slice::from_ref(&chunk), false);
     // After the copy, and before its write.
     set(2);
-    level.write_terrain(terrain, false).await.unwrap();
+    level.write_terrain(terrain).await.unwrap();
     assert!(chunk.is_dirty(), "the write took the mark of the change");
     let saved = level.chunk_saver_read(pos).await;
     assert_eq!(value(&saved), Some(1));
 
     let terrain = level.queue_terrain(std::slice::from_ref(&chunk), false);
-    level.write_terrain(terrain, false).await.unwrap();
+    level.write_terrain(terrain).await.unwrap();
     assert!(!chunk.is_dirty());
     assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
     assert_eq!(
@@ -1124,7 +1124,7 @@ async fn a_queued_chunk_waits_for_its_own_write() {
     };
     let queued = level.queue_terrain(&[chunk(pos, 1)], false);
     let written = level.queue_terrain(&[chunk(other, 2)], false);
-    level.write_terrain(written, false).await.unwrap();
+    level.write_terrain(written).await.unwrap();
     assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(1));
 
     let config = LevelConfig::default();
@@ -1138,7 +1138,7 @@ async fn a_queued_chunk_waits_for_its_own_write() {
         (value(&*before.await), value(&*beside.await)),
         (None, Some(2))
     );
-    level.write_terrain(queued, false).await.unwrap();
+    level.write_terrain(queued).await.unwrap();
     assert_eq!(value(&*reopen().chunk_saver_read(pos).await), Some(1));
 }
 
@@ -1164,10 +1164,10 @@ async fn each_save_writes_its_own_copy_of_a_chunk() {
     let first = copy(1);
     let second = copy(2);
     assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
-    level.write_terrain(first, false).await.unwrap();
+    level.write_terrain(first).await.unwrap();
     assert_eq!(on_disk().await, Some(1));
     assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
-    level.write_terrain(second, false).await.unwrap();
+    level.write_terrain(second).await.unwrap();
     assert_eq!(on_disk().await, Some(2));
 }
 
@@ -1180,7 +1180,7 @@ async fn the_copies_of_a_dropped_save_are_written_later() {
     chunk.custom_data.lock().unwrap().put_int("value", 1);
     drop(level.queue_terrain(&[chunk], false));
     level
-        .write_terrain(level.queue_terrain(&[], false), true)
+        .write_terrain(level.queue_terrain(&[], false))
         .await
         .unwrap();
     let root = folder.path().to_path_buf();
@@ -1218,10 +1218,10 @@ async fn a_failed_older_copy_never_replaces_the_newer_one() {
         std::fs::set_permissions(&region, std::fs::Permissions::from_mode(folder)).unwrap();
     };
     set(0o555, 0o444);
-    let failed = level.write_terrain(first, false).await;
+    let failed = level.write_terrain(first).await;
     let read_after_failure = value(&*level.chunk_saver_read(pos).await);
     set(0o755, 0o644);
-    level.write_terrain(second, false).await.unwrap();
+    level.write_terrain(second).await.unwrap();
     level.flush_due_regions().await;
     level.flush_all_regions().await;
     let root = folder.path().to_path_buf();
