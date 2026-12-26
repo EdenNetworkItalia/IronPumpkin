@@ -410,3 +410,116 @@ fn the_lowest_light_layer_repeats() {
         assert_eq!([below.get(3, y, 7), below.get(4, y, 7)], [11, 2]);
     }
 }
+
+fn bounds(min_y: i32, height: i32) -> Dimension {
+    let mut dimension = OVERWORLD;
+    (dimension.min_y, dimension.height) = (min_y, height);
+    dimension
+}
+
+/// The dimension loses depth twice, with an edit and a save in each state.
+#[test]
+fn a_second_loss_of_depth_keeps_both_parts() {
+    let stone = Block::STONE.default_state.id;
+    for reload in [anvil as Reload, pump] {
+        for block_biomes in [true, false] {
+            let active = deep_chunk(block_biomes).fitted(&OVERWORLD).unwrap();
+            active.set_block_absolute_y(7, -40, 7, stone);
+            // Also without a reload between: a chunk in memory that already has a lower part.
+            for saved in [reload(&active), active] {
+                let higher = saved.fitted(&bounds(0, 320)).unwrap();
+                assert_eq!((higher.section.min_y, higher.section.count), (0, 20));
+                higher.set_block_absolute_y(7, 30, 7, stone);
+                let back = reload(&higher).fitted(&OVERWORLD).unwrap();
+                assert_overworld(&back);
+                let whole = reload(&back);
+                assert_whole(&whole, block_biomes);
+                let blocks = [-40, 30].map(|y| whole.section.get_block_absolute_y(7, y, 7));
+                assert_eq!(blocks, [Some(stone); 2]);
+            }
+        }
+    }
+}
+
+/// The saved bottom is lower and the saved top is higher than the dimension.
+#[test]
+fn a_chunk_lower_and_higher_than_its_dimension_keeps_both_ends() {
+    let stone = Block::STONE.default_state.id;
+    let mut chunk = ChunkData::empty(0, 0);
+    chunk.section = ChunkSections::new(33, DEEP);
+    for y in [-128, -65, -64, 319, 320, 390] {
+        chunk.set_block_absolute_y(1, y, 1, stone);
+    }
+    let light = (0..33).map(|_| layered_light()).collect();
+    lock(&chunk.light_engine).sky_light = light;
+    chunk.light_populated.store(true, Ordering::Relaxed);
+    for reload in [anvil as Reload, pump] {
+        let active = chunk.fitted(&OVERWORLD).unwrap();
+        assert_eq!((active.section.min_y, active.section.count), (-64, 29));
+        let saved = reload(&active);
+        assert_eq!((saved.section.min_y, saved.section.count), (DEEP, 33));
+        let blocks =
+            [-128, -65, -64, 319, 320, 390].map(|y| saved.section.get_block_absolute_y(1, y, 1));
+        assert_eq!(blocks, [Some(stone); 6]);
+        let light = lock(&saved.light_engine);
+        for section in 0..33 {
+            assert_eq!(
+                light.sky_light[section].get(3, 9, 7),
+                9,
+                "section {section}"
+            );
+        }
+    }
+}
+
+/// A file whose section list has holes, one in each part.
+#[test]
+fn holes_in_the_section_list_do_not_move_a_section() {
+    let bytes = deep_chunk(true).to_bytes().unwrap();
+    let mut cursor = std::io::Cursor::new(&bytes[..]);
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
+    let mut root = pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag;
+    let Some(NbtTag::List(sections)) = root.child_tags.get_mut("sections") else {
+        panic!("no sections");
+    };
+    let before = sections.len();
+    sections.retain(|section| {
+        let y = section.extract_compound().unwrap().get_byte("Y").unwrap();
+        ![-8, 0].contains(&y)
+    });
+    assert_eq!(sections.len(), before - 2);
+    let bytes = pumpkin_nbt::Nbt::from(root).write().unwrap();
+    let chunk = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+    let active = chunk.fitted(&OVERWORLD).unwrap();
+    assert_overworld(&active);
+    let saved = anvil(&active);
+    let stone = Some(Block::STONE.default_state.id);
+    let air = Some(Block::AIR.default_state.id);
+    let blocks = [(1, DEEP), (2, -65), (3, -64), (5, 80)];
+    let blocks = blocks.map(|(x, y)| saved.section.get_block_absolute_y(x, y, 1));
+    assert_eq!(blocks, [air, stone, stone, stone]);
+}
+
+/// Saves run beside edits of the active part. Each save has the whole lower part.
+#[test]
+fn saves_beside_edits_keep_the_lower_part() {
+    let active = deep_chunk(true).fitted(&OVERWORLD).unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let states = [Block::STONE, Block::AIR].map(|block| block.default_state.id);
+            for turn in 0usize.. {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                active.set_block_absolute_y(9, 100, 9, states[turn % 2]);
+                lock(&active.light_engine).sky_light[3] = LightContainer::Empty(0);
+            }
+        });
+        for _ in 0..40 {
+            assert_whole(&anvil(&active), true);
+            assert_whole(&pump(&active), true);
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+}
