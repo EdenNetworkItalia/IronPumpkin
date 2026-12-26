@@ -3576,15 +3576,24 @@ impl World {
     /// The ticking chunks that [`Self::update_active_chunks`] activated. Vanilla starts to tick a
     /// chunk after `LevelChunk.postProcessGeneration`, so a chunk that loads after the last
     /// activation waits for the next one. The entity ticking chunks are block ticking too.
-    fn activated_ticking_chunks(
-        &self,
-        active_chunks: ChunkSet,
-        block_ticking_chunks: ChunkSet,
-    ) -> (ChunkSet, ChunkSet) {
+    fn activated_ticking_chunks(&self) -> (ChunkSet, ChunkSet) {
+        // The ticking sets change only under this lock, so the three sets are of one moment.
         let tracker = self
             .active_chunk_tracker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active_chunks = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let block_ticking_chunks = self
+            .block_ticking_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[cfg(test)]
+        tests::ticking_sets_window();
         let activated = &tracker.loaded_block_ticking_chunks;
         // The activated chunks are a subset of the block ticking chunks.
         if activated.len() == block_ticking_chunks.len() {
@@ -3607,18 +3616,7 @@ impl World {
         const BATCH_SIZE: usize = 32;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
-        let active_chunks = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let block_ticking_chunks = self
-            .block_ticking_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let (active_chunks, block_ticking_chunks) =
-            self.activated_ticking_chunks(active_chunks, block_ticking_chunks);
+        let (active_chunks, block_ticking_chunks) = self.activated_ticking_chunks();
         let mut tick_data = std::mem::take(
             &mut *self
                 .tick_data
