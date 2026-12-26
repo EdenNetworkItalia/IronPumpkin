@@ -59,7 +59,7 @@ impl CommandExecutor for WasmCommandExecutor {
 
         let _wait = PluginWait::start();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
+            self.server.runtime.block_on(async {
                 self.plugin
                     .store
                     .call_guest(move |mut guest| {

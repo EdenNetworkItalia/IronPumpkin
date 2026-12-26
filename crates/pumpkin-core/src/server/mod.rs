@@ -418,6 +418,22 @@ impl Server {
                     let gate = saves.gate.clone();
                     move |_| gate.mark_thread_of_ticks()
                 })
+                .spawn_handler({
+                    // The code of a command or a plugin can ask for the runtime of its thread.
+                    let runtime = tokio::runtime::Handle::current();
+                    move |thread| {
+                        let mut builder = std::thread::Builder::new();
+                        if let Some(name) = thread.name() {
+                            builder = builder.name(name.to_owned());
+                        }
+                        let runtime = runtime.clone();
+                        builder.spawn(move || {
+                            let _runtime = runtime.enter();
+                            thread.run();
+                        })?;
+                        Ok(())
+                    }
+                })
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );

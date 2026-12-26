@@ -42,6 +42,7 @@ use std::{
 use ironpumpkin_mods::{ModInit, NativeMod, register_mod};
 use pumpkin_core::{
     block::entities::{BlockEntity, barrel::BarrelBlockEntity},
+    command::CommandSender,
     entity::{
         Entity, EntityBase, item::ItemEntity, living::LivingEntity, player::Player,
         projectile::owner::ProjectileOwner, r#type::from_type,
@@ -2909,6 +2910,23 @@ fn a_plugin_registers_a_command_while_a_wasm_handler_listens_to_the_permission_c
     );
 
     assert!(!w1_fires("PlayerPermissionCheckEvent").is_empty());
+}
+
+/// A command block and a tick function run their commands on a thread of the simulation pool. Without
+/// a runtime there the call of the guest panicked and stopped the server.
+#[test]
+fn a_wasm_command_runs_on_a_thread_of_the_tick() {
+    let _serial = setup();
+    assert_eq!(ipc_returns("import register-command wasm-tick-command"), "");
+    let server = support::server();
+
+    let result = server.simulation_pool.install(|| {
+        let source = CommandSender::Console.into_source(server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.execute_input("wasm-tick-command", &source)
+    });
+
+    assert_eq!(result.unwrap(), 1);
 }
 
 /// `context.reload-commands-for-everyone` is an asynchronous import: the resend of the commands

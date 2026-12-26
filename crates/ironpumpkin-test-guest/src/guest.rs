@@ -888,6 +888,7 @@ async fn import(words: &[&str]) -> Result<String, String> {
         // A command that needs a permission, registered while a player is online.
         ["register-command", name] => {
             let command = Command::new(&[(*name).to_owned()], "a test command");
+            command.execute_with_handler_id(1);
             // The import is asynchronous: the context leaves the state while the call runs.
             let context = STATE
                 .with_borrow_mut(|state| state.context.take())
@@ -1129,12 +1130,12 @@ impl Guest for Component {
     }
 
     async fn handle_command(
-        _command_id: u32,
+        command_id: u32,
         _sender: CommandSender,
         _server: ServerInstance,
         _args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        Ok(0)
+        Ok(command_id as i32)
     }
 
     async fn handle_command_suggestion(
