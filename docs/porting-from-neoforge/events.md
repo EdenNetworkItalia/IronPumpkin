@@ -220,7 +220,7 @@ A handler must not hold a lock of its own state while it fires another event.
 
 A NeoForge mod hands work from its own thread to the server thread with `server.execute(task)`. IronPumpkin has no server thread: a tick runs on several threads, and a tick and a command never run at the same time. World changes of a mod need the same protection. A change from a task that the mod started with `tokio::spawn`, or from its own thread, runs beside the tick. Then two actors can use one block or one item at the same moment.
 
-Run such a change between two ticks with `Server::run_between_ticks`. It waits for the end of the current tick and holds the next tick, the commands and the chunk unloads back until the closure returns.
+Run such a change between two ticks with `Server::run_between_ticks`. It waits for the end of the current tick and holds the next tick, the commands and the chunk unloads back until the closure returns. When the tick waits for a handler, a command or a payload handler of a mod, the closure runs at once, as a part of that tick. So a mod may make the call with a lock that its handlers take.
 
 ```rust
 use std::sync::Arc;
@@ -247,11 +247,11 @@ async fn on_lookup_done(server: Arc<Server>, world: Arc<World>, pos: BlockPos) {
 ```
 
 - Keep the closure short, because the next tick waits for it. Do the slow work, such as a file, the network or a database, before the call.
-- On a thread that may block, use `Server::run_between_ticks_blocking(false, task)`.
-- Code that already runs inside a tick needs no call: event handlers of the world, block, item and entity code, the handlers on `HandlerThread::Main` and the closures of `PayloadContext::enqueue_work`. A call from there runs the closure at once. `Server::is_inside_tick` tells which case applies.
-- `ServerTickStartEvent` and `ServerTickEndEvent` fire between two ticks, and a command can run at the same time. Use `Server::run_between_ticks_blocking(false, task)` in their handlers, or use `LevelTickEventPre` and `LevelTickEventPost`, which fire inside the tick of their world.
+- On a thread that may block, use `Server::run_between_ticks_blocking(task)`.
+- Do not make the call with a lock that other code of the mod needs inside a tick, such as the behaviour of a block. The tick does not wait for a mod there, so the two wait for each other for good.
+- Code that already runs inside a tick needs no call: event handlers of the server ticks and of the world, block, item and entity code, the handlers on `HandlerThread::Main` and the closures of `PayloadContext::enqueue_work`. A call from there runs the closure at once. `Server::is_inside_tick` tells which case applies.
 
-A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches runs between two ticks.
+A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches, a data pack function and a data pack change run between two ticks, or as a part of the tick that waits for the plugin.
 
 ## The events with NeoForge semantics
 
