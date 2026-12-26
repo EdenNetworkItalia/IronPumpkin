@@ -394,3 +394,132 @@ async fn a_record_in_the_wrong_chunk_stays_inactive() -> TestResult {
     server.shutdown().await;
     Ok(())
 }
+
+/// The carts with items: a second copy can have another UUID.
+fn filled_carts<'a>(records: impl Iterator<Item = &'a NbtCompound>) -> usize {
+    records.filter(|record| record.has("Items")).count()
+}
+
+/// The copies after a crash now: `[terrain chunk, entity chunk]`.
+async fn in_both(
+    folder: &tempfile::TempDir,
+    format: &ChunkConfig,
+) -> Result<[usize; 2], Box<dyn std::error::Error>> {
+    let image = tempfile::tempdir()?;
+    copy_files(folder.path(), image.path())?;
+    let (server, world) = open(&image, format, -64).await?;
+    let level = &world.level;
+    let (send, mut receive) = tokio::sync::mpsc::channel(1);
+    let saver = &level.chunk_saver;
+    saver.fetch_chunks(&level.level_folder, &[FAR], send).await;
+    let Some(LoadedData::Loaded(terrain)) = receive.recv().await else {
+        return Err("no terrain".into());
+    };
+    // Each guard ends in its block: the shutdown takes these locks too.
+    let queued = {
+        let tags = terrain.preserved_tags.lock().unwrap();
+        let records = tags.get_list("entities").unwrap_or_default().iter();
+        filled_carts(records.filter_map(NbtTag::extract_compound))
+    };
+    let chunk = level.get_entity_chunk(FAR).await;
+    let saved = {
+        let records = chunk.data.lock().unwrap();
+        filled_carts(records.iter())
+    };
+    server.shutdown().await;
+    Ok([queued, saved])
+}
+
+/// Saves a half generated deeper chunk. It holds its structure entities until the spawn stage.
+async fn save_half_generated(world: &Arc<World>, entity: NbtCompound) -> TestResult {
+    let mut chunk = ChunkData::empty(FAR.x, FAR.y);
+    chunk.section = ChunkSections::new(28, DEEP);
+    chunk.status = pumpkin_data::chunk::ChunkStatus::Features;
+    let stone = Block::STONE.default_state.id;
+    chunk.set_block_absolute_y(4, UNDER_CART.0.y, 5, stone);
+    let queue = vec![NbtTag::Compound(entity)];
+    let tags = &chunk.preserved_tags;
+    tags.lock().unwrap().put_list("entities", queue);
+    chunk.mark_dirty(true);
+    let level = &world.level;
+    let chunks = vec![(FAR, Arc::new(chunk))];
+    let saved = level.chunk_saver.save_chunks(&level.level_folder, chunks);
+    saved.await?;
+    level.chunk_saver.flush_all().await;
+    Ok(())
+}
+
+/// Starts from the files as a crash now leaves them, and loads and saves the chunk again. Gives the
+/// live copies and the saved ones.
+async fn restarted(
+    folder: &tempfile::TempDir,
+    format: &ChunkConfig,
+    uuid: Uuid,
+) -> Result<(usize, [usize; 2]), Box<dyn std::error::Error>> {
+    let image = tempfile::tempdir()?;
+    copy_files(folder.path(), image.path())?;
+    let (server, world) = open(&image, format, -64).await?;
+    load(&world).await;
+    let live = live_copies(&world, uuid);
+    // The same entity with another UUID is a copy too.
+    let place = live_entity(&world, uuid).map(|entity| entity.get_entity().pos.load());
+    if let Some(place) = place {
+        let entities = world.entities.load();
+        let there = |entity: &&Arc<dyn EntityBase>| entity.get_entity().pos.load() == place;
+        assert_eq!(entities.iter().filter(there).count(), 1);
+    }
+    server.save_all().await?;
+    server.shutdown().await;
+    Ok((live, in_both(&image, format).await?))
+}
+
+async fn a_structure_cart_waits_for_the_depth(format: ChunkConfig) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let uuid = Uuid::new_v4();
+    let (server, world) = open(&folder, &format, -64).await?;
+    save_half_generated(&world, cart_record(uuid)).await?;
+    assert_eq!(in_both(&folder, &format).await?, [1, 0]);
+
+    load(&world).await;
+    let mut live = vec![live_copies(&world, uuid)];
+    server.save_all().await?;
+    // The save writes the entities first. A crash before the terrain follows runs the spawn stage
+    // again.
+    assert_eq!(in_both(&folder, &format).await?[1], 1);
+    assert_eq!(restarted(&folder, &format, uuid).await?, (0, [0, 1]));
+    unload(&server, &world, FAR).await;
+    server.save_all().await?;
+    let mut saved = vec![in_both(&folder, &format).await?[1]];
+    activate(&world).await;
+    live.push(live_copies(&world, uuid));
+    server.save_all().await?;
+    saved.push(in_both(&folder, &format).await?[1]);
+    server.shutdown().await;
+    assert_eq!((live, saved), (vec![0; 2], vec![1; 2]));
+    assert_eq!(in_both(&folder, &format).await?, [0, 1]);
+
+    let (server, world) = open(&folder, &format, DEEP).await?;
+    load(&world).await;
+    assert_eq!(live_copies(&world, uuid), 1);
+    let cart = live_entity(&world, uuid).ok_or("the cart did not come back")?;
+    assert_eq!(cart.get_entity().pos.load(), CART);
+    let mut nbt = NbtCompound::new();
+    EntityBase::write_nbt(cart.as_ref(), &mut nbt);
+    let items = nbt.get_list("Items").ok_or("no items")?;
+    let item = items[0].extract_compound().ok_or("no item")?;
+    assert_eq!((items.len(), item.get_int("count")), (1, Some(64)));
+    server.save_all().await?;
+    server.shutdown().await;
+    assert_eq!(in_both(&folder, &format).await?, [0, 1]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structure_cart_below_the_dimension_waits_in_anvil() -> TestResult {
+    a_structure_cart_waits_for_the_depth(ChunkConfig::Anvil(AnvilChunkConfig::default())).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structure_cart_below_the_dimension_waits_in_pump() -> TestResult {
+    a_structure_cart_waits_for_the_depth(ChunkConfig::Pump).await
+}

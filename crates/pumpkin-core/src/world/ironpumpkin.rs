@@ -461,6 +461,22 @@ impl World {
         below
     }
 
+    /// Keeps a structure entity of a half generated chunk that stands below this dimension, as
+    /// [`Self::take_records_below`], and gives back any other one.
+    pub(super) fn keep_structure_entity_below(
+        &self,
+        mut record: NbtCompound,
+    ) -> Option<NbtCompound> {
+        let place = record_position(&record).map(BlockPos::floored_v);
+        let Some(place) = place.filter(|place| place.0.y < self.min_y) else {
+            return Some(record);
+        };
+        keep_below(&mut record, self.dimension.minecraft_name);
+        self.unread_entities()
+            .push((place.chunk_position(), record));
+        None
+    }
+
     /// Whether the saved place of a joining player is in the part of the save below this dimension.
     /// The player joins at the world spawn then. A ride counts with the place of its root vehicle: it
     /// becomes a record of its chunk, in the same step as the player data drops it.

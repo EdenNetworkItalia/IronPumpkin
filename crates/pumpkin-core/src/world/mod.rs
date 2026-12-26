@@ -11675,7 +11675,9 @@ impl WorldPortalExt for WorldPortal {
 
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
         for (nbt, biome, finalize) in entities {
-            self.0.spawn_structure_entity(nbt, Some(biome), finalize);
+            if let Some(nbt) = self.0.keep_structure_entity_below(nbt) {
+                self.0.spawn_structure_entity(nbt, Some(biome), finalize);
+            }
         }
     }
 }
