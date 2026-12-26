@@ -10,7 +10,6 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::bedrock::client::CSetActorMotion;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
@@ -22,6 +21,7 @@ use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CSetActorData, PropertySyncData, SyncedActorDataList,
 };
+use pumpkin_protocol::bedrock::client::{CMovePlayer, CSetActorMotion};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -284,6 +284,11 @@ pub struct TrackedEntity {
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
+    /// Counts the start and the end of each [`Self::send_changes`].
+    sends: AtomicU32,
+    /// A pairing ran during a send, so the next send gives the whole state.
+    resync: AtomicBool,
+    bedrock_was_riding: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
     bedrock_rot: AtomicCell<[u8; 3]>,
@@ -329,6 +334,9 @@ impl TrackedEntity {
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
+            sends: AtomicU32::new(0),
+            resync: AtomicBool::new(false),
+            bedrock_was_riding: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
         }
@@ -356,10 +364,17 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
-    /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
+    /// Vanilla `ServerEntity.sendChanges`.
     pub fn send_changes(&self, world: &World) {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        self.send_changes_to_viewers(world);
+        self.sends.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn send_changes_to_viewers(&self, world: &World) {
         let entity = self.entity.get_entity();
-        self.send_bedrock_move(entity, world);
+        let resync = self.resync.swap(false, Ordering::SeqCst);
+        self.send_bedrock_move(entity, resync, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
         if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
             && let Some(frame) = self.entity.cast_any().downcast_ref::<ItemFrameEntity>()
@@ -367,19 +382,20 @@ impl TrackedEntity {
             frame.send_map_data(world);
         }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
-        // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
+            || resync
             || entity.synched_data.is_dirty()
         {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
-                || pitch != entity.last_sent_pitch.load(Relaxed);
+                || pitch != entity.last_sent_pitch.load(Relaxed)
+                || resync;
 
             if self.entity.is_passenger() {
                 if rot_changed {
-                    self.send_move(entity, MoveSync::Rot, yaw, pitch, world);
+                    self.send_move(entity, MoveSync::Rot, entity.pos.load(), yaw, pitch, world);
                     entity.last_sent_yaw.store(yaw, Relaxed);
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
@@ -392,12 +408,12 @@ impl TrackedEntity {
                 entity.last_sent_pitch.store(pitch, Relaxed);
             } else {
                 let pos = self.entity.tracking_position();
-                let sync = self.pick_move(entity, pos, tick, rot_changed);
+                let sync = self.pick_move(entity, pos, tick, rot_changed, resync);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
                     self.send_motion(entity, world, self.entity.projectile_acceleration_power());
                 }
                 if let Some(sync) = sync {
-                    self.send_move(entity, sync, yaw, pitch, world);
+                    self.send_move(entity, sync, pos, yaw, pitch, world);
                 }
                 entity.send_dirty_entity_data();
                 if let Some(sync) = sync {
@@ -411,20 +427,24 @@ impl TrackedEntity {
                 }
                 self.was_riding.store(false, Relaxed);
             }
+
+            // Bedrock watchers get the head yaw from `send_bedrock_move`.
+            let head_yaw = pack_degrees(entity.head_yaw.load());
+            if head_yaw != entity.last_sent_head_yaw.load(Relaxed) || resync {
+                self.send_to_tracking_players(
+                    &CHeadRot::new(VarInt(self.entity_id), head_yaw),
+                    world,
+                );
+                entity.last_sent_head_yaw.store(head_yaw, Relaxed);
+            }
         }
 
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
-        // (`hurtMarked`) sends motion to tracking players (and self, for players).
-        if entity.sync_velocity.swap(false, Ordering::SeqCst) {
+        // (`hurtMarked`) sends motion to tracking players. `Player::send_velocity_changes` does
+        // it for a player, because the player gets the motion too.
+        if self.entity.get_player().is_none() && entity.sync_velocity.swap(false, Ordering::SeqCst)
+        {
             self.send_motion(entity, world, None);
-        }
-
-        // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
-        // `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW), not from this packet.
-        let head_yaw = pack_degrees(entity.head_yaw.load());
-        if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
-            self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
-            entity.last_sent_head_yaw.store(head_yaw, Relaxed);
         }
     }
 
@@ -434,6 +454,7 @@ impl TrackedEntity {
         pos: Vector3<f64>,
         tick: u32,
         rot_changed: bool,
+        resync: bool,
     ) -> Option<MoveSync> {
         let teleport_delay = self.teleport_delay.fetch_add(1, Relaxed) + 1;
         let base = entity.last_sent_pos.load();
@@ -457,7 +478,8 @@ impl TrackedEntity {
 
         match delta {
             Some(delta)
-                if !entity.requires_precise_position.load(Relaxed)
+                if !resync
+                    && !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay <= 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
@@ -577,7 +599,15 @@ impl TrackedEntity {
     }
 
     /// Java only -> Bedrock uses [`Self::send_bedrock_move`].
-    fn send_move(&self, entity: &Entity, sync: MoveSync, yaw: u8, pitch: u8, world: &World) {
+    fn send_move(
+        &self,
+        entity: &Entity,
+        sync: MoveSync,
+        pos: Vector3<f64>,
+        yaw: u8,
+        pitch: u8,
+        world: &World,
+    ) {
         let on_ground = entity.on_ground.load(Relaxed);
         let id = VarInt(self.entity_id);
         match sync {
@@ -599,7 +629,7 @@ impl TrackedEntity {
                 self.send_to_tracking_players(
                     &CEntityPositionSync::new(
                         id,
-                        self.entity.tracking_position(),
+                        pos,
                         entity.velocity.load(),
                         entity.yaw.load(),
                         entity.pitch.load(),
@@ -615,8 +645,8 @@ impl TrackedEntity {
         }
     }
 
-    /// Bedrock -> every tick, only changed fields.
-    fn send_bedrock_move(&self, entity: &Entity, world: &World) {
+    /// Bedrock -> every tick, only changed fields. A player goes as a whole `MovePlayer`.
+    fn send_bedrock_move(&self, entity: &Entity, resync: bool, world: &World) {
         let pos = self.entity.bedrock_pos();
         let rot = [
             pack_degrees(entity.pitch.load()),
@@ -627,13 +657,15 @@ impl TrackedEntity {
         let last_rot = self.bedrock_rot.load();
 
         let mut flags = 0;
-        if !self.entity.is_passenger() {
+        let riding = self.entity.is_passenger();
+        let dismounted = self.bedrock_was_riding.swap(riding, Relaxed) && !riding;
+        if !riding {
             for (now, last, flag) in [
                 (pos.x, last_pos.x, MOVE_ACTOR_DELTA_FLAG_HAS_X),
                 (pos.y, last_pos.y, MOVE_ACTOR_DELTA_FLAG_HAS_Y),
                 (pos.z, last_pos.z, MOVE_ACTOR_DELTA_FLAG_HAS_Z),
             ] {
-                if (now as f32).to_bits() != (last as f32).to_bits() {
+                if (now as f32).to_bits() != (last as f32).to_bits() || dismounted || resync {
                     flags |= flag;
                 }
             }
@@ -646,7 +678,7 @@ impl TrackedEntity {
         .into_iter()
         .enumerate()
         {
-            if rot[i] != last_rot[i] {
+            if rot[i] != last_rot[i] || resync {
                 flags |= flag;
             }
         }
@@ -666,7 +698,22 @@ impl TrackedEntity {
         if !self.has_bedrock_watchers() {
             return;
         }
-        if entity.on_ground.load(Relaxed) {
+        let on_ground = entity.on_ground.load(Relaxed);
+        if let Some(player) = self.entity.get_player() {
+            if !riding && (pos - last_pos).length_squared() >= 64.0 {
+                self.send_to_tracking_players_bedrock(
+                    &player.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
+                    world,
+                );
+            }
+            // Bedrock ignores head yaw on teleport -> a normal move re-asserts it
+            self.send_to_tracking_players_bedrock(
+                &player.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                world,
+            );
+            return;
+        }
+        if on_ground {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
         self.send_to_tracking_players_bedrock(
@@ -879,8 +926,18 @@ impl TrackedEntity {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// The chunk tasks pair viewers during a tick. A viewer that got a move before its spawn
+    /// packet would stay beside the entity, so a send at the same time asks for a new one.
     fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
+        let sends = self.sends.load(Ordering::SeqCst);
+        self.send_pairing_packets(viewer);
+        if !sends.is_multiple_of(2) || self.sends.load(Ordering::SeqCst) != sends {
+            self.resync.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn send_pairing_packets(&self, viewer: &Arc<TrackingViewer>) {
         let player = &viewer.player;
         let lock_if_current = || self.lock_current_viewer(viewer);
         let filter_stale = |extra: Bytes| (!self.is_bedrock_pairing_actor(&extra)).then_some(extra);
@@ -1005,11 +1062,9 @@ impl TrackedEntity {
                     enqueue(packet_data);
                 }
 
-                let head_yaw = target_entity.head_yaw.load();
-                // TODO: use `pumpkin_util::math::pack_degrees`.
                 let head_rot_packet = CHeadRot::new(
                     target_id.into(),
-                    (head_yaw * 256.0 / 360.0).rem_euclid(256.0) as u8,
+                    target_entity.last_sent_head_yaw.load(Relaxed),
                 );
                 if let Ok(data) = client.serialize_packet(&head_rot_packet) {
                     enqueue(data);
@@ -1018,12 +1073,8 @@ impl TrackedEntity {
         } else if self.entity.get_living_entity().is_some()
             && let ClientPlatform::Java(client) = player.client.as_ref()
         {
-            let head_yaw = self.entity.get_entity().head_yaw.load();
-            // TODO: use `pumpkin_util::math::pack_degrees`.
-            let head_rot_packet = CHeadRot::new(
-                self.entity_id.into(),
-                (head_yaw * 256.0 / 360.0).rem_euclid(256.0) as u8,
-            );
+            let head_yaw = self.entity.get_entity().last_sent_head_yaw.load(Relaxed);
+            let head_rot_packet = CHeadRot::new(self.entity_id.into(), head_yaw);
             if let Ok(data) = client.serialize_packet(&head_rot_packet) {
                 enqueue(data);
             }
@@ -2198,13 +2249,9 @@ impl EntityTracker {
                 });
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
-            if tracked.entity.get_player().is_none() {
-                tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
-            }
-        });
+        tracked_entities
+            .par_iter()
+            .for_each(|tracked| tracked.send_changes(world));
     }
 }
 
@@ -2509,6 +2556,149 @@ mod tests {
             }
         })
         .await?
+    }
+
+    /// The last place in the packets of a Bedrock client and the modes of its `MovePlayer`s.
+    fn bedrock_moves(
+        packets: &[Bytes],
+        entity_id: i32,
+    ) -> Result<(Vec<u8>, [f32; 6]), Box<dyn std::error::Error>> {
+        let (mut modes, mut place) = (Vec::new(), [0.0; 6]);
+        for packet in packets {
+            let mut payload = packet.as_ref();
+            if VarUInt::read(&mut payload)?.0 as i32 != CMovePlayer::PACKET_ID
+                || VarULong::read(&mut payload)?.0 != entity_id as u64
+            {
+                continue;
+            }
+            for value in &mut place {
+                *value = f32::read(&mut payload)?;
+            }
+            modes.push(u8::read(&mut payload)?);
+        }
+        Ok((modes, place))
+    }
+
+    /// The relative moves with a rotation that a Java client gets before the keep alive `last`.
+    async fn java_moves(
+        peer: tokio::io::DuplexStream,
+        entity_id: i32,
+        last: i64,
+    ) -> Result<Vec<(Vector3<i16>, u8, u8)>, Box<dyn std::error::Error>> {
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let mut moves = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            let mut payload = packet.payload.as_ref();
+            if packet.id == CUpdateEntityPosRot::to_id(CURRENT_MC_VERSION) {
+                let packet = CUpdateEntityPosRot::read(&mut payload, &CURRENT_MC_VERSION)?;
+                assert_eq!(packet.entity_id.0, entity_id);
+                moves.push((packet.delta, packet.yaw, packet.pitch));
+            } else if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION)
+                && payload.get_i64_be()? == last
+            {
+                return Ok(moves);
+            }
+        }
+    }
+
+    /// The moves of both editions run through the tracker: a Bedrock viewer gets `MovePlayer`, and
+    /// a Java viewer gets the moves of a Bedrock player.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_and_bedrock_players_see_the_moves_of_each_other()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::player::{ClientMove, ClientMoveOutcome};
+        use crate::net::{
+            GameProfile, PlayerConfig,
+            bedrock::nethernet::{test_client, test_packets},
+        };
+
+        const NORMAL: u8 = CMovePlayer::MODE_NORMAL;
+        const TELEPORT: u8 = CMovePlayer::MODE_TELEPORT;
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (java, java_peer) = java_sound_recipient(&server, &world, "JavaMover")?;
+        let client = test_client(&server).await?;
+        let bedrock = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "BedrockMover".into(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        assert!(server.admit_player(&world, &bedrock));
+        let home = Vector3::new(8.5, 150.0, 8.5);
+        let tracked = [(&java, &bedrock), (&bedrock, &java)].map(|(player, viewer)| {
+            player.set_client_loaded(true);
+            player.get_entity().set_pos(home);
+            player.get_entity().on_ground.store(true, Relaxed);
+            let kind = player.get_entity().entity_type;
+            let tracked = TrackedEntity::new(
+                player.clone(),
+                kind.client_tracking_range,
+                kind.update_interval,
+                kind.track_deltas,
+            );
+            tracked.add_pairing(viewer);
+            tracked
+        });
+        let go = |player: &Player, position: Option<Vector3<f64>>, yaw: f32| {
+            let outcome = player.apply_client_move(
+                &server,
+                ClientMove {
+                    position,
+                    yaw: Some(yaw),
+                    pitch: Some(10.0),
+                    head_yaw: Some(yaw + 5.0),
+                    on_ground: true,
+                    horizontal_collision: false,
+                },
+            );
+            assert_eq!(outcome, ClientMoveOutcome::Applied);
+        };
+        let update = |tracked: &TrackedEntity| {
+            for _ in 0..2 {
+                tracked.send_changes(&world);
+            }
+        };
+        tracked.iter().for_each(update);
+        test_packets(&client).await;
+
+        let near = home.add_raw(0.5, 0.0, -0.25);
+        let far = home.add_raw(0.0, 0.0, 30.0);
+        for (position, yaw, expected) in [
+            (Some(near), 40.0, vec![NORMAL]),
+            (None, 80.0, vec![NORMAL]),
+            (Some(near), 80.0, vec![]),
+            (Some(far), 80.0, vec![TELEPORT, NORMAL]),
+        ] {
+            go(&java, position, yaw);
+            update(&tracked[0]);
+            let packets = test_packets(&client).await;
+            let (modes, place) = bedrock_moves(&packets, java.entity_id())?;
+            assert_eq!(modes, expected, "{position:?} {yaw}");
+            if !expected.is_empty() {
+                let pos = java.bedrock_pos().to_f32_lossy();
+                assert_eq!(place, [pos.x, pos.y, pos.z, 10.0, yaw, yaw + 5.0]);
+            }
+        }
+
+        go(&bedrock, Some(near), 40.0);
+        update(&tracked[1]);
+        let viewer = java.client.java().ok_or("Expected a Java client")?;
+        assert!(viewer.try_send_packet(&CKeepAlive::new(73)));
+        let moves = java_moves(java_peer, bedrock.entity_id(), 73).await?;
+        let delta = Vector3::new(2_048, 0, -1_024);
+        assert_eq!(moves, [(delta, pack_degrees(40.0), pack_degrees(10.0))]);
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -53,6 +53,23 @@ fn spawn(kind: &'static EntityType, pos: BlockPos) -> Arc<dyn EntityBase> {
     entity
 }
 
+/// An anvil that faces east and falls at `pos`, as `AnvilBlock.falling` sets it up.
+fn falling_anvil(pos: BlockPos) -> Arc<dyn EntityBase> {
+    let anvil = spawn(&EntityType::FALLING_BLOCK, pos);
+    let mut nbt = NbtCompound::new();
+    let mut properties = NbtCompound::new();
+    properties.put_string("facing", "east".to_string());
+    let mut state = NbtCompound::new();
+    state.put_string("id", "minecraft:anvil".to_string());
+    state.put_compound("properties", properties);
+    nbt.put_compound("BlockState", state);
+    nbt.put_bool("HurtEntities", true);
+    nbt.put_float("FallHurtAmount", 2.0);
+    nbt.put_int("FallHurtMax", 40);
+    anvil.read_nbt_non_mut(&nbt);
+    anvil
+}
+
 /// `FallingBlockEntity.causeFallDamage` hurts the living entities below, without the players in
 /// creative and spectator mode.
 #[test]
@@ -66,15 +83,7 @@ fn a_falling_anvil_hurts_mobs_and_survival_players() {
         player_at("Creator", pos, GameMode::Creative),
         player_at("Ghost", pos, GameMode::Spectator),
     ];
-    let anvil = spawn(&EntityType::FALLING_BLOCK, pos);
-    let mut nbt = NbtCompound::new();
-    let mut state = NbtCompound::new();
-    state.put_string("Name", "minecraft:anvil".to_string());
-    nbt.put_compound("BlockState", state);
-    nbt.put_bool("HurtEntities", true);
-    nbt.put_float("FallHurtAmount", 2.0);
-    nbt.put_int("FallHurtMax", 40);
-    anvil.read_nbt_non_mut(&nbt);
+    let anvil = falling_anvil(pos);
 
     anvil.cause_fall_damage_from(anvil.as_ref(), 5.0, 1.0, DamageType::FALL);
 
@@ -158,4 +167,56 @@ fn a_spectator_does_not_press_a_plate() {
         position: &pos,
     });
     assert!(!pressed(), "a spectator does not hold it down");
+}
+
+/// `FallingBlockEntity.causeFallDamage` damages the anvil with a chance of 5 % for each block of
+/// the fall and 5 % more, so a fall of 20 blocks always does.
+#[test]
+fn a_falling_anvil_chips_and_breaks() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8, 150, 104);
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(
+        &pos.down(),
+        Block::STONE.default_state.id,
+        BlockFlags::empty(),
+    );
+    let anvil = falling_anvil(pos);
+    let fall = |distance| {
+        anvil.cause_fall_damage_from(anvil.as_ref(), distance, 1.0, DamageType::FALL);
+        let mut nbt = NbtCompound::new();
+        anvil.write_custom_nbt(&mut nbt);
+        let state = nbt.get_compound("BlockState").unwrap();
+        let facing = state.get_compound("properties").unwrap();
+        (
+            state.get_string("id").unwrap().to_string(),
+            facing.get_string("facing").unwrap().to_string(),
+            nbt.get_bool("CancelDrop").unwrap(),
+        )
+    };
+    let state = |name: &str, broken| (format!("minecraft:{name}"), "east".to_string(), broken);
+
+    // A fall of one block does no damage, so it never chips.
+    for _ in 0..200 {
+        assert_eq!(fall(1.0), state("anvil", false));
+    }
+    assert_eq!(fall(20.0), state("chipped_anvil", false));
+    assert_eq!(fall(20.0), state("damaged_anvil", false));
+    assert_eq!(fall(20.0), state("damaged_anvil", true));
+
+    for _ in 0..100 {
+        if !anvil.get_entity().is_removed() {
+            anvil.tick(anvil.as_ref(), support::server());
+        }
+    }
+    assert!(anvil.get_entity().is_removed(), "the anvil landed");
+    assert_eq!(world.get_block(&pos), &Block::AIR);
+    let items = world
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+        .count();
+    assert_eq!(items, 0, "a broken anvil leaves no item");
 }

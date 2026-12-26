@@ -76,7 +76,7 @@ impl BlockBehaviour for FlowerPotBlock {
             args.player.inventory.insert_stack_anywhere(&mut stack);
             args.player.sync_inventory_to_client();
             if !stack.is_empty() {
-                args.player.drop_item(stack);
+                args.player.spawn_dropped_item(stack, false);
             }
         }
 

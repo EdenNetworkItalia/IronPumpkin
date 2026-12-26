@@ -83,22 +83,16 @@ impl Player {
         }
     }
 
-    /// Velocity part of vanilla `ServerEntity.sendChanges`. Runs after the entity pass,
-    /// so this tick's knockback goes out before the next packets and friction.
+    /// The velocity that vanilla `ServerEntity.sendChanges` sends to the player itself. Runs after
+    /// the entity pass, so this tick's knockback goes out before the next packets and friction.
+    /// The tracker sends the other changes (`needsSync`) to the watchers.
     pub fn send_velocity_changes(&self) {
         let entity = self.get_entity();
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
             // The server velocity already holds the pushes
             entity.push_impulse.store(Vector3::default());
-            entity.velocity_dirty.store(false, Ordering::SeqCst);
             self.send_hurt_velocity();
             return;
-        }
-        if entity.velocity_dirty.swap(false, Ordering::SeqCst)
-            && entity.velocity_changed_since_sent()
-        {
-            // Vanilla `needsSync`: watchers only, Java clients predict their own pushes
-            entity.send_velocity_to_watchers();
         }
         let Some(client) = self.client.bedrock() else {
             entity.push_impulse.store(Vector3::default());

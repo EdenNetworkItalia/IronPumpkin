@@ -1549,7 +1549,7 @@ impl LivingEntity {
         for mut extra in extras {
             player.inventory.insert_stack_anywhere(&mut extra);
             if !extra.is_empty() {
-                player.drop_item(extra);
+                player.spawn_dropped_item(extra, false);
             }
         }
 

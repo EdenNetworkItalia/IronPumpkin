@@ -151,7 +151,7 @@ impl Player {
         let mut rest = stack;
         if self.action_gate.has_left() {
             // The save does not see the inventory any more.
-            self.drop_item(rest);
+            self.add_dropped_item(rest, false);
             return;
         }
         self.update_slot(slot, |current| {
@@ -173,7 +173,7 @@ impl Player {
             self.inventory.insert_stack_anywhere(&mut rest);
         }
         if !rest.is_empty() {
-            self.drop_item(rest);
+            self.spawn_dropped_item(rest, false);
         }
         self.sync_hand_slot(slot, self.inventory.get_slot(slot));
     }
