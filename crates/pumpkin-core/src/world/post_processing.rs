@@ -173,12 +173,19 @@ impl World {
                 self.apply_neighbour_shapes(pos, flags);
             }
         }
+        #[cfg(test)]
+        if let Some(check) = tests::AFTER_THE_MARKS.take() {
+            check(self);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, sync::Arc};
+    use std::{
+        cell::{Cell, RefCell},
+        sync::Arc,
+    };
 
     use pumpkin_data::{
         Block, BlockStateId,
@@ -205,9 +212,14 @@ mod tests {
         world::World,
     };
 
+    type MarksCheck = Box<dyn FnOnce(&Arc<World>)>;
+
     thread_local! {
         /// How often this thread looked for the neighbours of a chunk with marks.
         pub(super) static NEIGHBOUR_CHECKS: Cell<usize> = const { Cell::new(0) };
+        /// Runs once after the marks of a chunk ran and before they are cleared.
+        pub(super) static AFTER_THE_MARKS: RefCell<Option<MarksCheck>> =
+            const { RefCell::new(None) };
     }
 
     const CENTER: Vector2<i32> = Vector2::new(0, 0);
@@ -520,6 +532,34 @@ mod tests {
         assert!(!live);
         assert!(marks_ran(&world));
         assert!(world.get_live_block_entity(&second).is_some());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_marks_stay_in_the_chunk_until_they_ran() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Vanilla `postProcessGeneration` clears a section after its loop, so a save that comes
+        // during the run writes the marks.
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+        let chunk = world
+            .level
+            .read_chunk_sync(&CENTER, Arc::clone)
+            .ok_or("no chunk")?;
+        let marked = {
+            let chunk = chunk.clone();
+            move || !chunk.post_processing.lock().unwrap().is_empty()
+        };
+        let during = std::rc::Rc::new(Cell::new(None));
+        let (seen, marked_during) = (during.clone(), marked.clone());
+        AFTER_THE_MARKS.set(Some(Box::new(move |world| {
+            seen.set(Some((marks_ran(world), marked_during())));
+        })));
+        load_east(&world);
+        world.update_active_chunks();
+        assert_eq!(during.get(), Some((true, true)));
+        assert!(!marked());
         world.level.shutdown().await;
         Ok(())
     }
