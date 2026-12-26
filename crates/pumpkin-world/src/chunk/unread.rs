@@ -196,6 +196,27 @@ impl UnreadPalettes {
         Self::from(moved.collect::<Sections>())
     }
 
+    /// A copy with the entries of the lowest `sections` sections only.
+    pub(super) fn lowest(&self, sections: usize) -> Self {
+        let Some(kept) = self.lock() else {
+            return Self::default();
+        };
+        let lowest = kept.iter().filter(|((_, section), _)| *section < sections);
+        let lowest: Sections = lowest.map(|(key, unread)| (*key, unread.clone())).collect();
+        if lowest.is_empty() {
+            return Self::default();
+        }
+        Self::from(lowest)
+    }
+
+    /// Adds the entries of `other`, whose sections have none here.
+    pub(super) fn extend(&self, other: Self) {
+        if let Some(other) = other.0.into_inner() {
+            let other = other.into_inner().unwrap_or_else(PoisonError::into_inner);
+            self.lock_or_init().extend(other);
+        }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lock().is_none_or(|sections| sections.is_empty())

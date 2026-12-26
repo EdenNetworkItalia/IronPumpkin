@@ -54,7 +54,7 @@ impl<'a> WorldBlockPlacer<'a> {
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
             for (nbt, finalize) in &self.structure_entity_nbts {
-                world.spawn_structure_entity(nbt.clone(), None, *finalize);
+                world.spawn_structure_entity(nbt, None, *finalize);
             }
         }
     }

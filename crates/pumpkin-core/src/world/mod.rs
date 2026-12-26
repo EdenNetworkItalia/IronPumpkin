@@ -664,7 +664,9 @@ impl World {
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
-        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
+        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone())
+            .with_heights(dimension.min_y, dimension.height);
+        let min_y = dimension.min_y;
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
         let (custom_data, custom_data_error) = custom_data::load(&level);
 
@@ -707,7 +709,7 @@ impl World {
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level: generation_settings.sea_level,
-            min_y: i32::from(generation_settings.shape.min_y),
+            min_y,
             synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),
             block_ticks_this_tick: std::sync::Mutex::default(),
@@ -4830,7 +4832,9 @@ impl World {
             (weather.rain_level, weather.thunder_level)
         };
         let runtime_id = player.entity_id() as u64;
-        let (position, yaw, pitch) = if player.joins_at_saved_position() {
+        let joins_at_saved_position =
+            player.joins_at_saved_position() && !self.leaves_place_below(&player).await;
+        let (position, yaw, pitch) = if joins_at_saved_position {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -5394,7 +5398,13 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.joins_at_saved_position() {
+        let joins_at_saved_position = player.joins_at_saved_position()
+            && !tokio::select! {
+                biased;
+                () = client.await_close_interrupt() => return false,
+                leaves = self.leaves_place_below(player) => leaves,
+            };
+        let (position, yaw, pitch) = if joins_at_saved_position {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -6562,6 +6572,7 @@ impl World {
             // These entities are in the world, or they left it since the save that added them.
             let snapshot = chunk.take_snapshot(&mut data);
             let mut entity_nbts = crate::content::take_spawnable_records(&mut data);
+            let below = self.take_records_below(&mut entity_nbts);
             if listens {
                 let mut matched = vec![false; fired.len()];
                 let unfired: Vec<NbtCompound> = entity_nbts
@@ -6571,6 +6582,7 @@ impl World {
                     .collect();
                 if !unfired.is_empty() {
                     data.extend(entity_nbts);
+                    data.extend(below);
                     chunk.mark_snapshot(snapshot.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
                     data.extend(snapshot);
                     chunk.activation.store(claim.id, Ordering::Release);
@@ -6601,6 +6613,7 @@ impl World {
             }
             ironpumpkin::replace_records(&mut entity_nbts, &unread);
             data.extend(unread);
+            self.add_unread_records(pos, below, true, &mut data);
 
             let entities: Vec<_> = loaded
                 .into_iter()
@@ -10391,13 +10404,12 @@ impl World {
 
     pub fn spawn_structure_entity(
         self: &Arc<Self>,
-        mut nbt: NbtCompound,
+        nbt: &NbtCompound,
         biome: Option<&'static Biome>,
         finalize: bool,
     ) {
-        nbt.child_tags.remove("UUID");
         let explicit_variant = nbt.get_string("variant").map(ToString::to_string);
-        if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), self) {
+        if let Some(entity) = load_static_entity_from_nbt(nbt, Vector3::default(), self) {
             if finalize && let Some(mob) = entity.get_mob() {
                 let biome =
                     biome.unwrap_or_else(|| self.get_biome(&entity.get_entity().block_pos.load()));
@@ -11662,7 +11674,9 @@ impl WorldPortalExt for WorldPortal {
 
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
         for (nbt, biome, finalize) in entities {
-            self.0.spawn_structure_entity(nbt, Some(biome), finalize);
+            if let Some(nbt) = self.0.keep_structure_entity_below(nbt) {
+                self.0.spawn_structure_entity(&nbt, Some(biome), finalize);
+            }
         }
     }
 }

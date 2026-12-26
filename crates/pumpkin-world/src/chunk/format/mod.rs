@@ -139,6 +139,7 @@ use unread::{
     keep_unread_pump_palette, numeric_state_tag, read_block_entities, read_ticks, report_unread,
     restore_pump_palettes, retain_unread_block_entities, save_palette, take_list, tick_tag,
 };
+pub(super) use unread::{move_waiting_palettes, report_sections_below};
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -1013,6 +1014,7 @@ impl ChunkData {
             keep_block_biomes: AtomicBool::new(has_block_biomes),
             unread: unread_palettes,
             min_y,
+            below: None,
         };
 
         let heightmaps = root_tag.get_compound("Heightmaps").map_or(
@@ -1122,6 +1124,10 @@ impl ChunkData {
                 Some(LightContainer::Full(data)) => Some(data.as_ref()),
                 _ => None,
             }
+        }
+
+        if let Some(whole) = self.joined() {
+            return whole.to_anvil_bytes(biome_name);
         }
 
         let is_light_correct = self
@@ -1356,6 +1362,9 @@ impl ChunkData {
         &self,
         custom_biome_name: impl Fn(u8) -> Option<Box<str>>,
     ) -> Result<Bytes, ChunkSerializingError> {
+        if let Some(whole) = self.joined() {
+            return whole.to_pump_bytes_with_custom_biomes(custom_biome_name);
+        }
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
             let entities_guard = self
@@ -2213,6 +2222,7 @@ impl ChunkData {
             block_biomes: RwLock::new(block_biomes),
             unread: unread_palettes,
             min_y,
+            below: None,
         };
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
