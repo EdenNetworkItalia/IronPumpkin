@@ -132,9 +132,18 @@ impl World {
         retried
     }
 
+    /// Vanilla `Block.updateFromNeighbourShapes`, then `Level.setBlock` when the state changed.
+    pub(super) fn apply_neighbour_shapes(self: &Arc<Self>, pos: &BlockPos, flags: BlockFlags) {
+        let state_id = self.get_block_state_id(pos);
+        let new_state_id = self.update_from_neighbor_shapes(state_id, pos);
+        if new_state_id != state_id {
+            self.set_block_state(pos, new_state_id, flags);
+        }
+    }
+
     /// The loop body of vanilla `postProcessGeneration` for each marked position: the fluid
     /// tick, then the `LiquidBlock` tick or `Block.updateFromNeighbourShapes`.
-    pub(crate) fn run_post_processing(self: &Arc<Self>, positions: &[BlockPos]) {
+    fn run_post_processing(self: &Arc<Self>, positions: &[BlockPos]) {
         // Vanilla flag 276 has no neighbour update and keeps the shape. The client update is
         // there because the client can have the chunk already.
         let flags = BlockFlags::NOTIFY_LISTENERS
@@ -161,10 +170,7 @@ impl World {
                     });
                 }
             } else {
-                let new_state_id = self.update_from_neighbor_shapes(state_id, pos);
-                if new_state_id != state_id {
-                    self.set_block_state(pos, new_state_id, flags);
-                }
+                self.apply_neighbour_shapes(pos, flags);
             }
         }
     }
