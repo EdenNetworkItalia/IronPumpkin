@@ -910,6 +910,49 @@ async fn the_timers_and_bars_of_an_old_level_dat_are_loaded() -> TestResult {
     Ok(())
 }
 
+/// The server does not start beside the folders of the layout before 26.1: the players would join
+/// with nothing. The upgrade moves them, also when `level.dat` has the current version.
+#[tokio::test]
+async fn a_world_with_folders_of_the_old_layout_waits_for_the_upgrade() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.save_all().await?;
+    server.shutdown().await;
+    drop(server);
+    let old = [
+        folder.path().join("playerdata/a.dat"),
+        folder.path().join("DIM1/poi/r.0.0.mca"),
+    ];
+    for file in &old {
+        std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
+        std::fs::write(file, b"old")?;
+    }
+
+    let error = test_support::server(&folder)
+        .await
+        .err()
+        .ok_or("the server started")?;
+    for name in ["playerdata", "DIM1", "--force-upgrade"] {
+        assert!(error.to_string().contains(name), "{error}");
+    }
+    for file in &old {
+        assert_eq!(std::fs::read(file)?, b"old");
+    }
+
+    let config = pumpkin_config::chunk::AnvilChunkConfig::default();
+    pumpkin_world::chunk::io::converter::force_upgrade_world(folder.path(), &config)?;
+    let server = test_support::server(&folder).await?;
+    let moved = [
+        "players/data/a.dat",
+        "dimensions/minecraft/the_end/poi/r.0.0.mca",
+    ];
+    for file in moved {
+        assert_eq!(std::fs::read(folder.path().join(file))?, b"old", "{file}");
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
 /// A data pack with the functions `t:<name>`.
 fn write_pack(folder: &Path, functions: &[(&str, &str)]) -> TestResult {
     let pack = folder.join("datapacks/test");
