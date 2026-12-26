@@ -20,6 +20,7 @@ In IronPumpkin, the [`loot`](https://docs.rs/ironpumpkin-mods/latest/ironpumpkin
 | **`neoforge:conditions`** | Skips the file when a condition fails | Ignored: the file loads. The data load conditions wait for M5. |
 | **Context** | `LootContext`: `getRandom`, `getQueriedLootTableId`, `getParameter` | `LootContext`: `random()`, `queried_loot_table_id()`, `params()` |
 | **Roll another table** | `table.getRandomItemsRaw(context, output)` | `context.roll_loot_table_raw("examplemod:extra")`. No modifier runs on that roll. |
+| **Roll a table with modifiers** | `table.getRandomItems(params)` | `world::loot::roll_loot(&table, 0, context.params())` with `world.get_loot_table(id)`. The modifiers run on that roll too, as in NeoForge, so a modifier that rolls its own table must know when to stop. |
 | **Exceptions** | `modifyLoot` logs an exception and goes on | `apply` has no error path. Return the list unchanged when the modifier cannot act. |
 
 ---
