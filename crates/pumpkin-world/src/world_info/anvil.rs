@@ -20,10 +20,8 @@ use crate::world_info::{
     MINIMUM_SUPPORTED_LEVEL_VERSION, WorldVersion,
     data_files::{
         find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
-        read_wandering_trader, read_weather, read_world_clocks, write_custom_boss_events_stub,
-        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        read_wandering_trader, read_weather, read_world_clocks, write_game_rules,
+        write_wandering_trader, write_weather, write_world_clocks, write_world_gen_settings,
     },
     default_data_packs, is_readable_data_version, start_checks,
 };
@@ -262,6 +260,9 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
             level_data.difficulty_locked = difficulty_locked;
         }
     }
+    if let Some(game_time) = data.get_long("Time") {
+        level_data.game_time = game_time;
+    }
     if let Some(last_played) = data.get_long("LastPlayed") {
         level_data.last_played = last_played;
     }
@@ -336,6 +337,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_byte("Difficulty", info.difficulty as i8);
     data.put_bool("DifficultyLocked", info.difficulty_locked);
     data.put_long("LastPlayed", info.last_played);
+    data.put_long("Time", info.game_time);
     data.put_string("LevelName", info.level_name.clone());
 
     put_spawn(info, data);
@@ -377,6 +379,17 @@ fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(NbtCompound::new()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// The `Data` compound of `level.dat`, or of its `level.dat_old` copy.
+pub(super) fn level_dat_data(level_folder: &Path) -> Option<NbtCompound> {
+    [LEVEL_DAT_FILE_NAME, LEVEL_DAT_BACKUP_FILE_NAME]
+        .iter()
+        .find_map(|name| read_level_dat_root(&level_folder.join(name)).ok())
+        .and_then(|mut root| match root.child_tags.remove(LEVEL_DATA_TAG) {
+            Some(NbtTag::Compound(data)) => Some(data),
+            _ => None,
+        })
 }
 
 /// Reads the NBT of `level.dat` or of its `level.dat_old` copy.
@@ -685,31 +698,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         wandering_trader.data_version = data_version;
         if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
             error!("Failed to write wandering_trader.dat: {e}");
-        }
-
-        // custom_boss_events.dat
-        if let Err(e) = write_custom_boss_events_stub(level_folder, data_version) {
-            error!("Failed to write custom_boss_events.dat: {e}");
-        }
-
-        // scheduled_events.dat
-        if let Err(e) = write_scheduled_events_stub(level_folder, data_version) {
-            error!("Failed to write scheduled_events.dat: {e}");
-        }
-
-        // random_sequences.dat
-        if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
-            error!("Failed to write random_sequences.dat: {e}");
-        }
-
-        // scoreboard.dat
-        if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
-            error!("Failed to write scoreboard.dat: {e}");
-        }
-
-        // stopwatches.dat
-        if let Err(e) = write_stopwatches_stub(level_folder, data_version) {
-            error!("Failed to write stopwatches.dat: {e}");
         }
 
         Ok(())
@@ -1051,7 +1039,7 @@ mod test {
         write_gzip_compound_tag(root, File::create(&path)?)?;
         let original = fs::read(&path)?;
         let root_path = minecraft_data_dir(directory.path()).join("scheduled_events.dat");
-        fs::remove_file(&root_path)?;
+        assert!(!root_path.exists());
 
         let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
         AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
@@ -1363,6 +1351,7 @@ mod test {
             enabled_features_missing: false,
             data_version: 4189,
             day_time: 1727,
+            game_time: 4200,
             difficulty: Difficulty::Normal,
             difficulty_locked: false,
             game_rules: GameRuleRegistry {
@@ -1532,14 +1521,9 @@ mod test {
         let data_dir = temp_dir.path().join("data").join("minecraft");
         let expected_files = [
             "game_rules.dat",
-            "random_sequences.dat",
-            "scoreboard.dat",
-            "stopwatches.dat",
             "wandering_trader.dat",
             "world_clocks.dat",
             "world_gen_settings.dat",
-            "scheduled_events.dat",
-            "custom_boss_events.dat",
             "weather.dat",
         ];
 

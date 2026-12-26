@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::{packet::CURRENT_MC_VERSION, translation};
+use pumpkin_protocol::java::client::play::CBossEvent;
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::{ConnectionState, RawPacket, java::packet_decoder::TCPNetworkDecoder};
@@ -90,7 +91,8 @@ fn team(name: &str, players: &[&str]) -> Team {
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
+        death_message_visibility: NameTagVisibility::Always,
+        color: None,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: players.iter().map(ToString::to_string).collect(),
@@ -289,7 +291,10 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         .player
         .get_team()
         .ok_or("player1 has no team in the nether")?;
-    assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
+    assert_eq!(
+        (team.name.as_str(), team.color),
+        ("red", Some(NamedColor::Red))
+    );
     shutdown(&server).await;
     Ok(())
 }
@@ -487,4 +492,148 @@ async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
     );
     shutdown(&server).await;
     Ok(())
+}
+
+#[test]
+fn a_team_update_keeps_the_members() {
+    let mut scoreboard = Scoreboard::default();
+    scoreboard.add_team(&NoTarget, team("red", &["alice"]));
+    scoreboard.update_team(&NoTarget, team("red", &[]));
+    assert_eq!(
+        scoreboard.get_team("red").map(|team| team.players.clone()),
+        Some(vec!["alice".to_string()])
+    );
+}
+
+/// Vanilla `ServerPlayer.die`: the death message visibility of the team picks the readers.
+#[tokio::test]
+async fn a_team_decides_who_reads_a_death_message() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let world = worlds[0].clone();
+    let _clients = [
+        Client::join(&server, &world, 1)?,
+        Client::join(&server, &world, 2)?,
+        Client::join(&server, &world, 3)?,
+    ];
+    for command in [
+        "team add red",
+        "team join red player1",
+        "team join red player2",
+    ] {
+        run(&server, &world, command).map_err(|err| err.message.get_text())?;
+    }
+    for (visibility, readers) in [
+        ("never", vec![]),
+        ("hideForOtherTeams", vec!["player2"]),
+        ("hideForOwnTeam", vec!["player3"]),
+        ("always", vec!["player1", "player2", "player3"]),
+    ] {
+        let command = format!("team modify red deathMessageVisibility {visibility}");
+        run(&server, &world, &command).map_err(|err| err.message.get_text())?;
+        let mut names: Vec<_> =
+            crate::entity::living::death_message_audience(&world, &server, "player1")
+                .iter()
+                .map(|player| player.gameprofile.name.clone())
+                .collect();
+        names.sort_unstable();
+        assert_eq!(names, readers, "{visibility}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// A client that joins after a restart is told the saved scoreboard and boss bars.
+#[tokio::test]
+async fn a_joining_client_gets_the_saved_scoreboard_and_boss_bars() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let first = server(&folder).await?;
+    let world = first.worlds.load()[0].clone();
+    for command in [
+        "scoreboard objectives add kills dummy",
+        "scoreboard objectives setdisplay sidebar kills",
+        "scoreboard players set player1 kills 3",
+        "team add red",
+        "team join red player1",
+        "bossbar add mymod:boss \"Boss\"",
+    ] {
+        run(&first, &world, command).map_err(|err| err.message.get_text())?;
+    }
+    {
+        let mut bossbars = first.bossbars.lock().unwrap();
+        let mut boss = bossbars.get_bossbar("mymod:boss").ok_or("no bar")?;
+        boss.players.push(Uuid::from_u128(1));
+        bossbars.replace_bossbar("mymod:boss".to_string(), boss);
+    };
+    drop(world);
+    first.shutdown().await;
+    drop(first);
+
+    let server = server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    // The real join: a task reads what the client gets while it runs.
+    let Client {
+        player,
+        mut packets,
+    } = Client::admit(&server, &world, 1)?;
+    let reader = tokio::spawn(async move {
+        let mut all = Vec::new();
+        loop {
+            let next = packets.get_raw_packet();
+            let packet = tokio::time::timeout(Duration::from_secs(60), next)
+                .await
+                .ok()?
+                .ok()?;
+            if packet.id == MARKER {
+                return Some(all);
+            }
+            all.push(packet);
+        }
+    });
+    assert!(
+        world
+            .spawn_java_player(&server.basic_config, &player, &server)
+            .await
+    );
+    let java = player.client.java().ok_or("a Java client")?;
+    assert!(java.try_enqueue_raw_packet_direct(MARKER, &[]));
+    java.flush_channel();
+    let packets = reader.await?.ok_or("the client lost the connection")?;
+    let mut board = ClientScoreboard::default();
+    board.apply(&packets)?;
+    assert!(board.objectives.contains("kills"));
+    assert!(board.teams.contains("red"));
+    for id in [
+        CDisplayObjective::to_id(CURRENT_MC_VERSION),
+        CUpdateScore::to_id(CURRENT_MC_VERSION),
+        CBossEvent::to_id(CURRENT_MC_VERSION),
+    ] {
+        assert_eq!(packets.iter().filter(|packet| packet.id == id).count(), 1);
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// The plugin API has no criterion in an update.
+#[test]
+fn an_objective_update_keeps_the_criterion() {
+    let mut scoreboard = Scoreboard::default();
+    let objective = |criterion: &str| {
+        ScoreboardObjective::new(
+            "lives",
+            TextComponent::text("Lives"),
+            RenderType::Integer,
+            None,
+            criterion,
+        )
+    };
+    scoreboard.add_objective(&NoTarget, objective("trigger"));
+    scoreboard.update_objective(&NoTarget, objective("dummy"));
+    assert_eq!(
+        scoreboard
+            .get_objective("lives")
+            .map(|objective| objective.criterion.as_str()),
+        Some("trigger")
+    );
 }

@@ -1,5 +1,6 @@
 use uuid::Uuid;
 
+use crate::server::inactive::name_is_inactive;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -164,6 +165,9 @@ impl CommandExecutor for AddExecutor {
 
         let bossbar = Bossbar::new(text_component);
         let mut bossbars = server.bossbars.lock().unwrap();
+        if bossbars.inactive.holds(&namespace) {
+            return Err(name_is_inactive("boss bar", &namespace, "bossbar remove"));
+        }
 
         bossbars.create_bossbar(namespace.clone(), bossbar.clone());
         let new_size = bossbars.get_bossbars_len();
@@ -349,11 +353,26 @@ impl CommandExecutor for RemoveExecutor {
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
-            return Err(handle_bossbar_error(
-                BossbarUpdateError::InvalidResourceLocation(namespace),
-            ));
+        let mut bossbars = server.bossbars.lock().unwrap();
+        let Some(bossbar) = bossbars.get_bossbar(&namespace) else {
+            if !bossbars.release(&namespace) {
+                return Err(handle_bossbar_error(
+                    BossbarUpdateError::InvalidResourceLocation(namespace),
+                ));
+            }
+            let count = bossbars.get_bossbars_len();
+            drop(bossbars);
+            context.source.send_feedback(
+                TextComponent::translate_cross(
+                    translation::java::COMMANDS_BOSSBAR_REMOVE_SUCCESS,
+                    translation::bedrock::COMMANDS_BOSSBAR_REMOVE,
+                    [TextComponent::text(namespace)],
+                ),
+                true,
+            );
+            return Ok(count as i32);
         };
+        drop(bossbars);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
