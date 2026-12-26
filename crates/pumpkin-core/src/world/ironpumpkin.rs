@@ -10,11 +10,11 @@ use std::cell::{Cell, RefCell};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_world::chunk::entity_record_uuids;
+use pumpkin_world::chunk::{ChunkData, entity_record_uuids};
 use rustc_hash::FxHashSet;
 use tracing::error;
 
-use crate::entity::item::ItemEntity;
+use crate::entity::{item::ItemEntity, unread::warn_kept};
 use crate::plugin::api::events::living::ItemDrop;
 
 use super::sound::is_closer_than;
@@ -143,6 +143,28 @@ fn remove_record(records: &mut Vec<NbtCompound>, uuid: Uuid) {
     for record in records {
         remove_passenger(record, uuid);
     }
+}
+
+fn record_position(record: &NbtCompound) -> Option<Vector3<f64>> {
+    let [x, y, z] = record.get_list("Pos")? else {
+        return None;
+    };
+    Some(Vector3::new(
+        x.as_numeric_double()?,
+        y.as_numeric_double()?,
+        z.as_numeric_double()?,
+    ))
+}
+
+/// Prepares a record from below the dimension for [`World::unread_entities`].
+fn keep_below(record: &mut NbtCompound, dimension: &str) {
+    if record.get_uuid("UUID").is_none() {
+        // As a loaded entity without one. The saves count the copies by it.
+        record.put_uuid("UUID", Uuid::new_v4());
+    }
+    let id = record.get_string("id").unwrap_or_default();
+    let holder = format!("the entity {id} at {:?}", record_position(record));
+    warn_kept("the depth below the dimension", dimension, holder);
 }
 
 /// Removes from `records` the entities that have a record in `fresh`.
@@ -410,10 +432,84 @@ impl World {
                 remove_record(data, uuid);
             }
             if live && !crate::content::is_inactive_record(&record) {
-                self.unread_entities().push((pos, record.clone()));
+                let uuid = record.get_uuid("UUID");
+                let mut waiting = self.unread_entities();
+                // After a crash, the spawn stage of the chunk can give the same record again.
+                waiting.retain(|(_, other)| uuid.is_none() || other.get_uuid("UUID") != uuid);
+                waiting.push((pos, record.clone()));
             }
             data.push(record);
         }
+    }
+
+    /// Takes the records out of `records` whose root stands in the saved part of its chunk below this
+    /// dimension: the dimension was deeper. They stay in the save, as the blocks around them, and go
+    /// back with [`Self::add_unread_records`]. The root can stand in another chunk than the one that
+    /// holds its record. Without the terrain there, each entity below the dimension stays.
+    pub(super) fn take_records_below(&self, records: &mut Vec<NbtCompound>) -> Vec<NbtCompound> {
+        let is_below = |record: &mut NbtCompound| {
+            record_position(record).is_some_and(|place| {
+                let place = BlockPos::floored_v(place);
+                let is_saved = |chunk: &Arc<_>| ChunkData::is_below_dimension(chunk, place.0.y);
+                let saved = || {
+                    self.level
+                        .read_chunk_sync(&place.chunk_position(), is_saved)
+                };
+                place.0.y < self.min_y && saved().unwrap_or(true)
+            })
+        };
+        let mut below: Vec<_> = records.extract_if(.., is_below).collect();
+        for record in &mut below {
+            keep_below(record, self.dimension.minecraft_name);
+        }
+        below
+    }
+
+    /// Keeps a structure entity of a half generated chunk that stands below this dimension, as
+    /// [`Self::take_records_below`], and gives back any other one.
+    pub(super) fn keep_structure_entity_below(
+        &self,
+        mut record: NbtCompound,
+    ) -> Option<NbtCompound> {
+        let place = record_position(&record).map(BlockPos::floored_v);
+        let Some(place) = place.filter(|place| place.0.y < self.min_y) else {
+            return Some(record);
+        };
+        keep_below(&mut record, self.dimension.minecraft_name);
+        self.unread_entities()
+            .push((place.chunk_position(), record));
+        None
+    }
+
+    /// Whether the saved place of a joining player is in the part of the save below this dimension.
+    /// The player joins at the world spawn then. A ride counts with the place of its root vehicle: it
+    /// becomes a record of its chunk, in the same step as the player data drops it.
+    pub(crate) async fn leaves_place_below(&self, player: &Arc<Player>) -> bool {
+        let ride = player.kept_ride();
+        let ride = ride.and_then(|root_vehicle| root_vehicle.get_compound("Entity").cloned());
+        let place = ride.as_ref().and_then(record_position);
+        let place = BlockPos::floored_v(place.unwrap_or_else(|| player.position()));
+        let pos = place.chunk_position();
+        if place.0.y >= self.min_y
+            || !self
+                .level
+                .try_get_or_fetch_chunk(pos, |chunk| chunk.is_below_dimension(place.0.y))
+                .await
+                .unwrap_or(true)
+        {
+            return false;
+        }
+        player.forget_saved_attach();
+        if let Some(mut ride) = ride {
+            keep_below(&mut ride, self.dimension.minecraft_name);
+            self.saves().between_passes(|| {
+                self.forget_unread_entities(&ride);
+                if player.drop_kept_ride() {
+                    self.unread_entities().push((pos, ride));
+                }
+            });
+        }
+        true
     }
 
     fn unread_entities(&self) -> std::sync::MutexGuard<'_, Vec<(Vector2<i32>, NbtCompound)>> {

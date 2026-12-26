@@ -93,6 +93,8 @@ fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
 }
 
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
+    let fitted = chunk.fitted(level.world_gen.load().dimension());
+    let chunk = fitted.map_or(chunk, Arc::new);
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if let Some(cache) = level.world_gen.load().global_structure_cache() {
         for start in chunk.structure_starts() {
@@ -1023,6 +1025,44 @@ mod tests {
             .collect();
         assert_eq!(marks_after, marks_before);
         assert!(!marks_after.is_empty());
+    }
+
+    /// A relight starts dark and computes the light of the dimension only.
+    #[tokio::test]
+    async fn a_relight_leaves_the_sections_below_the_dimension() {
+        use crate::chunk::{ChunkSections, format::anvil::SingleChunkDataSerializer};
+        use pumpkin_data::{Block, dimension::Dimension};
+        use pumpkin_util::math::vector2::Vector2;
+
+        let (level, _dir) = overworld_level();
+        let stone = Block::STONE.default_state.id;
+        for light_populated in [true, false] {
+            let mut chunk = ChunkData::empty(0, 0);
+            chunk.section = ChunkSections::new(28, -128);
+            for y in [-100, 70] {
+                chunk.set_block_absolute_y(1, y, 1, stone);
+            }
+            chunk.light_populated.store(light_populated, Relaxed);
+            let light = (0..28).map(|_| LightContainer::new_filled(15)).collect();
+            chunk.light_engine.lock().unwrap().sky_light = light;
+
+            let mut loaded = process_loaded_chunk(Arc::new(chunk), &level);
+            assert_eq!(matches!(loaded, Chunk::Level(_)), light_populated);
+            if !light_populated {
+                loaded
+                    .upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+            }
+            let Chunk::Level(full) = loaded else {
+                panic!("the chunk did not become a level chunk");
+            };
+            assert_eq!((full.section.min_y, full.section.count), (-64, 24));
+            let saved = full.to_bytes().unwrap();
+            let saved = ChunkData::from_bytes(&saved, Vector2::new(0, 0)).unwrap();
+            let blocks = [-100, 70].map(|y| saved.section.get_block_absolute_y(1, y, 1));
+            assert_eq!(blocks, [Some(stone); 2]);
+            let light = saved.light_engine.lock().unwrap();
+            assert_eq!(light.sky_light[1].get(3, 3, 3), 15);
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::io::{Cursor, ErrorKind, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tracing::{info, warn};
@@ -730,6 +731,8 @@ pub struct PoiStorage {
     folder: PathBuf,
     /// Loaded regions, keyed by (`region_x`, `region_z`)
     regions: FxHashMap<(i32, i32), PoiRegion>,
+    /// The block heights of the dimension. No query sees a record outside of them.
+    heights: Range<i32>,
     /// Held during a save, so that an earlier content cannot replace a later one.
     saving: Arc<Mutex<()>>,
 }
@@ -740,8 +743,17 @@ impl PoiStorage {
         Self {
             folder: poi_folder,
             regions: FxHashMap::default(),
+            heights: i32::MIN..i32::MAX,
             saving: Arc::default(),
         }
+    }
+
+    /// Vanilla `PoiManager.getInChunk` reads the sections of the dimension only. The records outside
+    /// stay in the files: the dimension was deeper or higher.
+    #[must_use]
+    pub const fn with_heights(mut self, min_y: i32, height: i32) -> Self {
+        self.heights = min_y..min_y + height;
+        self
     }
 
     const fn region_coords(pos: &BlockPos) -> (i32, i32) {
@@ -786,6 +798,7 @@ impl PoiStorage {
         let min_section_z = min_z >> 4;
         let max_section_z = max_z >> 4;
 
+        let heights = self.heights.clone();
         let mut records = Vec::new();
         for rx in (min_section_x >> 5)..=(max_section_x >> 5) {
             for rz in (min_section_z >> 5)..=(max_section_z >> 5) {
@@ -799,7 +812,11 @@ impl PoiStorage {
                         continue;
                     }
                     for entry in entries.values() {
-                        if entry.x < min_x || entry.x > max_x || entry.z < min_z || entry.z > max_z
+                        if entry.x < min_x
+                            || entry.x > max_x
+                            || entry.z < min_z
+                            || entry.z > max_z
+                            || !heights.contains(&entry.y)
                         {
                             continue;
                         }
@@ -817,6 +834,9 @@ impl PoiStorage {
     }
 
     fn is_village_center(&mut self, section: SectionPos) -> bool {
+        if !self.heights.contains(&(section.y << 4)) {
+            return false;
+        }
         let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
         region.section_entries(section).is_some_and(|entries| {
             entries.values().any(|entry| {
@@ -876,6 +896,9 @@ impl PoiStorage {
     }
 
     pub fn get_type(&mut self, pos: &BlockPos) -> Option<PoiType> {
+        if !self.heights.contains(&pos.0.y) {
+            return None;
+        }
         let (rx, rz) = Self::region_coords(pos);
         let region = self.get_or_load_region(rx, rz);
         let entry = region.entry_at(pos)?;
@@ -1102,6 +1125,7 @@ impl PoiStorage {
         let min_rz = (min_z >> 4) >> 5;
         let max_rz = (max_z >> 4) >> 5;
 
+        let heights = self.heights.clone();
         let mut results = Vec::new();
 
         for rx in min_rx..=max_rx {
@@ -1116,7 +1140,7 @@ impl PoiStorage {
 
                     let dx = (entry.x - center.0.x).abs();
                     let dz = (entry.z - center.0.z).abs();
-                    if dx <= radius && dz <= radius {
+                    if dx <= radius && dz <= radius && heights.contains(&entry.y) {
                         results.push(entry.pos());
                     }
                 }
@@ -1152,6 +1176,7 @@ impl PoiStorage {
         let min_rz = ((center.0.z - radius) >> 4) >> 5;
         let max_rz = ((center.0.z + radius) >> 4) >> 5;
 
+        let heights = self.heights.clone();
         let mut best: Option<(BlockPos, String, i64)> = None;
 
         for rx in min_rx..=max_rx {
@@ -1160,6 +1185,7 @@ impl PoiStorage {
                 for entry in region.get_all() {
                     if (entry.x - center.0.x).abs() > radius
                         || (entry.z - center.0.z).abs() > radius
+                        || !heights.contains(&entry.y)
                         || !matches(&entry.poi_type, entry.pos())
                     {
                         continue;

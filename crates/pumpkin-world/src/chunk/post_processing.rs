@@ -51,6 +51,25 @@ impl PostProcessing {
         self.sections.iter().all(Vec::is_empty)
     }
 
+    /// Takes the marks of the lowest `count` sections. The next section is the lowest one then.
+    pub(super) fn split_lowest(&mut self, count: usize) -> Self {
+        let own = self.sections.split_off(count.min(self.sections.len()));
+        Self {
+            sections: std::mem::replace(&mut self.sections, own),
+        }
+    }
+
+    /// Puts `count` sections with the marks of `lower` below the lowest section.
+    pub(super) fn put_below(&mut self, lower: &Self, count: usize) {
+        if self.is_empty() && lower.is_empty() {
+            return;
+        }
+        let mut sections = lower.sections.clone();
+        sections.resize_with(count, Vec::new);
+        sections.append(&mut self.sections);
+        self.sections = sections;
+    }
+
     /// The marked positions in vanilla order: by section index, then in mark order. Vanilla
     /// `ProtoChunk.unpackOffsetCoordinates`.
     pub fn positions(

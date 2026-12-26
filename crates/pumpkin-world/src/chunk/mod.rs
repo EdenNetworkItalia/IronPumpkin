@@ -15,14 +15,15 @@ use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::ops::RangeInclusive;
-use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
 use thiserror::Error;
 use unread::{PaletteLayer, UnreadPalettes};
 use uuid::Uuid;
 
+pub(crate) mod below;
 pub mod format;
 pub mod io;
 pub mod palette;
@@ -453,6 +454,8 @@ pub struct ChunkSections {
     /// The saved blocks and biomes that this server does not have, at their positions.
     pub unread: UnreadPalettes,
     pub min_y: i32,
+    /// The saved sections below the dimension. A save writes them, and nothing else reads them.
+    pub(crate) below: Option<Arc<below::ChunkPart>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -803,6 +806,7 @@ impl ChunkSections {
             keep_block_biomes: AtomicBool::new(false),
             unread: UnreadPalettes::default(),
             min_y,
+            below: None,
         }
     }
 
@@ -831,6 +835,7 @@ impl ChunkSections {
             keep_block_biomes: AtomicBool::new(false),
             unread: UnreadPalettes::default(),
             min_y,
+            below: None,
         }
     }
 

@@ -254,6 +254,11 @@ impl Player {
         saved_position(&nbt)
     }
 
+    /// The player joins without the vehicle of its chunk that it waits for.
+    pub(crate) fn forget_saved_attach(&self) {
+        self.root_vehicle_uuid.store(None);
+    }
+
     pub(super) fn has_waiting_ride(&self) -> bool {
         self.unread().ride_waits
     }

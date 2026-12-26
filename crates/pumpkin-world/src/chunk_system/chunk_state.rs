@@ -256,6 +256,7 @@ impl Chunk {
         let mut sections =
             ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y);
         sections.unread = proto_chunk.unread.clone();
+        sections.below.clone_from(&proto_chunk.sections_below);
         sections
     }
 
