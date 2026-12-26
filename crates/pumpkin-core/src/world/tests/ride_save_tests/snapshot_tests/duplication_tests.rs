@@ -31,6 +31,7 @@ use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod leave_tests;
+mod review_part1_tests;
 
 const AT: BlockPos = BlockPos::new(8, 64, 8);
 const DEADLINE: Duration = Duration::from_secs(30);

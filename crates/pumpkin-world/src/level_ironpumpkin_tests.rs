@@ -1190,6 +1190,51 @@ async fn the_copies_of_a_dropped_save_are_written_later() {
     assert_eq!(saved.custom_data.lock().unwrap().get_int("value"), Some(1));
 }
 
+/// The write of the older of two copies fails. The retry never puts it over the newer one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_older_copy_never_replaces_the_newer_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let pos = Vector2::new(0, 0);
+    let (folder, level) = level_with_saved_area(pos).await;
+    level.flush_all_regions().await;
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let (_, chunk) = saved_chunk(pos, None);
+    let copy = |value| {
+        chunk.custom_data.lock().unwrap().put_int("value", value);
+        chunk.mark_dirty(true);
+        level.queue_terrain(std::slice::from_ref(&chunk), false)
+    };
+    let (first, second) = (copy(1), copy(2));
+    let region = level.level_folder.region_folder.clone();
+    let files: Vec<_> = std::fs::read_dir(&region)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let set = |folder, file| {
+        for path in &files {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(file)).unwrap();
+        }
+        std::fs::set_permissions(&region, std::fs::Permissions::from_mode(folder)).unwrap();
+    };
+    set(0o555, 0o444);
+    let failed = level.write_terrain(first, false).await;
+    let read_after_failure = value(&*level.chunk_saver_read(pos).await);
+    set(0o755, 0o644);
+    level.write_terrain(second, false).await.unwrap();
+    level.flush_due_regions().await;
+    level.flush_all_regions().await;
+    let root = folder.path().to_path_buf();
+    let on_disk =
+        Level::from_root_folder(&LevelConfig::default(), root, 0, Dimension::OVERWORLD).unwrap();
+    let saved = value(&*on_disk.chunk_saver_read(pos).await);
+    assert!(
+        failed.is_err(),
+        "the write did not fail, so this proves nothing"
+    );
+    assert_eq!((read_after_failure, saved), (Some(2), Some(2)));
+}
+
 impl Level {
     async fn chunk_saver_read(&self, pos: Vector2<i32>) -> SyncChunk {
         let (sender, mut chunks) = tokio::sync::mpsc::channel(1);
