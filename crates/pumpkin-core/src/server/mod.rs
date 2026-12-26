@@ -92,8 +92,8 @@ pub mod ticker;
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
-pub use tick_gate::PluginWait;
-pub(crate) use tick_gate::TickGate;
+pub(crate) use tick_gate::{Entry, TickGate};
+pub use tick_gate::{PluginWait, TickWaitError, waiting_handler};
 
 use crate::data::advancement_data::AdvancementManager;
 use online_profiles::{OnlineProfile, OnlineProfiles};
@@ -1695,7 +1695,9 @@ impl Server {
         info!("Starting worlds");
         let worlds = self.worlds.load_full();
         for world in worlds.iter() {
-            world.prepare_to_close().await;
+            if let Err(err) = world.prepare_to_close().await {
+                error!("A dimension still ticks during shutdown: {err}");
+            }
         }
         // One snapshot of all worlds, then the storages close.
         if let Some(server) = self.shared() {
@@ -2173,7 +2175,6 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
-            self.saves.gate.wait_for_joined_calls();
             self.saves.serve();
             Self::resume_player_flushes(&suspended);
         });
@@ -2190,7 +2191,7 @@ impl Server {
     pub fn tick_players_and_network(self: &Arc<Self>) {
         let worlds = self.worlds.load();
 
-        for world in worlds.iter() {
+        for world in worlds.iter().filter(|world| !world.is_closing()) {
             // Vanilla ticks each level while the game is frozen, so the level tick events fire.
             self.plugin_manager
                 .fire_blocking_with(self, || LevelTickEventPre::new(world.clone()));
@@ -2228,6 +2229,9 @@ impl Server {
 
         let worlds = self.worlds.load();
         worlds.par_iter().for_each(|world| {
+            if world.is_closing() {
+                return;
+            }
             self.plugin_manager
                 .fire_blocking_with(self, || LevelTickEventPre::new(world.clone()));
             world.tick(self);

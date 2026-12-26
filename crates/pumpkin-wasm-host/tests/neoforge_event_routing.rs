@@ -80,6 +80,7 @@ fn handler() -> Arc<dyn DynEventHandler> {
     let engine = Engine::new(&config).expect("engine");
     let store = support::RUNTIME.block_on(async {
         start_legacy_store(
+            "test".to_owned(),
             Store::new(&engine, PluginHostState::new()),
             LegacySyncReentry::new(),
             Arc::new(TokioSpawner::new(tokio::runtime::Handle::current())),

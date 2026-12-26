@@ -5,7 +5,7 @@ use super::*;
 use crate::entity::RemovalReason;
 use crate::entity::player::Player;
 use crate::plugin::guest_call::{GuestCall, InGuestCall};
-use crate::server::PluginWait;
+use crate::server::{PluginWait, waiting_handler};
 use std::time::{Duration, Instant};
 
 mod fault_tests;
@@ -694,6 +694,29 @@ async fn a_leave_does_not_wait_for_a_stuck_tick() -> TestResult {
     Ok(())
 }
 
+#[derive(Default)]
+struct Guest {
+    handler: Option<u64>,
+    gave_way: std::sync::atomic::AtomicUsize,
+}
+
+impl GuestCall for Guest {
+    fn defer(&self, _label: &str, _run: Box<dyn FnOnce() + Send>) {}
+
+    fn plugin(&self) -> &'static str {
+        "guest"
+    }
+
+    fn give_way(&self) {
+        self.gave_way
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn handler(&self) -> Option<u64> {
+        self.handler
+    }
+}
+
 /// A command that waits for a plugin holds the next tick back. So a save that this plugin starts on
 /// another thread, as a Wasm guest does, does not wait for the end of a tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -708,7 +731,12 @@ async fn a_save_of_a_plugin_during_a_command_does_not_wait_for_the_tick() -> Tes
                         server.run_alone_blocking(|| {
                             let _wait = PluginWait::start();
                             let saves = server.saves.clone();
-                            let save = async move { saves.at_tick_point(|_| ()).await };
+                            let guest = Arc::new(Guest {
+                                handler: waiting_handler(),
+                                ..Guest::default()
+                            });
+                            let save = Box::pin(async move { saves.at_tick_point(|_| ()).await });
+                            let save = InGuestCall::new(guest, save);
                             server.runtime.block_on(server.runtime.spawn(save))
                         })
                     });
@@ -723,30 +751,45 @@ async fn a_save_of_a_plugin_during_a_command_does_not_wait_for_the_tick() -> Tes
     Ok(())
 }
 
-/// The call of a guest holds the admission of its store. When it waits with a save for the end of
-/// the tick, and the tick then waits for the same store, the save runs at once.
+/// The last save of a world comes after its last tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closing_world_lets_its_tick_end_and_does_not_tick_again() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let tick = world.start_tick().ok_or("the world does not tick")?;
+    let closes = tokio::spawn({
+        let world = world.clone();
+        async move { world.prepare_to_close().await }
+    });
+    tokio::time::sleep(PAUSE).await;
+    assert!(!closes.is_finished(), "it closes during its tick");
+    drop(tick);
+    closes.await??;
+    let age = world.get_world_age();
+    world.tick(&server);
+    assert_eq!(world.get_world_age(), age, "it ticks again");
+    server.shutdown().await;
+    Ok(())
+}
+
+/// The handler of one plugin can move an item in two steps. So a save that does not come from this
+/// handler waits for the end of the tick. The save of a guest lets the other guests run meanwhile:
+/// the tick can wait for one of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_waiting_save_of_a_guest_runs_when_the_tick_waits_for_a_plugin() -> TestResult {
-    struct Call;
-    impl GuestCall for Call {
-        fn defer(&self, _label: &str, _run: Box<dyn FnOnce() + Send>) {}
-    }
+async fn a_save_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> TestResult {
     let (_folder, server, _world) = started(&[HERE]).await?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ticker = ticker_of(&server, &stop, |_| {});
-    let save = |call: Option<Arc<dyn GuestCall>>| {
+    let save = || {
         let saves = server.saves.clone();
-        let save = Box::pin(async move {
+        Box::pin(async move {
             let start = Instant::now();
             saves.at_tick_point(|_| ()).await.unwrap();
             start.elapsed()
-        });
-        match call {
-            Some(call) => server.runtime.spawn(InGuestCall::new(call, save)),
-            None => server.runtime.spawn(save),
-        }
+        })
     };
-    let (of_guest, of_server) = (save(Some(Arc::new(Call))), save(None));
+    let guest = Arc::new(Guest::default());
+    let of_guest = InGuestCall::new(guest.clone(), save());
+    let (of_guest, of_server) = (server.runtime.spawn(of_guest), server.runtime.spawn(save()));
     std::thread::scope(|scope| {
         scope.spawn(|| {
             server.run_alone_blocking(|| {
@@ -760,9 +803,12 @@ async fn a_waiting_save_of_a_guest_runs_when_the_tick_waits_for_a_plugin() -> Te
     stop.store(true, std::sync::atomic::Ordering::Release);
     ticker.join().unwrap();
     server.shutdown().await;
-    let stuck = Duration::from_secs(2);
-    assert!(times[0] < stuck, "the save of the guest: {times:?}");
-    assert!(times[1] > stuck, "a save of the server: {times:?}");
+    // No tick ends here, so both wait until a tick counts as stuck.
+    assert!(
+        times.iter().all(|time| *time > Duration::from_secs(2)),
+        "{times:?}"
+    );
+    assert_eq!(guest.gave_way.load(std::sync::atomic::Ordering::Relaxed), 1);
     Ok(())
 }
 

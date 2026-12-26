@@ -33,7 +33,8 @@ use pumpkin_core::{
         java::{JavaClient, neoforge::NegotiatedState, pending::PendingConnection},
         packet_limiter::PacketRateLimiter,
     },
-    server::Server,
+    plugin::guest_call::{self, GuestCall},
+    server::{Server, waiting_handler},
     world::World,
 };
 use pumpkin_util::{GameMode, world_seed::Seed};
@@ -239,4 +240,41 @@ fn join(
         world.add_player(&player).unwrap();
         (player, peer)
     })
+}
+
+struct Guest {
+    handler: Option<u64>,
+}
+
+impl GuestCall for Guest {
+    fn defer(&self, _label: &str, _run: Box<dyn FnOnce() + Send>) {}
+
+    fn plugin(&self) -> &'static str {
+        "guest"
+    }
+
+    fn give_way(&self) {}
+
+    fn handler(&self) -> Option<u64> {
+        self.handler
+    }
+}
+
+/// The Wasm guest that the current thread calls. A handler that the server waits for calls this on
+/// its own thread, and another thread runs the import of the guest.
+pub fn guest() -> Arc<dyn GuestCall> {
+    Arc::new(Guest {
+        handler: waiting_handler(),
+    })
+}
+
+/// Runs `task` as `pumpkin-wasm-host` runs a blocking import: another thread runs it for the guest
+/// that the current thread calls and waits for.
+pub fn in_guest<R: Send>(task: impl FnOnce() -> R + Send) -> R {
+    let guest = guest();
+    let result = std::thread::scope(|scope| {
+        let import = scope.spawn(|| guest_call::enter(&guest, task));
+        import.join()
+    });
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }

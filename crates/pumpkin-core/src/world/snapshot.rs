@@ -5,7 +5,7 @@
 //! takes everything in one pass, and other threads write the snapshots in their order.
 
 use std::collections::VecDeque;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, Location, catch_unwind};
 use std::sync::atomic::AtomicU8;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 use tracing::{error, warn};
 
 use crate::plugin::{guest_call, player_events::Deferral};
-use crate::server::TickGate;
+use crate::server::{Entry, TickGate, TickWaitError};
 
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
@@ -164,12 +164,31 @@ impl Saves {
         }
     }
 
-    /// Runs `job` at the end of the tick, and at once when no ticker runs, when a command calls it,
-    /// or when the tick or a command waits for a plugin, whose handler can be the caller. A tick
-    /// that does not end delays the job for [`STUCK_TICK`]. The argument tells whether the job may
-    /// use the simulation pool. The job fires no event and waits for nothing.
+    /// Runs `job` at the end of the tick, and at once when no ticker runs or when a command or a
+    /// handler inside the tick calls it. A tick that does not end delays the job for
+    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job fires
+    /// no event and waits for nothing.
     pub(crate) async fn at_tick_point<R: Send + 'static>(
         &self,
+        job: impl FnOnce(bool) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        let caller = Location::caller();
+        // A handler that a Wasm guest runs saves from another thread than the one that waits for it.
+        let of_handler = async {
+            match self.gate.join_guest(caller).await {
+                Some(entry) => entry,
+                None => std::future::pending().await,
+            }
+        };
+        // The futures of all saves contain this one.
+        Box::pin(self.at_tick_point_or_in(of_handler, job)).await
+    }
+
+    /// [`Self::at_tick_point`] for a job that runs as soon as `entry` gives it a turn inside the
+    /// tick.
+    async fn at_tick_point_or_in<R: Send + 'static>(
+        &self,
+        entry: impl Future<Output = Result<Entry, TickWaitError>>,
         job: impl FnOnce(bool) -> R + Send + 'static,
     ) -> Result<R, String> {
         let (done, mut result) = oneshot::channel();
@@ -178,19 +197,31 @@ impl Saves {
         });
         let job = Arc::new(Mutex::new(Some(job)));
         let failed = |_| "The snapshot failed".to_owned();
+        let mut inside = None;
         if let Some(deadline) = self.wait_for_tick(&job) {
-            // The tick can wait for the admission that the guest call of this save holds.
-            let from_guest = guest_call::current().is_some();
+            let stuck = async {
+                if let Some(guest) = guest_call::current() {
+                    guest.give_way();
+                }
+                tokio::time::sleep_until(deadline.into()).await;
+            };
             tokio::select! {
                 biased;
                 result = &mut result => return result.map_err(failed),
-                () = self.gate.plugin_wait(), if from_guest => {}
-                () = tokio::time::sleep_until(deadline.into()) => {
+                entry = entry => match entry {
+                    Ok(entry) => inside = Some(entry),
+                    // The ticker does not run a job whose caller is gone.
+                    Err(error) => if lock(&job).take().is_some() {
+                        return Err(error.to_string());
+                    },
+                },
+                () = stuck => {
                     warn!("The tick has not ended for {STUCK_TICK:?}, a save runs beside it");
                 }
             }
         }
         self.run(&job, false);
+        drop(inside);
         result.await.map_err(failed)
     }
 
@@ -199,8 +230,7 @@ impl Saves {
         let mut jobs = lock(&self.jobs);
         let ticker = jobs.ticker.as_ref()?;
         let deadline = ticker.served + STUCK_TICK;
-        let holds_gate = self.gate.is_inside() || self.gate.waits_for_plugin();
-        if holds_gate || ticker.is_current() || deadline <= Instant::now() {
+        if self.gate.is_inside() || ticker.is_current() || deadline <= Instant::now() {
             return None;
         }
         jobs.waiting.push(job.clone());
@@ -385,8 +415,10 @@ impl Saves {
     ) -> Vec<Arc<dyn EntityBase>> {
         let runtime = tokio::runtime::Handle::current();
         let (saves, world) = (self.clone(), world.clone());
+        let closer = world.clone();
+        let of_closer = async { Ok(closer.turn_of_closer().await) };
         let unloaded = self
-            .at_tick_point(move |parallel| {
+            .at_tick_point_or_in(of_closer, move |parallel| {
                 let (mut tries, mut replaced) = (CLAIM_TRIES, Vec::new());
                 loop {
                     let worlds = [world.clone()];
@@ -534,7 +566,8 @@ impl Saves {
 
     #[cfg(test)]
     pub(crate) fn has_waiting_job(&self) -> bool {
-        !lock(&self.jobs).waiting.is_empty()
+        let jobs = lock(&self.jobs);
+        jobs.waiting.iter().any(|job| lock(job).is_some())
     }
 
     #[cfg(test)]

@@ -43,6 +43,16 @@ impl GuestCall for Recorder {
     fn defer(&self, _label: &str, run: Work) {
         self.0.lock().unwrap().push(run);
     }
+
+    fn plugin(&self) -> &'static str {
+        "recorder"
+    }
+
+    fn give_way(&self) {}
+
+    fn handler(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A handler of `PacketSentEvent` that counts the chat packets of the player `name`.

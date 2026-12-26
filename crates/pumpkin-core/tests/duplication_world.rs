@@ -921,16 +921,18 @@ fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
             let (mut taken, mut passes) = (0, 0);
             // Each pass is the part of a tick that moves items.
             while !moved.load(Ordering::Acquire) {
-                support::server().run_between_ticks_blocking(|| {
-                    for (pos, entity, inventory) in sources.iter().skip(passes % 7).step_by(7) {
-                        let live = world.get_block_entity(pos);
-                        if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
-                            taken += u32::from(inventory.remove_stack(0).item_count);
+                support::server()
+                    .run_between_ticks_blocking(|| {
+                        for (pos, entity, inventory) in sources.iter().skip(passes % 7).step_by(7) {
+                            let live = world.get_block_entity(pos);
+                            if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
+                                taken += u32::from(inventory.remove_stack(0).item_count);
+                            }
+                            // Slower than the command, so both want the region at the same time.
+                            std::thread::sleep(Duration::from_micros(5));
                         }
-                        // Slower than the command, so both want the region at the same time.
-                        std::thread::sleep(Duration::from_micros(5));
-                    }
-                });
+                    })
+                    .unwrap();
                 passes += 1;
             }
             taken

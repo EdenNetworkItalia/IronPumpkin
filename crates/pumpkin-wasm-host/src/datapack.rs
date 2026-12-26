@@ -6,7 +6,7 @@ use crate::pumpkin::plugin::datapack::{
 };
 use crate::state::PluginHostState;
 use crate::{AccessorExt, RequireServer};
-use pumpkin_core::data::datapack::DatapackManager;
+use pumpkin_core::{data::datapack::DatapackManager, server::TickWaitError};
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl DatapackHost for PluginHostState {}
@@ -74,9 +74,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let position = to_data_enable_position(position);
 
         run_blocking(accessor, move || {
-            server.run_between_ticks_blocking(|| {
+            flatten(server.run_between_ticks_blocking(|| {
                 DatapackManager::enable_pack(&server, &name, position)
-            })
+            }))
         })
         .await
     }
@@ -89,7 +89,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let server = accessor.server()?;
 
         run_blocking(accessor, move || {
-            server.run_between_ticks_blocking(|| DatapackManager::disable_pack(&server, &name))
+            flatten(
+                server.run_between_ticks_blocking(|| DatapackManager::disable_pack(&server, &name)),
+            )
         })
         .await
     }
@@ -101,7 +103,7 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let server = accessor.server()?;
 
         run_blocking(accessor, move || {
-            server.run_between_ticks_blocking(|| DatapackManager::reload(&server))
+            flatten(server.run_between_ticks_blocking(|| DatapackManager::reload(&server)))
         })
         .await
     }
@@ -114,14 +116,18 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let server = accessor.server()?;
 
         run_blocking(accessor, move || {
-            server
-                .run_between_ticks_blocking(|| {
-                    DatapackManager::execute_function_from_console(&server, &name)
-                })
-                .map(|count| count as u32)
+            flatten(server.run_between_ticks_blocking(|| {
+                DatapackManager::execute_function_from_console(&server, &name)
+            }))
+            .map(|count| count as u32)
         })
         .await
     }
+}
+
+/// The result of a call that ran, or why it did not run.
+fn flatten<T>(result: Result<Result<T, String>, TickWaitError>) -> Result<T, String> {
+    result.map_err(|error| error.to_string())?
 }
 
 fn to_wit_datapack_info(info: pumpkin_core::data::datapack::DatapackInfo) -> WitDatapackInfo {

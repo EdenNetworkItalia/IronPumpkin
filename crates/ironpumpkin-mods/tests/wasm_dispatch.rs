@@ -3154,9 +3154,11 @@ fn a_wasm_handler_performs_a_command_while_the_gate_is_held() {
     ipc(GUEST, "perform-on BlockBreakEvent TickPerformer seed");
 
     let ended = ends(move || {
-        support::server().run_between_ticks_blocking(|| {
-            support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
-        });
+        support::server()
+            .run_between_ticks_blocking(|| {
+                support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
+            })
+            .unwrap();
     });
     assert!(ended.is_some(), "the command never ends");
     assert!(ipc(GUEST, "log").contains("performed true"));
@@ -3199,12 +3201,14 @@ fn a_plugin_performs_a_command_while_a_tick_fires_an_event() {
     let (inside, ticks) = std::sync::mpsc::channel();
     let tick = std::thread::spawn(move || {
         ends(move || {
-            support::server().run_between_ticks_blocking(|| {
-                inside.send(()).unwrap();
-                // The plugin calls in the meantime.
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
-            });
+            support::server()
+                .run_between_ticks_blocking(|| {
+                    inside.send(()).unwrap();
+                    // The plugin calls in the meantime.
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
+                })
+                .unwrap();
         })
     });
     ticks.recv().unwrap();
@@ -3226,7 +3230,9 @@ fn a_plugin_that_gets_a_message_inside_a_tick_performs_a_command() {
     let _player = player_at("InsidePerformer", 40.5);
     let outside = ends(|| ipc(GUEST, "perform InsidePerformer seed"));
     let inside = ends(|| {
-        support::server().run_between_ticks_blocking(|| ipc(GUEST, "perform InsidePerformer seed"))
+        support::server()
+            .run_between_ticks_blocking(|| ipc(GUEST, "perform InsidePerformer seed"))
+            .unwrap()
     });
     assert_eq!(
         (outside.as_deref(), inside.as_deref()),

@@ -1,5 +1,8 @@
 //! Calls of plugins against the ticks and the commands of the server. Each test has a time limit:
 //! two calls that wait for each other fail the test.
+//!
+//! The model is the server thread of `NeoForge`: the call of a handler is a part of the tick, and the
+//! call of any other task waits for its end.
 #![expect(
     clippy::unwrap_used,
     reason = "a test fails on the first missing value"
@@ -28,6 +31,7 @@ use pumpkin_core::{
     net::java::neoforge::NegotiatedState,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
+        guest_call::InGuestCall,
         level::tick::PlayerTickEventPost,
         server::{server_tick_end::ServerTickEndEvent, server_tick_start::ServerTickStartEvent},
         world::level_tick::LevelTickEventPost,
@@ -125,16 +129,12 @@ fn perform(command: &str) {
 
 /// Performs a command as a Wasm guest does: another thread runs it, and the caller waits.
 fn perform_as_guest(command: &'static str) {
-    std::thread::spawn(move || {
-        support::server().run_between_ticks_blocking(|| perform(command));
-    })
-    .join()
-    .unwrap();
+    support::in_guest(|| between_ticks(|| perform(command)));
 }
 
-/// Runs `task` as a tick or a command does, with the gate held.
-fn holding_the_gate(task: impl FnOnce()) {
-    support::server().run_between_ticks_blocking(task);
+/// Runs `task` as a command does, with the gate held.
+fn between_ticks(task: impl FnOnce()) {
+    support::server().run_between_ticks_blocking(task).unwrap();
 }
 
 fn fire_an_event() {
@@ -183,19 +183,10 @@ fn handlers_in_a_parallel_phase_perform_commands() {
     assert_eq!(count.load(Ordering::Relaxed), PLAYERS);
 }
 
-/// A task of a plugin waits for the end of the tick with a lock of the plugin, and then the tick
-/// runs a handler that needs the lock. A Wasm guest has such a lock: the admission of its store.
-#[test]
-fn a_call_that_waits_with_the_lock_of_a_handler_runs() {
-    let _serial = support::serial();
-    let lock = Arc::new(Mutex::new(0));
-    let active = Arc::new(AtomicBool::new(true));
-    let (in_handler, on_tick) = (lock.clone(), active.clone());
-    on::<LevelTickEventPost, _>(move |_| {
-        if on_tick.load(Ordering::Relaxed) {
-            *in_handler.lock().unwrap() += 1;
-        }
-    });
+/// A task of a plugin waits for the end of a tick with a lock of the plugin, and then `needs_lock`
+/// runs code of the plugin inside this tick that needs the lock. On `NeoForge` the server stops here
+/// for good. Returns the value behind the lock.
+fn call_with_a_lock(lock: &Arc<Mutex<i32>>, needs_lock: fn()) -> i32 {
     let (held, is_held) = mpsc::channel();
     let (inside, is_inside) = mpsc::channel();
     let in_task = lock.clone();
@@ -204,54 +195,62 @@ fn a_call_that_waits_with_the_lock_of_a_handler_runs() {
             let mut value = in_task.lock().unwrap();
             held.send(()).unwrap();
             is_inside.recv().unwrap();
-            support::server().run_between_ticks_blocking(|| *value += 10);
-        });
+            support::server().run_between_ticks_blocking(|| *value += 10)
+        })
     });
     is_held.recv().unwrap();
-
     within("the tick", move || {
-        holding_the_gate(|| {
+        between_ticks(|| {
             inside.send(()).unwrap();
             std::thread::sleep(ARRIVES);
-            fire_an_event();
+            needs_lock();
         });
     });
+    let result = task.join().unwrap();
+    assert!(result.is_err(), "the call ran beside the tick");
+    within("a call after the tick", || between_ticks(|| ()));
+    *lock.lock().unwrap()
+}
 
-    task.join().unwrap();
-    active.store(false, Ordering::Relaxed);
-    assert_eq!(*lock.lock().unwrap(), 11);
+/// The call ends with an error and does not run, so the server goes on.
+#[test]
+fn a_call_that_waits_with_the_lock_of_a_handler_ends_with_an_error() {
+    let _serial = support::serial();
+    let lock = Arc::new(Mutex::new(0));
+    let in_handler = lock.clone();
+    on::<LevelTickEventPost, _>(move |_| *in_handler.lock().unwrap() += 1);
+    assert_eq!(call_with_a_lock(&lock, fire_an_event), 1);
 }
 
 /// The same with the command of a plugin instead of an event.
 #[test]
-fn a_call_that_waits_with_the_lock_of_a_command_runs() {
+fn a_call_that_waits_with_the_lock_of_a_command_ends_with_an_error() {
     let _serial = support::serial();
     let lock = Arc::new(Mutex::new(0));
     let in_command = lock.clone();
     plugin_command("needs-the-lock", move || *in_command.lock().unwrap() += 1);
-    let (held, is_held) = mpsc::channel();
-    let (inside, is_inside) = mpsc::channel();
-    let in_task = lock.clone();
-    let task = std::thread::spawn(move || {
-        within("the call of the plugin", move || {
-            let mut value = in_task.lock().unwrap();
-            held.send(()).unwrap();
-            is_inside.recv().unwrap();
-            support::server().run_between_ticks_blocking(|| *value += 10);
-        });
-    });
-    is_held.recv().unwrap();
+    assert_eq!(call_with_a_lock(&lock, || perform("needs-the-lock")), 1);
+}
 
-    within("the command", move || {
-        holding_the_gate(|| {
-            inside.send(()).unwrap();
-            std::thread::sleep(ARRIVES);
-            perform("needs-the-lock");
-        });
+/// A handler that waits for a task of its own, which waits for the end of this tick.
+#[test]
+fn a_handler_that_waits_for_its_own_task_goes_on() {
+    let _serial = support::serial();
+    let count = counter("of-a-task");
+    let first = AtomicBool::new(true);
+    let (sender, result) = mpsc::channel();
+    on::<LevelTickEventPost, _>(move |_| {
+        if first.swap(false, Ordering::Relaxed) {
+            let task = std::thread::spawn(|| {
+                support::server().run_between_ticks_blocking(|| perform("of-a-task"))
+            });
+            sender.send(task.join().unwrap()).unwrap();
+        }
     });
-
-    task.join().unwrap();
-    assert_eq!(*lock.lock().unwrap(), 11);
+    within("the tick", || support::server().tick());
+    let error = result.recv().unwrap().unwrap_err();
+    assert!(error.to_string().contains("server/mod.rs"), "{error}");
+    assert_eq!(count.load(Ordering::Relaxed), 0, "it ran inside the tick");
 }
 
 #[test]
@@ -300,10 +299,11 @@ where
         if !first.swap(true, Ordering::Relaxed) {
             let (done, end) = mpsc::channel();
             let call = call();
-            support::RUNTIME.spawn(async move {
+            let import = Box::pin(async move {
                 call.await;
                 done.send(()).unwrap();
             });
+            support::RUNTIME.spawn(InGuestCall::new(support::guest(), import));
             end.recv().unwrap();
         }
     });
@@ -387,7 +387,7 @@ fn the_ticker_stops_while_a_plugin_call_waits() {
         move || {
             within("the calls of the plugin", move || {
                 while !stopped.load(Ordering::Relaxed) {
-                    support::server().run_between_ticks_blocking(|| {
+                    between_ticks(|| {
                         calls.fetch_add(1, Ordering::Relaxed);
                         std::thread::sleep(Duration::from_millis(1));
                     });
@@ -429,7 +429,7 @@ fn the_ticker_stops_while_a_plugin_call_waits() {
 fn a_panic_between_two_ticks_opens_the_gate() {
     let _serial = support::serial();
     let result = std::panic::catch_unwind(|| {
-        holding_the_gate(|| std::panic::resume_unwind(Box::new("in a command")));
+        between_ticks(|| std::panic::resume_unwind(Box::new("in a command")));
     });
     assert!(result.is_err());
     assert!(!support::server().is_inside_tick());

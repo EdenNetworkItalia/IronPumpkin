@@ -10,6 +10,8 @@
 //!   `PacketSentEvent` listens.
 //! - A host import that returns a value from an event runs in [`native_handlers_only`], and its
 //!   blocking fires skip the Wasm handlers.
+//! - A call that waits for the end of a tick gives the root permit away through
+//!   [`GuestCall::give_way`]. The tick can fire an event at a Wasm handler meanwhile.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,6 +26,17 @@ pub trait GuestCall: Send + Sync {
     /// Runs `run` after the guest call returns, after the work that the store deferred before it.
     /// `label` names the work in the log.
     fn defer(&self, label: &str, run: Box<dyn FnOnce() + Send>);
+
+    /// The name of the plugin, for the log.
+    fn plugin(&self) -> &str;
+
+    /// Gives the root permit away: the call of the current thread waits for something that another
+    /// guest call can hold back.
+    fn give_way(&self);
+
+    /// The wait of the server that led to the call of the current thread, which
+    /// [`waiting_handler`](crate::server::waiting_handler) gave when the call started.
+    fn handler(&self) -> Option<u64>;
 }
 
 thread_local! {
@@ -159,6 +172,16 @@ mod tests {
     impl GuestCall for Recorder {
         fn defer(&self, label: &str, _run: Box<dyn FnOnce() + Send>) {
             self.0.lock().unwrap().push(label.to_owned());
+        }
+
+        fn plugin(&self) -> &'static str {
+            "recorder"
+        }
+
+        fn give_way(&self) {}
+
+        fn handler(&self) -> Option<u64> {
+            None
         }
     }
 

@@ -35,6 +35,8 @@ impl RuntimeSpawner for TokioSpawner {
 
 /// The guest calls of one store: the work that they defer goes to the queue of the store.
 struct StoreGuestCall {
+    plugin: String,
+    policy: LegacySyncReentry,
     queue: DeferredQueue,
     runtime: tokio::runtime::Handle,
 }
@@ -42,6 +44,18 @@ struct StoreGuestCall {
 impl GuestCall for StoreGuestCall {
     fn defer(&self, label: &str, run: Box<dyn FnOnce() + Send>) {
         self.queue.push(&self.runtime, label, run);
+    }
+
+    fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    fn give_way(&self) {
+        self.policy.give_way();
+    }
+
+    fn handler(&self) -> Option<u64> {
+        pumpkin_plugin_runtime::current_handler()
     }
 }
 
@@ -65,16 +79,20 @@ impl RuntimeSpawner for GuestCallSpawner {
 }
 
 /// Starts the driver of `store` and marks its driver thread with
-/// [`pumpkin_core::plugin::guest_call`].
+/// [`pumpkin_core::plugin::guest_call`]. `plugin` names the plugin in the log.
 pub async fn start_legacy_store(
+    plugin: String,
     store: Store<PluginHostState>,
     policy: LegacySyncReentry,
     spawner: Arc<dyn RuntimeSpawner>,
 ) -> wasmtime::Result<LegacyStore> {
     super::deferred::install_depth_hook();
+    let _ = pumpkin_plugin_runtime::WAITING_HANDLER.set(pumpkin_core::server::waiting_handler);
     let spawner: Arc<dyn RuntimeSpawner> = Arc::new(GuestCallSpawner {
         inner: spawner,
         call: Arc::new(StoreGuestCall {
+            plugin,
+            policy: policy.clone(),
             queue: store.data().deferred.clone(),
             runtime: tokio::runtime::Handle::current(),
         }),

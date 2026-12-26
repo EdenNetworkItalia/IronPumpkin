@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::chain::{ReentryContext, RootAdmission, RootAdmissionGuard, scope};
+use crate::chain::{ReentryContext, RootAdmission, RootAdmissionGuard, scope, waiting_handler};
 
 mod sealed {
     pub trait StorePolicy {}
@@ -48,13 +48,23 @@ impl LegacySyncReentry {
     pub(crate) fn inherited_context(
         &self,
     ) -> wasmtime::Result<Option<(ReentryContext, RootAdmissionGuard)>> {
-        let Some(context) = ReentryContext::current() else {
+        let Some(mut context) = ReentryContext::current() else {
             return Ok(None);
         };
         let Some(lease) = self.root_admission.lease(context) else {
             return Ok(None);
         };
+        context.handler = waiting_handler().or(context.handler);
         Ok(Some((context.within_depth_limit()?, lease)))
+    }
+
+    /// Lets another root start while the current guest call waits for something that this root
+    /// can hold back, such as the end of a tick that fires an event at it. From then on the calls
+    /// of this chain run beside other roots.
+    pub fn give_way(&self) {
+        if let Some(context) = ReentryContext::current() {
+            self.root_admission.give_way(context);
+        }
     }
 
     pub(crate) async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {

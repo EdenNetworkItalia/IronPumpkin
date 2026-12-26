@@ -35,7 +35,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
     collections::{BTreeMap, HashMap},
+    panic::Location,
     sync::atomic::Ordering,
+    time::Duration,
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -81,7 +83,9 @@ pub use unread_blocks::UnreadBlock;
 pub(crate) use unread_blocks::is_placeholder_at;
 
 use crate::block::RandomTickArgs;
+use crate::plugin::guest_call;
 use crate::plugin::level_events::TickEventHandlers;
+use crate::server::{Entry, PluginWait, waiting_handler};
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
@@ -476,8 +480,13 @@ pub struct World {
     /// The chunks whose entities an unload takes now, with the number of unloads. No
     /// activation makes them live meanwhile.
     unloading_entity_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
-    /// Set when the world starts to close: no entity chunk goes live after the final save.
+    /// Set when the world starts to close: it does not tick, and no entity chunk goes live after
+    /// the final save.
     closing: std::sync::atomic::AtomicBool,
+    /// Held while the world ticks.
+    ticking: tokio::sync::Mutex<()>,
+    /// The handler inside a tick or a command that closes this world and waits for its unloads.
+    closer: tokio::sync::watch::Sender<Option<u64>>,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -654,6 +663,7 @@ impl World {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -739,6 +749,8 @@ impl World {
             full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             closing: std::sync::atomic::AtomicBool::new(false),
+            ticking: tokio::sync::Mutex::default(),
+            closer: tokio::sync::watch::Sender::default(),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
@@ -1292,10 +1304,14 @@ impl World {
     }
 
     pub(crate) async fn save_for_shutdown(self: &Arc<Self>) -> Result<(), String> {
-        self.prepare_to_close().await;
-        // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        let request = snapshot::Request::of_world(self).before_close();
-        let result = self.saves().save(request).await.world(self);
+        let result = match self.prepare_to_close().await {
+            Ok(()) => {
+                // A disabled fight has no state to flush. Preserve its unreadable file on unload.
+                let request = snapshot::Request::of_world(self).before_close();
+                self.saves().save(request).await.world(self)
+            }
+            Err(error) => Err(error),
+        };
         if result.is_err() {
             // A failed save stops a live unload, and the world stays usable.
             self.stay_open();
@@ -1323,15 +1339,70 @@ impl World {
         self.update_full_chunk_entities(Vec::new(), dormant);
     }
 
-    /// Lets the entity loaders and unloaders of the level finish, and makes no entity chunk live
-    /// from now on: the next save is the last one.
-    pub(crate) async fn prepare_to_close(&self) {
+    /// Lets the tick, the entity loaders and the unloaders of the level finish. The world does not
+    /// tick and makes no entity chunk live from now on: the next save is the last one.
+    ///
+    /// # Errors
+    ///
+    /// The tick of this world did not end.
+    pub(crate) async fn prepare_to_close(&self) -> Result<(), String> {
         self.closing.store(true, Ordering::Release);
-        self.saves().gate.recheck_joins();
+        let _wait = PluginWait::start();
+        let guest = guest_call::current();
+        let closer = waiting_handler().or_else(|| {
+            let handler = guest.as_ref()?.handler()?;
+            self.saves().gate.waits_for(handler).then_some(handler)
+        });
+        if let Some(guest) = &guest {
+            guest.give_way();
+        }
+        // A handler of this tick holds the server up while it waits here.
+        let limit = Duration::from_secs(if closer.is_some() { 1 } else { 10 });
+        if tokio::time::timeout(limit, self.ticking.lock())
+            .await
+            .is_err()
+        {
+            return Err(format!(
+                "its tick did not end for {limit:?}, and an event handler inside this tick cannot close it"
+            ));
+        }
+        self.closer.send_replace(closer);
         self.level.wait_for_tasks().await;
+        self.closer.send_replace(None);
         if let Err(e) = self.save_forced_chunks() {
             error!("Failed to save the forced chunks: {e}");
         }
+        Ok(())
+    }
+
+    /// A turn inside the handler that closes this world. The handler can hold the gate, and it waits
+    /// for the unloads of the world.
+    async fn turn_of_closer(&self) -> Entry {
+        let gate = &self.saves().gate;
+        let mut closer = self.closer.subscribe();
+        loop {
+            let handler = *closer.borrow_and_update();
+            if let Some(handler) = handler {
+                match gate.join(handler, Location::caller()).await {
+                    Some(Ok(entry)) => return entry,
+                    Some(Err(_)) => continue,
+                    None => {}
+                }
+            }
+            if closer.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    }
+
+    /// Whether the world ticks: it does not close. It cannot close until the guard drops.
+    fn start_tick(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let ticking = self.ticking.try_lock().ok()?;
+        (!self.is_closing()).then_some(ticking)
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     pub(crate) async fn close_storage(&self) {
@@ -2928,6 +2999,9 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
+        let Some(_ticking) = self.start_tick() else {
+            return;
+        };
         let start = std::time::Instant::now();
 
         self.flush_block_updates();
@@ -7849,10 +7923,9 @@ impl World {
             }
         };
         match self.server.upgrade() {
-            // A plugin can close this world inside a tick, and the close waits for this unload.
             Some(server) => {
-                let closes = || self.closing.load(Ordering::Acquire);
-                server.run_or_join(closes, unload_block_entities).await;
+                let turn = self.turn_of_closer();
+                server.run_alone_or_in(turn, unload_block_entities).await;
             }
             None => unload_block_entities(),
         }

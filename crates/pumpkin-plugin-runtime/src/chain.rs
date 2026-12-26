@@ -28,6 +28,15 @@ static NEXT_ROOT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
 /// admission (an `IronPumpkin` hook).
 pub static ROOT_CAUSE_DEPTH: OnceLock<fn() -> usize> = OnceLock::new();
 
+/// Gives the [`ReentryContext::handler`] of a guest call, on the thread that makes the call (an
+/// `IronPumpkin` hook).
+pub static WAITING_HANDLER: OnceLock<fn() -> Option<u64>> = OnceLock::new();
+
+/// The wait of the server that leads to a guest call of the current thread.
+pub fn waiting_handler() -> Option<u64> {
+    WAITING_HANDLER.get()?()
+}
+
 #[derive(Clone, Debug)]
 pub struct RootAdmission {
     state: Arc<RootAdmissionState>,
@@ -37,17 +46,43 @@ pub struct RootAdmission {
 struct RootAdmissionState {
     id: u64,
     next_chain_id: AtomicU64,
-    /// The chain holding the permit. Empty once its last lease is gone or its grace after
-    /// the root ended ran out, so a copied context of a finished chain is not admitted.
-    holder: Mutex<Weak<ChainHold>>,
+    chains: Mutex<Chains>,
     gate: Arc<Semaphore>,
     /// See [`DETACHED_ADMISSION_GRACE`].
     detached_grace: Duration,
     deadlines: OnceLock<mpsc::Sender<(Instant, Weak<ChainHold>)>>,
 }
 
-/// One root's admission. The permit is released when the last lease drops, or when the
-/// chain's grace after its root ended runs out.
+/// The chains whose descendant calls are admitted. A chain leaves once its last lease is gone or
+/// its grace after the root ended ran out, so a copied context of a finished chain is not admitted.
+#[derive(Debug, Default)]
+struct Chains {
+    /// The chain holding the permit.
+    holder: Weak<ChainHold>,
+    /// The chains that gave the permit away, see [`RootAdmission::give_way`].
+    beside: Vec<Weak<ChainHold>>,
+}
+
+impl Chains {
+    fn contains(&self, hold: *const ChainHold) -> bool {
+        std::ptr::eq(self.holder.as_ptr(), hold)
+            || self
+                .beside
+                .iter()
+                .any(|chain| std::ptr::eq(chain.as_ptr(), hold))
+    }
+
+    fn remove(&mut self, hold: *const ChainHold) {
+        if std::ptr::eq(self.holder.as_ptr(), hold) {
+            self.holder = Weak::new();
+        }
+        self.beside
+            .retain(|chain| !std::ptr::eq(chain.as_ptr(), hold));
+    }
+}
+
+/// One root's admission. The permit is released when the last lease drops, when the chain gives
+/// way, or when the chain's grace after its root ended runs out.
 struct ChainHold {
     context: ReentryContext,
     acquired_at: Instant,
@@ -74,7 +109,7 @@ impl RootAdmission {
             state: Arc::new(RootAdmissionState {
                 id: NEXT_ROOT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed),
                 next_chain_id: AtomicU64::new(1),
-                holder: Mutex::new(Weak::new()),
+                chains: Mutex::default(),
                 gate: Arc::new(Semaphore::new(1)),
                 detached_grace,
                 deadlines: OnceLock::new(),
@@ -90,23 +125,50 @@ impl RootAdmission {
             cause_depth: ROOT_CAUSE_DEPTH
                 .get()
                 .map_or(0, |cause_depth| cause_depth()),
+            handler: waiting_handler(),
             packet_writer: None,
         }
     }
 
-    /// A lease on the admission when `context` belongs to the chain holding it.
+    /// A lease on the admission when `context` belongs to an admitted chain.
     pub fn lease(&self, context: ReentryContext) -> Option<RootAdmissionGuard> {
         if context.admission_id != self.state.id {
             return None;
         }
-        let hold = self
-            .state
-            .holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade()?;
-        (hold.context.chain_id == context.chain_id)
-            .then_some(RootAdmissionGuard { hold, root: false })
+        let chains = self.state.chains();
+        let hold = std::iter::once(&chains.holder)
+            .chain(&chains.beside)
+            .filter_map(Weak::upgrade)
+            .find(|hold| hold.context.chain_id == context.chain_id)?;
+        drop(chains);
+        Some(RootAdmissionGuard { hold, root: false })
+    }
+
+    /// Lets the next root start while the chain of `context` waits for something that this root
+    /// can hold back. The chain never takes the permit again, because that root can wait for a
+    /// lock of a guest that the chain holds. Its descendant calls stay admitted, beside the root.
+    pub fn give_way(&self, context: ReentryContext) {
+        if context.admission_id != self.state.id {
+            return;
+        }
+        let permit = {
+            let mut chains = self.state.chains();
+            let Some(hold) = chains
+                .holder
+                .upgrade()
+                .filter(|hold| hold.context.chain_id == context.chain_id)
+            else {
+                return;
+            };
+            chains.holder = Weak::new();
+            chains.beside.retain(|chain| chain.strong_count() > 0);
+            chains.beside.push(Arc::downgrade(&hold));
+            hold.permit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        };
+        drop(permit);
     }
 
     pub async fn acquire_root(&self) -> wasmtime::Result<RootAdmissionGuard> {
@@ -137,24 +199,22 @@ impl RootAdmission {
             state: Arc::clone(&self.state),
             permit: Mutex::new(Some(permit)),
         });
-        *self
-            .state
-            .holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&hold);
+        self.state.chains().holder = Arc::downgrade(&hold);
         Ok(RootAdmissionGuard { hold, root: true })
     }
 }
 
+impl RootAdmissionState {
+    fn chains(&self) -> std::sync::MutexGuard<'_, Chains> {
+        self.chains.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl RootAdmissionGuard {
+    /// Whether the chain is still admitted.
     pub fn is_current(&self) -> bool {
-        let holder = self
-            .hold
-            .state
-            .holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold))
+        let hold = Arc::as_ptr(&self.hold);
+        self.hold.state.chains().contains(hold)
     }
 
     pub fn context(&self) -> ReentryContext {
@@ -178,12 +238,12 @@ impl Drop for RootAdmissionGuard {
         }
         let state = &self.hold.state;
         let outlived = {
-            let mut holder = state.holder.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut chains = state.chains();
             // Leases are only taken under this lock, so the count cannot grow while it is held.
             let outlived = Arc::strong_count(&self.hold) > 1;
-            if !outlived && std::ptr::eq(holder.as_ptr(), Arc::as_ptr(&self.hold)) {
+            if !outlived {
                 // Nothing outlived the root, and nothing may join its chain from now on.
-                *holder = Weak::new();
+                chains.remove(Arc::as_ptr(&self.hold));
             }
             outlived
         };
@@ -232,12 +292,9 @@ impl ChainHold {
     }
 
     fn watch_deadlines(rx: &mpsc::Receiver<(Instant, Weak<Self>)>) {
-        while let Ok((mut deadline, mut hold)) = rx.recv() {
-            // There is only one permit. A new deadline supersedes a released chain.
-            while let Ok(next) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                (deadline, hold) = next;
-            }
+        // Every chain has the same grace, so the deadlines come in order.
+        while let Ok((deadline, hold)) = rx.recv() {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             if let Some(hold) = hold.upgrade() {
                 hold.revoke();
             }
@@ -247,16 +304,7 @@ impl ChainHold {
     /// Takes the admission from this chain: no new work joins it, and the next root may
     /// start. Work already running in the chain keeps running.
     fn revoke(&self) {
-        {
-            let mut holder = self
-                .state
-                .holder
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if std::ptr::eq(holder.as_ptr(), self) {
-                *holder = Weak::new();
-            }
-        }
+        self.state.chains().remove(self);
         let permit = self
             .permit
             .lock()
@@ -293,6 +341,9 @@ pub struct ReentryContext {
     /// How many pieces of deferred host work led to the root of this chain. Every context of the
     /// chain has the value of its root, also after the chain lost its admission.
     pub cause_depth: usize,
+    /// The wait of the server that led to this call, see [`WAITING_HANDLER`]. A call without one
+    /// of its own has the wait of its parent.
+    pub handler: Option<u64>,
     pub packet_writer: Option<PacketWriter>,
 }
 
@@ -403,6 +454,12 @@ pub fn current_packet_writer() -> Option<u64> {
 #[must_use]
 pub fn current_cause_depth() -> usize {
     ReentryContext::current().map_or(0, |context| context.cause_depth)
+}
+
+/// The [`ReentryContext::handler`] of the running guest call.
+#[must_use]
+pub fn current_handler() -> Option<u64> {
+    ReentryContext::current()?.handler
 }
 
 /// The context a scope runs in, and whether an import already consumed its depth level.

@@ -3237,14 +3237,14 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         // caller: `run_blocking` hands it back, as `execute_command` does.
         run_blocking(accessor, move || {
             let command_str = command.strip_prefix('/').unwrap_or(&command);
-            server.run_between_ticks_blocking(|| {
+            let run = server.run_between_ticks_blocking(|| {
                 let source = player.get_command_source(&server);
                 server
                     .command_dispatcher
                     .load()
                     .handle_command(&source, command_str);
             });
-            true
+            run.is_ok()
         })
         .await
     }
@@ -3266,7 +3266,8 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         // reach a Wasm handler, so both run through `run_blocking`.
         run_blocking(accessor, move || {
             if let Some(command) = message.strip_prefix('/') {
-                server.run_between_ticks_blocking(|| {
+                // The import has no result for a command that did not run. The log has the error.
+                let _ = server.run_between_ticks_blocking(|| {
                     let source = player.get_command_source(&server);
                     server
                         .command_dispatcher

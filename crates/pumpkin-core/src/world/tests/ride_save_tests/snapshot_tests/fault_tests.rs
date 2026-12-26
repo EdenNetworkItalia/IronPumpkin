@@ -479,7 +479,12 @@ impl EventRwHandler<EntitySpawnEvent> for SaveLikeWasm {
     ) -> BoxFuture<'a, ()> {
         let server = server.clone();
         Box::pin(async move {
-            let driver = tokio::spawn(async move { server.save_all().await });
+            let guest = Arc::new(Guest {
+                handler: waiting_handler(),
+                ..Guest::default()
+            });
+            let save = Box::pin(async move { server.save_all().await });
+            let driver = tokio::spawn(InGuestCall::new(guest, save));
             driver.await.unwrap().unwrap();
         })
     }

@@ -164,6 +164,7 @@ impl PluginRuntime {
         };
 
         let store = concurrent_store::start_legacy_store(
+            metadata.name.clone(),
             store,
             self.legacy_sync_reentry.clone(),
             Arc::clone(&self.store_spawner),
@@ -250,10 +251,14 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
         let (plugin, store) = crate::load_native_plugin(engine, path)?;
         let plugin = Arc::new(plugin);
 
-        let store =
-            concurrent_store::start_legacy_store(store, legacy_sync_reentry.clone(), store_spawner)
-                .await
-                .map_err(PluginInitError::InstantiationFailed)?;
+        let store = concurrent_store::start_legacy_store(
+            path.display().to_string(),
+            store,
+            legacy_sync_reentry.clone(),
+            store_spawner,
+        )
+        .await
+        .map_err(PluginInitError::InstantiationFailed)?;
 
         plugin.attach_concurrent_store(Arc::new(StoreHandleConcurrentRunner(store.handle())));
 

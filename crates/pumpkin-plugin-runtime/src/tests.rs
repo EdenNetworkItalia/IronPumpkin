@@ -1425,6 +1425,79 @@ async fn lease_taken_as_the_root_exits_does_not_outlive_the_grace() {
     drop(late);
 }
 
+/// A guest call that waits for a tick lets another root run, and its own calls still join its chain
+/// while that root runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chain_that_gives_way_runs_beside_the_next_root() {
+    let policy = LegacySyncReentry::new();
+    let waiting = legacy_store(test_store(), &policy).await;
+    let other = legacy_store(test_store(), &policy).await;
+    let (other_runs, other_root_runs) = tokio::sync::oneshot::channel::<()>();
+    let (nested_ran, nested_end) = tokio::sync::oneshot::channel::<()>();
+
+    let (gives_way, callee) = (policy.clone(), other.clone());
+    let root = waiting.call_guest(move |_| {
+        Box::pin(async move {
+            gives_way.give_way();
+            other_root_runs.await.expect("the other root");
+            let own = ReentryContext::current().expect("a chain");
+            let nested = callee
+                .call_guest(|_| Box::pin(async { Ok(ReentryContext::current()) }))
+                .await?
+                .expect("a chain");
+            let _ = nested_ran.send(());
+            Ok((own.chain_id, nested.chain_id))
+        })
+    });
+    let beside = async {
+        // The call above has the admission first.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        other
+            .call_guest(move |_| {
+                Box::pin(async move {
+                    let _ = other_runs.send(());
+                    nested_end.await.expect("the call inside the other chain");
+                    Ok(())
+                })
+            })
+            .await
+    };
+    let (root, beside) = timeout(Duration::from_secs(5), async { tokio::join!(root, beside) })
+        .await
+        .expect("the chains wait for each other");
+    beside.expect("the other root");
+    let (own, nested) = root.expect("the root that gave way");
+    assert_eq!(own, nested, "its call joined another chain");
+
+    for store in [waiting, other] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
+/// The calls of a chain that gave way lose their admission as those of any other chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chain_that_gave_way_loses_the_admission_after_its_grace() {
+    let admission = RootAdmission::with_detached_grace(Duration::from_millis(50));
+    let root = admission.acquire_root().await.expect("root admission");
+    let context = root.context();
+    let lease = root.clone();
+    admission.give_way(context);
+    let next = timeout(Duration::from_secs(2), admission.acquire_root())
+        .await
+        .expect("the root kept the admission")
+        .expect("next root admission");
+    assert!(root.is_current() && next.is_current());
+    drop(root);
+    assert!(admission.lease(context).is_some(), "the grace has started");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!lease.is_current());
+    assert!(admission.lease(context).is_none());
+    assert!(next.is_current());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn context_of_a_finished_root_waits_for_admission() {
     let policy = LegacySyncReentry::new();

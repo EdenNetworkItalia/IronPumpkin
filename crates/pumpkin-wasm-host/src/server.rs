@@ -886,7 +886,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         })?;
 
         run_blocking(accessor, move || {
-            server.run_between_ticks_blocking(|| {
+            // The import has no result for a command that did not run. The log has the error.
+            let _ = server.run_between_ticks_blocking(|| {
                 server
                     .command_dispatcher
                     .load()
