@@ -248,7 +248,8 @@ fn live_entities(kind: &EntityType) -> u32 {
 }
 
 fn clear_ground() {
-    for entity in support::world().entities.load().iter() {
+    let entities = support::world().entities.load_full();
+    for entity in entities.iter() {
         if entity.cast_any().is::<ItemEntity>() {
             entity.get_entity().remove();
         }
@@ -1426,7 +1427,8 @@ fn two_players_duplicate_an_allay_once() {
     let players = two_players(pos);
     let (mut copies, mut most) = (0, 0);
     for _ in 0..ROUNDS {
-        for entity in support::world().entities.load().iter() {
+        let entities = support::world().entities.load_full();
+        for entity in entities.iter() {
             if entity.get_entity().entity_type == &EntityType::ALLAY {
                 entity.get_entity().remove();
             }

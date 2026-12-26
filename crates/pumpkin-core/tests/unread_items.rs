@@ -404,7 +404,8 @@ fn shown(stack: &ItemStack) -> ItemStack {
 /// The stacks that the entities of the world with the item of `stack` hold.
 fn dropped(stack: &ItemStack) -> Vec<ItemStack> {
     let mut stacks = Vec::new();
-    for entity in support::world().entities.load().iter() {
+    let entities = support::world().entities.load_full();
+    for entity in entities.iter() {
         if let Some(item) = entity.get_item_entity() {
             item.insert_into(|stack| {
                 stacks.push(stack.clone());
@@ -417,7 +418,8 @@ fn dropped(stack: &ItemStack) -> Vec<ItemStack> {
 }
 
 fn clear_drops() {
-    for entity in support::world().entities.load().iter() {
+    let entities = support::world().entities.load_full();
+    for entity in entities.iter() {
         if entity.get_item_entity().is_some() {
             entity.get_entity().remove();
         }
@@ -1013,7 +1015,8 @@ fn a_drop_that_another_player_takes_doubles_no_hidden_data() {
                 let other = creative_player(&format!("other_{count}_{order}_{at}"));
                 owner.inventory().set_stack(0, stack.clone());
                 send(&owner, &stack, &clicks[..at]);
-                for entity in support::world().entities.load().iter() {
+                let entities = support::world().entities.load_full();
+                for entity in entities.iter() {
                     if let Some(item) = entity.get_item_entity() {
                         item.insert_into(|mut stack| {
                             other.inventory().insert_stack_anywhere(&mut stack);
