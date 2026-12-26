@@ -596,27 +596,25 @@ pub fn force_upgrade_world(
         WorldInfoError, WorldInfoReader, WorldInfoWriter, anvil::AnvilLevelInfo,
     };
 
-    match AnvilLevelInfo.read_world_info(root_folder) {
-        Ok(level_data) => {
-            for kept in pumpkin_datafix::file_fixes::upgrade_world_layout(
-                root_folder,
-                level_data.world_version.id,
-            )? {
-                tracing::warn!(
-                    "An old data file replaces a newer one, which is kept as {}",
-                    kept.display()
-                );
-            }
-            AnvilLevelInfo
-                .write_world_info(&level_data, root_folder)
-                .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
-        }
-        Err(WorldInfoError::InfoNotFound) => {}
+    let level_data = match AnvilLevelInfo.read_world_info(root_folder) {
+        Ok(level_data) => Some(level_data),
+        Err(WorldInfoError::InfoNotFound) => None,
         Err(err) => {
             return Err(ChunkConversionError::Io(std::io::Error::other(
                 err.to_string(),
             )));
         }
+    };
+    for kept in pumpkin_datafix::file_fixes::upgrade_world_layout(root_folder)? {
+        tracing::warn!(
+            "An old data file replaces a newer one, which is kept as {}",
+            kept.display()
+        );
+    }
+    if let Some(level_data) = level_data {
+        AnvilLevelInfo
+            .write_world_info(&level_data, root_folder)
+            .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
     }
 
     let mut targets: Vec<(PathBuf, Vector2<i32>, RegionFormat, bool)> = Vec::new();
@@ -1132,7 +1130,7 @@ mod tests {
         const FIRST_MOD_STATE: u16 = 35_723;
 
         let dir = TempDir::new().unwrap();
-        let region_dir = dir.path().join("region");
+        let region_dir = dir.path().join("dimensions/minecraft/overworld/region");
         std::fs::create_dir_all(&region_dir).unwrap();
         let region = Vector2::new(0, 0);
         let chunk_pos = |index: usize| Vector2::new(index as i32, 0);
@@ -1196,7 +1194,7 @@ mod tests {
         ];
 
         let dir = TempDir::new().unwrap();
-        let region_dir = dir.path().join("region");
+        let region_dir = dir.path().join("dimensions/minecraft/overworld/region");
         std::fs::create_dir_all(&region_dir).unwrap();
         let region = Vector2::new(0, 0);
         let config = AnvilChunkConfig::default();

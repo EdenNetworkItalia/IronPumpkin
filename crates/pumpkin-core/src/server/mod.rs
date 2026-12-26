@@ -285,6 +285,7 @@ impl Server {
         let mut new_world = false;
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(mut level_info) => {
+                start_checks::check_layout(&world_path).inspect_err(|error| error!("{error}"))?;
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                 if let Err(err) = AnvilLevelInfo::backup_level_dat(&world_path) {
                     warn!("Failed to create backup {LEVEL_DAT_BACKUP_FILE_NAME}: {err}");
@@ -294,6 +295,7 @@ impl Server {
             Err(WorldInfoError::InfoNotFound) => {
                 start_checks::check_new_world(&world_path)
                     .inspect_err(|error| error!("{error}"))?;
+                start_checks::check_layout(&world_path).inspect_err(|error| error!("{error}"))?;
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),

@@ -7,53 +7,50 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Data version where Minecraft 26.1 restructured dimension, player, and saved-data directories.
-pub const WORLD_LAYOUT_MIGRATION_VERSION: i32 = 4772;
-
 /// Moves legacy pre-26.1 world folders (`region/`, `DIM-1/`, `DIM1/`, `playerdata/`,
 /// `advancements/`, `stats/`, and `data/*.dat`) into the 26.1+ directory layout.
 ///
-/// A folder moves only to a destination that is absent, and only from a world older than the
-/// layout. A data file moves whenever it is there: a run without the upgrade gives `level.dat` the
-/// current version and can write the destination. That file is then kept under another name, and
-/// its path is returned.
-pub fn upgrade_world_layout(root_folder: &Path, from_version: i32) -> io::Result<Vec<PathBuf>> {
-    let old_world = from_version < WORLD_LAYOUT_MIGRATION_VERSION;
-
-    // DimensionStorageFileFix: region, entities, poi
-    if old_world {
-        for (src_base, dst_base) in [
-            (
-                root_folder.to_path_buf(),
-                root_folder.join("dimensions/minecraft/overworld"),
-            ),
-            (
-                root_folder.join("DIM-1"),
-                root_folder.join("dimensions/minecraft/the_nether"),
-            ),
-            (
-                root_folder.join("DIM1"),
-                root_folder.join("dimensions/minecraft/the_end"),
-            ),
-        ] {
-            for folder in ["region", "entities", "poi"] {
-                move_if_absent(&src_base.join(folder), &dst_base.join(folder))?;
-            }
+/// A data file goes to its place also when a newer file is there. The newer file is then kept
+/// under another name, and its path is returned.
+///
+/// # Errors
+/// A folder is in both layouts and both have files: only the operator knows which one is right, and
+/// a mix of them can hold an item twice. Nothing moves then.
+pub fn upgrade_world_layout(root_folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let folders = legacy_folders(root_folder)?;
+    let mut conflicts = Vec::new();
+    for (source, destination) in &folders {
+        if has_entries(source)? && has_entries(destination)? {
+            conflicts.push(format!(
+                "{} and {}",
+                source.display(),
+                destination.display()
+            ));
         }
+    }
+    if !conflicts.is_empty() {
+        return Err(io::Error::other(format!(
+            "the world has these folders in the old and in the new layout: {}. The old folder has \
+             the data from before the change of the layout, the new one has what a later start \
+             wrote. Copy the world, move the folder that you do not want out of it, together with \
+             the folders beside it that belong to it (region, entities and poi, or the player \
+             folders), then start again with --force-upgrade. Nothing was moved",
+            conflicts.join(", ")
+        )));
+    }
+    for (source, destination) in &folders {
+        // One of the two is empty, and `remove_dir` removes only an empty folder.
+        if destination.try_exists()? {
+            if !has_entries(source)? {
+                fs::remove_dir(source)?;
+                continue;
+            }
+            fs::remove_dir(destination)?;
+        }
+        move_if_absent(source, destination)?;
     }
 
     let kept = move_data_files(root_folder)?;
-
-    // PlayerStorageFileFix
-    if old_world {
-        let players_dir = root_folder.join("players");
-        move_if_absent(
-            &root_folder.join("advancements"),
-            &players_dir.join("advancements"),
-        )?;
-        move_if_absent(&root_folder.join("playerdata"), &players_dir.join("data"))?;
-        move_if_absent(&root_folder.join("stats"), &players_dir.join("stats"))?;
-    }
 
     // Clean up empty DIM-1 / DIM1 directories if all contents moved out.
     for empty_dir in ["DIM-1/data", "DIM1/data", "DIM-1", "DIM1"] {
@@ -61,6 +58,48 @@ pub fn upgrade_world_layout(root_folder: &Path, from_version: i32) -> io::Result
     }
 
     Ok(kept)
+}
+
+/// Each folder of the old layout that `root_folder` holds, and the place where it belongs.
+pub fn legacy_folders(root_folder: &Path) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let dimensions = root_folder.join("dimensions/minecraft");
+    let mut folders = Vec::new();
+    // DimensionStorageFileFix: region, entities, poi
+    for (source, destination) in [
+        (root_folder.to_path_buf(), dimensions.join("overworld")),
+        (root_folder.join("DIM-1"), dimensions.join("the_nether")),
+        (root_folder.join("DIM1"), dimensions.join("the_end")),
+    ] {
+        for folder in ["region", "entities", "poi"] {
+            folders.push((source.join(folder), destination.join(folder)));
+        }
+    }
+    // PlayerStorageFileFix
+    let players = root_folder.join("players");
+    for (source, destination) in [
+        ("playerdata", "data"),
+        ("advancements", "advancements"),
+        ("stats", "stats"),
+    ] {
+        folders.push((root_folder.join(source), players.join(destination)));
+    }
+
+    let mut present = Vec::new();
+    for folder in folders {
+        if folder.0.try_exists()? {
+            present.push(folder);
+        }
+    }
+    Ok(present)
+}
+
+/// Whether a folder has an entry. A missing folder has none.
+fn has_entries(folder: &Path) -> io::Result<bool> {
+    match fs::read_dir(folder) {
+        Ok(mut entries) => entries.next().transpose().map(|entry| entry.is_some()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The data files of the old layout that `root_folder` holds. The server does not read them.
@@ -218,7 +257,7 @@ mod tests {
         fs::write(data.join("minecraft/scoreboard.dat"), b"new")?;
 
         assert_eq!(legacy_data_files(&folder)?.len(), 2);
-        let kept = upgrade_world_layout(&folder, WORLD_LAYOUT_MIGRATION_VERSION + 1)?;
+        let kept = upgrade_world_layout(&folder)?;
 
         assert_eq!(fs::read(data.join("minecraft/scoreboard.dat"))?, b"old");
         assert_eq!(
@@ -230,6 +269,47 @@ mod tests {
         assert!(data.join("stopwatches.dat").is_dir());
         assert!(!folder.join("command_storage.dat").exists());
         assert!(legacy_data_files(&folder)?.is_empty());
+        fs::remove_dir_all(&folder)
+    }
+
+    fn write(path: &Path, content: &[u8]) -> io::Result<()> {
+        fs::create_dir_all(path.parent().expect("a file in a folder"))?;
+        fs::write(path, content)
+    }
+
+    /// The folders move also when `level.dat` has the current version. A folder that is in both
+    /// layouts stops the upgrade before the first move, unless one of the two is empty.
+    #[test]
+    fn a_late_upgrade_moves_the_folders_and_never_mixes_two() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!(
+            "pumpkin-datafix-late-folders-{}",
+            std::process::id()
+        ));
+        let overworld = folder.join("dimensions/minecraft/overworld");
+        let nether = folder.join("dimensions/minecraft/the_nether");
+        write(&folder.join("region/r.0.0.mca"), b"old region")?;
+        write(&folder.join("DIM-1/region/r.0.0.mca"), b"old nether")?;
+        write(&folder.join("playerdata/a.dat"), b"old player")?;
+        write(&folder.join("players/data/a.dat"), b"new player")?;
+        write(&folder.join("players/stats/a.json"), b"new stats")?;
+        fs::create_dir_all(folder.join("stats"))?;
+        fs::create_dir_all(overworld.join("region"))?;
+
+        let error = upgrade_world_layout(&folder).expect_err("the player data is there twice");
+        assert!(error.to_string().contains("playerdata"), "{error}");
+        assert!(!error.to_string().contains("overworld"), "{error}");
+        assert_eq!(fs::read(folder.join("region/r.0.0.mca"))?, b"old region");
+        assert_eq!(fs::read(folder.join("playerdata/a.dat"))?, b"old player");
+        assert_eq!(fs::read(folder.join("players/data/a.dat"))?, b"new player");
+
+        fs::rename(folder.join("players/data"), folder.join("not_wanted"))?;
+        assert!(upgrade_world_layout(&folder)?.is_empty());
+        assert_eq!(fs::read(overworld.join("region/r.0.0.mca"))?, b"old region");
+        assert_eq!(fs::read(nether.join("region/r.0.0.mca"))?, b"old nether");
+        assert_eq!(fs::read(folder.join("players/data/a.dat"))?, b"old player");
+        assert_eq!(fs::read(folder.join("players/stats/a.json"))?, b"new stats");
+        assert!(!folder.join("DIM-1").exists());
+        assert!(legacy_folders(&folder)?.is_empty());
         fs::remove_dir_all(&folder)
     }
 }

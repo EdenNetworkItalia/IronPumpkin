@@ -1,4 +1,4 @@
-//! What must hold before the server uses a world folder. Both checks protect saved data that a
+//! What must hold before the server uses a world folder. The checks protect saved data that a
 //! default would replace or stop matching.
 
 use std::{
@@ -144,4 +144,20 @@ pub fn check_new_world(level_folder: &Path) -> Result<(), WorldInfoError> {
         });
     }
     Ok(())
+}
+
+/// Fails for a world that has folders of the layout before Minecraft 26.1. The players of
+/// `playerdata/` would join with nothing, and new terrain could start beside `region/`.
+pub fn check_layout(level_folder: &Path) -> Result<(), WorldInfoError> {
+    let folders: Vec<_> = pumpkin_datafix::file_fixes::legacy_folders(level_folder)
+        .map_err(|cause| unreadable(level_folder, cause))?
+        .into_iter()
+        .map(|(folder, _)| folder.display().to_string())
+        .collect();
+    if folders.is_empty() {
+        return Ok(());
+    }
+    Err(WorldInfoError::OldLayout {
+        folders: folders.join(", "),
+    })
 }
