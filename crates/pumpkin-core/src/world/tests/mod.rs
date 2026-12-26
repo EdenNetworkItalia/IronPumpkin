@@ -180,6 +180,19 @@ pub(super) fn active_chunks_window(world: &std::sync::Arc<super::World>) {
     }
 }
 
+thread_local! {
+    static TICKING_SETS_PAUSE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the pause a test registered on this thread, in `activated_ticking_chunks` after it read
+/// the ticking sets.
+pub(super) fn ticking_sets_window() {
+    if let Some(pause) = TICKING_SETS_PAUSE.take() {
+        pause();
+    }
+}
+
 static ACTIVATION_LOCK_PAUSES: std::sync::Mutex<Vec<(usize, ActivationPause)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -4392,5 +4405,49 @@ async fn the_beacon_sound_on_unload_fires_outside_the_chunk_map_guard()
         (vec![false], vec![false], vec![], vec![false]),
         "one entry per sound, true when the shard was locked"
     );
+    Ok(())
+}
+
+/// Vanilla starts to tick a chunk after `ChunkMap.prepareTickingChunk`. An activation of other
+/// chunks between two reads of the selection must not let a chunk tick that has not started.
+#[tokio::test]
+async fn an_update_during_the_tick_selection_starts_no_chunk()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let (first, other, late) = (Vector2::new(0, 0), Vector2::new(10, 10), Vector2::new(1, 1));
+    let load = |world: &super::World, pos: Vector2<i32>| {
+        world
+            .level
+            .insert_loaded_chunk(pos, ChunkData::empty_sync(pos.x, pos.y));
+    };
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if Vector2::new(x, z) != late {
+                load(&world, Vector2::new(x, z));
+            }
+        }
+    }
+    world.set_chunk_forced_for_test(first, true);
+    world.update_active_chunks();
+
+    // Another thread can update the chunks only while the tracker is free. The update starts one
+    // chunk of another area, and `late` loads after it.
+    let updater = world.clone();
+    TICKING_SETS_PAUSE.set(Some(Box::new(move || {
+        if updater.active_chunk_tracker.try_lock().is_ok() {
+            load(&updater, other);
+            updater.set_chunk_forced_for_test(other, true);
+            updater.update_active_chunks();
+            load(&updater, late);
+        }
+    })));
+    let (_, block_ticking) = world.activated_ticking_chunks();
+    assert!(TICKING_SETS_PAUSE.take().is_none(), "the pause did not run");
+    assert!(!block_ticking.contains(&late));
+    assert!(block_ticking.contains(&first));
+    world.level.shutdown().await;
     Ok(())
 }

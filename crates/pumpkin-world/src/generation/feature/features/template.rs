@@ -538,7 +538,7 @@ fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]
     let mut marked = rustc_hash::FxHashSet::default();
     for &pos in placed {
         if marked.insert(pos) && !updated_at_placement(chunk, &pos) {
-            chunk.mark_pos_for_post_processing(&pos);
+            chunk.update_placed_shape(&pos);
         }
     }
     // The faces of vanilla `DiscreteVoxelShape.forAllFaces` are the placed blocks with a
@@ -550,7 +550,7 @@ fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]
                 && marked.insert(neighbor)
                 && !updated_at_placement(chunk, &neighbor)
             {
-                chunk.mark_pos_for_post_processing(&neighbor);
+                chunk.update_placed_shape(&neighbor);
             }
         }
     }
