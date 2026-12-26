@@ -859,7 +859,11 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 pumpkin_core::plugin::permissions::SERVER_SHUTDOWN
             )));
         }
-        if save && let Err(error) = in_active_context(accessor, server.save_all()).await? {
+        // The stop saves everything too. This save tells the guest about an error before it.
+        if save
+            && server.can_wait_for_save()
+            && let Err(error) = in_active_context(accessor, server.save_all()).await?
+        {
             return Ok(Err(error));
         }
         server.stop();

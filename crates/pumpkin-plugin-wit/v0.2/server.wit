@@ -263,11 +263,14 @@ interface server {
             phases: generator-phases,
         ) -> result<%world, string>;
 
-        /// Unloads and saves a world by its name or dimension.
+        /// Saves the server and unloads a world by its name or dimension.
         /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.
+        /// It also returns an error under `/save-off`, and in a call that the tick waits for: use a scheduled task.
         unload-world: async func(name: string) -> result<_, string>;
 
-        /// Saves all players, player advancements, and loaded worlds to disk.
+        /// Saves everything of the server to the disk, from one moment at the end of a tick.
+        /// In a call that the tick waits for, as an event handler in a tick, it returns an error at
+        /// once and the save runs after the tick. A scheduled task can wait for the result.
         save-all: async func() -> result<_, string>;
 
         /// Returns a list of all online players in a specific world.
@@ -407,7 +410,8 @@ interface server {
         /// Sets whether the server tick loop is frozen.
         set-tick-frozen: func(frozen: bool);
 
-        /// Initiates a graceful server shutdown, optionally saving all worlds first.
+        /// Initiates a graceful server shutdown, which saves everything. With `save`, an error of a
+        /// save before it stops the shutdown. A call that the tick waits for does not have this save.
         /// Requires the `server.shutdown` plugin permission.
         shutdown: async func(save: bool) -> result<_, string>;
 
