@@ -1,6 +1,7 @@
 //! The review of the save snapshot: what joins, changes or fails between the request of a save, its
 //! copy and its write.
 
+use super::super::fault_tests::break_entity;
 use super::*;
 use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
 use std::sync::atomic::Ordering::SeqCst;
@@ -74,7 +75,6 @@ async fn a_player_that_joins_while_a_save_waits_for_the_tick_is_in_it() -> TestR
                     .save_player_data(&player.gameprofile.id, data)
                     .map_err(|e| e.to_string())?;
             }
-            player.touch_reach();
             if puts {
                 chest.set_stack(0, player.inventory().remove_stack(0));
             } else {
@@ -85,7 +85,6 @@ async fn a_player_that_joins_while_a_save_waits_for_the_tick_is_in_it() -> TestR
         });
         let (player, _peer) = joined?;
         save.await??;
-        let marks = player.touched_chunks().len();
 
         let (_image, after, _) = after_a_crash(&folder).await?;
         let vault = void_world(&after, "vault", Dimension::OVERWORLD)?;
@@ -95,65 +94,98 @@ async fn a_player_that_joins_while_a_save_waits_for_the_tick_is_in_it() -> TestR
         );
         after.shutdown().await;
         server.shutdown().await;
-        seen.push((puts, copies, marks));
+        seen.push((puts, copies));
     }
     assert!(
-        seen.iter().all(|(_, copies, _)| copies.0 + copies.1 == 5),
-        "(puts, (player file, chest), marks of touched chunks left): {seen:?}"
+        seen.iter().all(|(_, copies)| copies.0 + copies.1 == 5),
+        "(puts, (player file, chest)): {seen:?}"
     );
     Ok(())
 }
 
-/// The arena of the dragon has a change, so its chunks are written with the fight. They must be the
-/// ones of the snapshot: a player moved a stack into a chest there after it.
+/// `level.dat` and the points of interest have the state of the snapshot, and a change after it goes
+/// into the next save.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_world_info_and_the_points_of_interest_are_the_ones_of_the_snapshot() -> TestResult {
+    let (folder, server, world) = started(&[]).await?;
+    let portal = |index: i32| BlockPos::new(5000 + index, 64, 5000);
+    let change = |index: i32| {
+        world.level_info.rcu(|info| {
+            let mut info = pumpkin_world::world_info::LevelData::clone(info);
+            info.set_pos(index, index);
+            info
+        });
+        world.portal_poi.lock().unwrap().add_portal(portal(index));
+    };
+    let on_disk = async || -> Result<_, Box<dyn std::error::Error>> {
+        let (_image, after, world) = after_a_crash(&folder).await?;
+        let spawn = world.level_info.load().spawn_x;
+        let portals = [1, 2].map(|index| {
+            let mut storage = world.portal_poi.lock().unwrap();
+            storage.get_type(&portal(index)).is_some()
+        });
+        after.shutdown().await;
+        Ok((spawn, portals))
+    };
+    change(1);
+    let held = server.saves.hold_writes().await;
+    let save = start_save(&server);
+    wait_until("the snapshot is taken", || {
+        server.saves.queued_writes() == 1
+    })
+    .await;
+    change(2);
+    drop(held);
+    save.await??;
+    let first = on_disk().await?;
+    server.save_all().await?;
+    let second = on_disk().await?;
+    server.shutdown().await;
+    assert_eq!(first, (1, [true, false]));
+    assert_eq!(second, (2, [true, true]));
+    Ok(())
+}
+
+/// The chunks of the dragon arena are the ones of the snapshot: a player moved a stack into a chest
+/// there after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dragon_arena_is_written_as_the_snapshot_has_it() -> TestResult {
-    let mut seen = Vec::new();
-    for revision in [0, 1] {
-        let (folder, server, _) = started(&[]).await?;
+    let (folder, server, _) = started(&[]).await?;
+    let end = void_world(&server, "vault", Dimension::THE_END)?;
+    load_here(&end).await;
+    let chest = chest_at(&end, AT);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &end, "Slayer")?;
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    let fight = end.dragon_fight.as_ref().ok_or("no fight")?;
+    fight.lock().unwrap().previously_killed = true;
+
+    let held = server.saves.hold_writes().await;
+    let save = start_save(&server);
+    wait_until("the snapshot is taken", || {
+        server.saves.queued_writes() == 1
+    })
+    .await;
+    chest.set_stack(0, player.inventory().remove_stack(0));
+    chest.mark_dirty();
+    drop(held);
+    save.await??;
+
+    let id = player.gameprofile.id;
+    let count = async |server: Arc<Server>, _: Arc<World>| {
         let end = void_world(&server, "vault", Dimension::THE_END)?;
-        load_here(&end).await;
-        let chest = chest_at(&end, AT);
-        let (player, _peer) = test_support::java_sound_recipient(&server, &end, "Slayer")?;
-        player.get_entity().set_pos(POS);
-        player.inventory().set_stack(0, diamonds(5));
-        server.save_all().await?;
-        // As `ArenaUpdate::begin`.
-        end.dragon_fight
-            .as_ref()
-            .ok_or("no fight")?
-            .lock()
-            .unwrap()
-            .arena_revision = revision;
-
-        let held = server.saves.hold_writes().await;
-        let save = {
-            let server = server.clone();
-            tokio::spawn(async move { server.save_all().await })
+        let killed = {
+            let fight = end.dragon_fight.as_ref().ok_or("no fight")?;
+            fight.lock().unwrap().previously_killed
         };
-        wait_until("the snapshot is taken", || {
-            server.saves.queued_writes() == 1
-        })
-        .await;
-        player.touch_reach();
-        chest.set_stack(0, player.inventory().remove_stack(0));
-        chest.mark_dirty();
-        drop(held);
-        save.await??;
-
-        let (_image, after, _) = after_a_crash(&folder).await?;
-        let vault = void_world(&after, "vault", Dimension::THE_END)?;
-        let copies = (
-            in_file(&after, player.gameprofile.id)?,
-            in_terrain(&vault).await,
-        );
-        after.shutdown().await;
-        server.shutdown().await;
-        seen.push((revision, copies));
-    }
-    assert!(
-        seen.iter().all(|(_, copies)| copies.0 + copies.1 == 5),
-        "(arena revision, (player file, chest)): {seen:?}"
+        Ok((in_file(&server, id)?, in_terrain(&end).await, killed))
+    };
+    let copies = around_a_save(&folder, &server, count).await?;
+    server.shutdown().await;
+    assert_eq!(
+        copies,
+        [(5, 0, true), (0, 5, true)],
+        "(player file, chest, fight)"
     );
     Ok(())
 }
@@ -186,10 +218,14 @@ async fn a_world_whose_last_snapshot_panics_stays_in_the_server() -> TestResult 
     broken.1.store(true, SeqCst);
     let result = server.unload_world("vault").await;
     broken.1.store(false, SeqCst);
+    let open = world.admit().is_some();
     let listed = server.worlds.load().iter().any(|w| Arc::ptr_eq(w, &world));
     let closing = world.closing.load(SeqCst);
+    let later = server.unload_world("vault").await;
     server.shutdown().await;
     assert!(result.is_err());
+    assert!(open, "no player can come into the world");
+    later?;
     assert!(
         listed,
         "the unload failed with {result:?}, closing {closing}, and no list has the world"
@@ -197,32 +233,42 @@ async fn a_world_whose_last_snapshot_panics_stays_in_the_server() -> TestResult 
     Ok(())
 }
 
-/// `/save-off` holds the files of all worlds for a backup. The unload of another world leaves them.
+/// `/save-off` holds the files of all worlds for a backup, so no world unloads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_unload_of_a_world_leaves_the_files_that_save_off_holds() -> TestResult {
     let (folder, server, _) = started(&[]).await?;
     let world = void_world(&server, "vault", Dimension::OVERWORLD)?;
-    void_world(&server, "other", Dimension::OVERWORLD)?;
+    let other = void_world(&server, "other", Dimension::OVERWORLD)?;
     load_here(&world).await;
     let chest = chest_at(&world, AT);
     chest.set_stack(0, diamonds(5));
     server.save_all().await?;
-    for world in server.worlds.load().iter() {
-        world.level.save_enabled.store(false, SeqCst);
-    }
+    server.set_saving_off(true);
     chest.set_stack(0, diamonds(7));
     chest.mark_dirty();
-    server.unload_world("other").await?;
-
-    let (_image, after, _) = after_a_crash(&folder).await?;
-    let on_disk = in_terrain(&void_world(&after, "vault", Dimension::OVERWORLD)?).await;
-    after.shutdown().await;
+    let refused = server.unload_world("other").await;
+    let listed = server.worlds.load().iter().any(|w| Arc::ptr_eq(w, &other));
+    let in_vault = async || {
+        crashed(&folder, async |server: Arc<Server>, _: Arc<World>| {
+            let vault = void_world(&server, "vault", Dimension::OVERWORLD)?;
+            Ok(in_terrain(&vault).await)
+        })
+        .await
+    };
+    let held = in_vault().await?;
+    server.set_saving_off(false);
+    let unloaded = server.unload_world("other").await;
+    let saved = in_vault().await?;
     server.shutdown().await;
-    assert_eq!(on_disk, 5, "the unload wrote a region file under /save-off");
+    assert!(refused.is_err_and(|err| err.contains("/save-off")));
+    assert!(listed);
+    unloaded?;
+    assert_eq!((held, saved), (5, 7));
     Ok(())
 }
 
-struct UnloadsTarget;
+#[derive(Default)]
+struct UnloadsTarget(Mutex<Option<Result<(), String>>>);
 
 impl EventRwHandler<PlayerChangeWorldEvent> for UnloadsTarget {
     fn handle<'a>(
@@ -231,35 +277,102 @@ impl EventRwHandler<PlayerChangeWorldEvent> for UnloadsTarget {
         _event: &'a mut PlayerChangeWorldEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            server.unload_world("vault").await.unwrap();
+            let result = server.unload_world("vault").await;
+            *self.0.lock().unwrap() = Some(result);
         })
     }
 }
 
-/// A world that unloads while the events of a teleport into it run takes no player any more.
+/// A world unloads while the events of a teleport into it run, or before the teleport: the player
+/// stays where it is with all that it holds. A player that is on its way in keeps the world open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_player_never_enters_a_world_that_left_the_server() -> TestResult {
-    let (_folder, server, world) = started(&[HERE]).await?;
+    for unloads_before in [false, true] {
+        let (_folder, server, world) = started(&[HERE]).await?;
+        let vault = void_world(&server, "vault", Dimension::OVERWORLD)?;
+        load_here(&vault).await;
+        let arrival = vault.admit().ok_or("the world lets nobody in")?;
+        let refused = server.unload_world("vault").await;
+        drop(arrival);
+        assert!(refused.is_err_and(|err| err.contains("1 players")));
+        assert!(vault.admit().is_some());
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Traveller")?;
+        player.inventory().set_stack(0, diamonds(5));
+        let boat = board_boat(&world, &player).get_entity().entity_uuid;
+        let unloads = Arc::new(UnloadsTarget::default());
+        if unloads_before {
+            server.unload_world("vault").await?;
+        } else {
+            server
+                .plugin_manager
+                .register_blocking::<PlayerChangeWorldEvent, _>(
+                    unloads.clone(),
+                    EventPriority::Normal,
+                    None,
+                );
+        }
+        let teleport = player.teleport_world(vault.clone(), POS, None, None);
+        let ended = tokio::time::timeout(Duration::from_secs(20), teleport).await;
+        let inside = Arc::ptr_eq(&player.world(), &vault);
+        let in_list = |world: &Arc<World>| {
+            let players = world.players.load();
+            players.iter().any(|other| Arc::ptr_eq(other, &player))
+        };
+        let lists = (in_list(&world), in_list(&vault));
+        let listed = server.worlds.load().iter().any(|w| Arc::ptr_eq(w, &vault));
+        let boats = live_copies(&world, boat) + live_copies(&vault, boat);
+        let carried = in_inventory(player.inventory().as_ref());
+        let unload = unloads.0.lock().unwrap().take();
+        server.shutdown().await;
+        assert!(ended.is_ok(), "the teleport did not end");
+        assert_eq!((listed, inside), (false, false));
+        assert_eq!(lists, (true, false));
+        assert_eq!((boats, carried), (1, 5));
+        assert!(unloads_before || unload.is_some_and(|unload| unload.is_ok()));
+        assert!(vault.admit().is_none());
+    }
+    Ok(())
+}
+
+struct Redirects(Arc<World>);
+
+impl EventRwHandler<PlayerChangeWorldEvent> for Redirects {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerChangeWorldEvent,
+    ) -> BoxFuture<'a, ()> {
+        event.new_world = self.0.clone();
+        Box::pin(async {})
+    }
+}
+
+/// A plugin sends a respawn to a world that left the server: the player respawns where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_respawn_never_enters_a_world_that_left_the_server() -> TestResult {
+    let (_folder, server, _) = started(&[]).await?;
+    let nether = void_world(&server, "pit", Dimension::THE_NETHER)?;
     let vault = void_world(&server, "vault", Dimension::OVERWORLD)?;
-    load_here(&vault).await;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Traveller")?;
+    server.unload_world("vault").await?;
     server
         .plugin_manager
         .register_blocking::<PlayerChangeWorldEvent, _>(
-            Arc::new(UnloadsTarget),
+            Arc::new(Redirects(vault.clone())),
             EventPriority::Normal,
             None,
         );
-    let teleport = player.teleport_world(vault.clone(), POS, None, None);
-    let ended = tokio::time::timeout(Duration::from_secs(20), teleport).await;
-    let inside = Arc::ptr_eq(&player.world(), &vault) || !vault.players.load().is_empty();
-    let listed = server.worlds.load().iter().any(|w| Arc::ptr_eq(w, &vault));
+    let (player, mut peer) = test_support::java_sound_recipient(&server, &nether, "Phoenix")?;
+    tokio::spawn(async move { tokio::io::copy(&mut peer, &mut tokio::io::sink()).await });
+    player.living_entity.health.store(1.0);
+    // No client answers, so the end of the respawn is cut off.
+    let respawn = nether.respawn_player(&player, false);
+    let _ = tokio::time::timeout(Duration::from_secs(20), respawn).await;
+    let lists = [&nether, &vault].map(|world| world.players.load().len());
+    let inside = Arc::ptr_eq(&player.world(), &nether);
+    let health = player.living_entity.health.load();
     server.shutdown().await;
-    assert_eq!(
-        (listed, inside, ended.is_ok()),
-        (false, false, true),
-        "(the server has the world, the player is in it, the teleport ended)"
-    );
+    assert_eq!((inside, lists), (true, [1, 0]));
+    assert!(health > 1.0, "the player did not respawn");
     Ok(())
 }
 
@@ -284,7 +397,7 @@ async fn a_plugin_world_of_the_old_layout_opens_in_its_old_folder() -> TestResul
 }
 
 /// A chunk unloads and loads again while its copy waits for the disk. The reader gets the newest
-/// state, and so does the disk at the end.
+/// state. The disk gets the state of the snapshot, and the newest one with the next save.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chunk_that_loads_while_its_copy_waits_has_its_newest_state() -> TestResult {
     let mut seen = Vec::new();
@@ -323,58 +436,100 @@ async fn a_chunk_that_loads_while_its_copy_waits_has_its_newest_state() -> TestR
         let live = in_inventory(live.get_inventory().ok_or("no inventory")?.as_ref());
         drop(held);
         save.await??;
-        let (_image, after, _) = after_a_crash(&folder).await?;
-        let on_disk = in_terrain(&void_world(&after, "vault", Dimension::OVERWORLD)?).await;
-        after.shutdown().await;
+        let mut on_disk = Vec::new();
+        for saves in [false, true] {
+            if saves {
+                server.save_all().await?;
+            }
+            let (_image, after, _) = after_a_crash(&folder).await?;
+            on_disk.push(in_terrain(&void_world(&after, "vault", Dimension::OVERWORLD)?).await);
+            after.shutdown().await;
+        }
         server.shutdown().await;
         seen.push((live, on_disk));
     }
     assert_eq!(
         seen,
-        [(5, 5), (7, 7)],
-        "(live after the reload, on the disk)"
+        [(5, vec![5, 5]), (7, vec![5, 7])],
+        "(live after the reload, on the disk after this save and after the next one)"
     );
     Ok(())
 }
 
-/// A world that a plugin creates under `/save-off` does not start the autosave of the player files
-/// again, while the chests of the held worlds stay old.
+/// `/save-off` holds the server, so a world that a plugin creates later starts no autosave either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_world_created_under_save_off_starts_no_autosave_of_the_players() -> TestResult {
-    let mut seen = Vec::new();
-    for creates in [false, true] {
-        let (folder, server, _) = started(&[]).await?;
-        let world = void_world(&server, "vault", Dimension::OVERWORLD)?;
-        load_here(&world).await;
-        let chest = chest_at(&world, AT);
-        chest.set_stack(0, diamonds(5));
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
-        player.get_entity().set_pos(POS);
-        server.save_all().await?;
-        for world in server.worlds.load().iter() {
-            world.level.save_enabled.store(false, SeqCst);
-        }
-        if creates {
-            void_world(&server, "later", Dimension::OVERWORLD)?;
-        }
-        player.touch_reach();
-        player.inventory().set_stack(0, chest.remove_stack(0));
-        chest.mark_dirty();
-        server.run_autosave().await;
+    let (folder, server, _) = started(&[]).await?;
+    let world = empty_world(&server)?;
+    load_here(&world).await;
+    let chest = chest_at(&world, AT);
+    chest.set_stack(0, diamonds(5));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
+    server.save_all().await?;
+    server.set_saving_off(true);
+    void_world(&server, "later", Dimension::OVERWORLD)?;
+    player.inventory().set_stack(0, chest.remove_stack(0));
+    chest.mark_dirty();
+    server.run_autosave().await;
+    let held = file_and_vault(&folder, &player).await?;
+    server.set_saving_off(false);
+    server.run_autosave().await;
+    let saved = file_and_vault(&folder, &player).await?;
+    server.shutdown().await;
+    assert_eq!([held, saved], [(0, 5), (5, 0)], "(player file, chest)");
+    Ok(())
+}
 
-        let (_image, after, _) = after_a_crash(&folder).await?;
-        let vault = void_world(&after, "vault", Dimension::OVERWORLD)?;
-        let copies = (
-            in_file(&after, player.gameprofile.id)?,
-            in_terrain(&vault).await,
-        );
-        after.shutdown().await;
-        server.shutdown().await;
-        seen.push((creates, copies));
+/// Panics once in the read of a snapshot.
+struct PanicsOnce(Entity, Arc<Server>, AtomicBool);
+
+impl EntityBase for PanicsOnce {
+    fn get_entity(&self) -> &Entity {
+        let panics = self.1.saves.is_inside() && self.2.swap(false, SeqCst);
+        assert!(!panics, "the entity is broken");
+        &self.0
     }
-    assert!(
-        seen.iter().all(|(_, copies)| copies.0 + copies.1 == 5),
-        "(created a world, (player file, chest)): {seen:?}"
-    );
+    fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+        None
+    }
+    fn cast_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The last snapshot of the server panics as a whole and is taken again, or the code of a mod panics
+/// for one entity. The stop writes everything else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_stop_writes_the_rest_after_a_panic() -> TestResult {
+    for whole in [true, false] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+        player.inventory().set_stack(0, diamonds(5));
+        let chest = chest_at(&world, AT);
+        let cow = entity(&world, &EntityType::COW);
+        assert!(world.spawn_entity(cow.clone()));
+        let inner = Entity::new(world.clone(), POS, &EntityType::MARKER);
+        let once = PanicsOnce(inner, server.clone(), AtomicBool::new(false));
+        let once = Arc::new(once);
+        assert!(world.spawn_entity(once.clone()));
+        server.save_all().await?;
+        chest.set_stack(0, player.inventory().remove_stack(0));
+        chest.mark_dirty();
+        if whole {
+            once.2.store(true, SeqCst);
+        } else {
+            break_entity(Some(cow.get_entity().entity_uuid));
+        }
+        server.shutdown().await;
+        let panicked = !whole || !once.2.load(SeqCst);
+        break_entity(None);
+        let id = player.gameprofile.id;
+        let copies = crashed(&folder, async |server: Arc<Server>, world: Arc<World>| {
+            Ok((in_file(&server, id)?, in_terrain(&world).await))
+        })
+        .await?;
+        assert!(panicked);
+        assert_eq!(copies, (0, 5), "(player file, chest), whole: {whole}");
+    }
     Ok(())
 }

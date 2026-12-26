@@ -70,10 +70,7 @@ impl Fixture {
     }
 
     async fn save(&self) -> Result<NbtCompound, Box<dyn std::error::Error>> {
-        self.server
-            .player_data_storage
-            .extract_data_and_save_player(&self.player)
-            .await?;
+        self.server.save_all().await?;
         Ok(self
             .server
             .player_data_storage
@@ -190,21 +187,8 @@ async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> T
             None,
         );
         assert!(joined.is_none(), "damage {case}: the player joined");
-        // The same player is still in memory: an autosave and its leave write nothing either.
-        let _ = fixture.server.save_all().await;
-        let _ = fixture
-            .server
-            .player_data_storage
-            .handle_player_leave(&fixture.player)
-            .await;
-        assert!(
-            fixture
-                .server
-                .player_data_storage
-                .extract_data_and_save_player(&fixture.player)
-                .await
-                .is_err()
-        );
+        // The same player is still in memory: a save writes nothing either.
+        assert!(fixture.server.save_all().await.is_err());
         assert!(
             player_files(&folder)? == before,
             "damage {case}: a player file changed"
@@ -215,9 +199,16 @@ async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> T
     let sent = String::from_utf8_lossy(&sent[..read]).into_owned();
     assert!(sent.contains("is damaged"), "sent: {sent}");
 
+    // At its leave the state waits in memory until the file can be written.
+    let before = player_files(&folder)?;
+    let storage = &fixture.server.player_data_storage;
+    storage.handle_player_leave(&fixture.server, &fixture.player)?;
+    assert!(fixture.server.save_all().await.is_err());
+    assert!(player_files(&folder)? == before, "a player file changed");
+    assert!(storage.load_data(&id)?.is_some());
+
     // The administrator puts a good file back.
     std::fs::write(&file, &good)?;
-    assert!(fixture.server.player_data_storage.load_data(&id)?.is_some());
     fixture.save().await?;
     Ok(())
 }
@@ -495,8 +486,7 @@ async fn a_join_from_an_absent_dimension_is_at_the_world_spawn() -> TestResult {
     fixture
         .server
         .player_data_storage
-        .extract_data_and_save_player(&joined)
-        .await?;
+        .handle_player_leave(&fixture.server, &joined)?;
     let saved = fixture
         .server
         .player_data_storage

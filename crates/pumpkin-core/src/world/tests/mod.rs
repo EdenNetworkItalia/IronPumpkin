@@ -4069,6 +4069,7 @@ async fn a_ride_leaves_and_joins_with_its_player() -> Result<(), Box<dyn std::er
 
     player.remove(true).await;
     let left = [boat_uuid, pig_uuid].map(|uuid| live_copies(&world, uuid));
+    player.save_on_disconnect(&server).await;
     let file = server
         .player_data_storage
         .load_data(&player.gameprofile.id)?;
@@ -4076,7 +4077,7 @@ async fn a_ride_leaves_and_joins_with_its_player() -> Result<(), Box<dyn std::er
     NBTStorage::write_nbt(player.as_ref(), &mut data);
     server.shutdown().await;
     assert_eq!(left, [0, 0], "the ride stayed in the world");
-    let file = file.ok_or("the ride left the world before the player file held it")?;
+    let file = file.ok_or("no state waits for the next save")?;
     assert!(saved_ride(&file).is_some());
     let ride = saved_ride(&data).ok_or("the player data has no ride")?;
     assert_eq!(ride.get_string("id"), Some("minecraft:oak_boat"));
@@ -4131,15 +4132,13 @@ async fn a_vehicle_that_leaves_the_player_file_is_written_with_its_chunk()
     let boat = board_boat(&world, &player);
     let uuid = boat.get_entity().entity_uuid;
     let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await?;
+    server.save_all().await?;
     let load = || server.player_data_storage.load_data(&player.gameprofile.id);
     let riding = load()?.ok_or("no player file")?;
 
     boat.get_entity().remove_passenger(player.entity_id());
     player.save_on_disconnect(&server).await;
+    server.save_all().await?;
     let left = load()?.ok_or("no player file")?;
     let records = records_of(&chunk, uuid);
     let dirty = chunk.is_dirty();

@@ -1,7 +1,6 @@
 //! Rides in the player files and in the entity chunks, and the autosave of live entities.
 
 use super::{board_boat, force_test_chunk, live_copies, records_of, saved_ride};
-use crate::data::player_server::ServerPlayerData;
 use crate::entity::{EntityBase, NBTStorage, ai::test_support, r#type::from_type};
 use crate::plugin::{
     BoxFuture, EventRwHandler,
@@ -12,7 +11,7 @@ use crate::plugin::{
 };
 use crate::server::Server;
 use crate::world::World;
-use crate::world::snapshot::{Request, key};
+use crate::world::snapshot::{Request, Wait};
 use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
 use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_inventory::Inventory;
@@ -144,10 +143,7 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
     let uuid = boat.get_entity().entity_uuid;
     let data = data_with_ride(&player, &boat, uuid);
     NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await?;
+    server.save_all().await?;
 
     let (entered_tx, entered_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -174,17 +170,30 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
     let live = live_copies(&world, uuid);
     let ghost = player.get_entity().is_removed() && player.get_entity().has_vehicle();
 
-    // The next session of the player saves newer data.
+    // The next session of the player has newer data.
     let storage = PlayerDataStorage::new(server.player_data_storage.data_path(), true);
-    let mut newer = NbtCompound::new();
-    newer.put_int("NextSession", 1);
-    storage.save_player_data(&id, newer)?;
+    let next = Arc::new(crate::entity::player::Player::new(
+        player.client.clone(),
+        player.gameprofile.clone(),
+        crate::net::PlayerConfig::default(),
+        &world,
+        pumpkin_util::GameMode::Survival,
+    ));
+    world.add_player(&next)?;
+    next.inventory()
+        .set_stack(0, ItemStack::new(7, &Item::DIRT));
+    let is_newer = |data: &NbtCompound| {
+        let slots = data.get_list("Inventory").unwrap_or_default();
+        slots
+            .iter()
+            .any(|slot| slot.extract_compound().and_then(|s| s.get_int("count")) == Some(7))
+    };
     world.save().await?;
     let (_, after) = storage.load_player_data(&id)?;
-    let kept = after.get_int("NextSession") == Some(1);
+    let kept = is_newer(&after);
     server.shutdown().await;
     let (_, last) = storage.load_player_data(&id)?;
-    let kept_after_shutdown = last.get_int("NextSession") == Some(1);
+    let kept_after_shutdown = is_newer(&last);
     assert!(
         !ghost && kept && kept_after_shutdown,
         "player that left still rides: {ghost}, live boats {live}, file of the next session kept \
@@ -282,10 +291,7 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     world.announce_player_join(&player, &server).await;
     let boats = live_copies(&world, boat.get_entity().entity_uuid);
     let cows = live_copies(&world, cow.get_entity().entity_uuid);
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await?;
+    server.save_all().await?;
     let file = server
         .player_data_storage
         .load_data(&player.gameprofile.id)?
@@ -296,9 +302,10 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     Ok(())
 }
 
-/// A ride that the player file cannot hold stays in the world and in its chunk.
+/// A ride that the player file cannot hold is in its chunk while its player is online. At the leave
+/// it waits with the state of the player, until the file writes.
 #[tokio::test]
-async fn a_failed_player_write_keeps_the_ride_in_the_chunk() -> TestResult {
+async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -317,11 +324,18 @@ async fn a_failed_player_write_keeps_the_ride_in_the_chunk() -> TestResult {
     let while_riding = records_of(&chunk, uuid);
     player.remove(true).await;
     player.save_on_disconnect(&server).await;
-    let live = live_copies(&world, uuid);
-    world.save().await?;
-    let after = records_of(&chunk, uuid);
+    let failed = server.save_all().await;
+    let waits = (live_copies(&world, uuid), records_of(&chunk, uuid));
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
+    let saved = server.save_all().await;
+    let storage = PlayerDataStorage::new(&path, true);
+    let (_, file) = storage.load_player_data(&player.gameprofile.id)?;
     server.shutdown().await;
-    assert_eq!((while_riding, live, after), (1, 1, 1));
+    assert!(failed.is_err());
+    assert_eq!((while_riding, waits), (1, (0, 0)));
+    saved?;
+    assert!(saved_ride(&file).is_some_and(|ride| holds(ride, uuid)));
     Ok(())
 }
 
@@ -356,6 +370,7 @@ async fn a_shared_boat_moves_between_the_player_files() -> TestResult {
     );
     first.remove(true).await;
     first.save_on_disconnect(&server).await;
+    world.save().await?;
     let left = (rides(&first), rides(&second), live_copies(&world, uuid));
     second.remove(true).await;
     second.save_on_disconnect(&server).await;
@@ -574,7 +589,7 @@ async fn a_save_writes_an_empty_chunk_only_after_its_last_entity_left() -> TestR
             .save_entities_by_chunk(chunks.into_iter().collect(), &mut unread, false)
             .await;
         dirty.push((used.is_dirty(), empty.is_dirty()));
-        world.level.save_dirty_entity_chunks(false).await?;
+        world.level.save_entity_chunks(&[HERE, THERE]).await?;
     }
     server.shutdown().await;
     assert_eq!(dirty, [(true, false), (true, false), (false, false)]);
@@ -604,7 +619,7 @@ async fn save_all_writes_live_entities_to_the_region_files() -> TestResult {
 }
 
 /// Vanilla `MinecraftServer.saveEverything` saves the chunks right after the players. A ride that a
-/// periodic player save takes into the player file leaves the region file of its chunk.
+/// save takes into the player file leaves the region file of its chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -626,9 +641,7 @@ async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> Te
         boat.get_entity()
             .add_passenger(boat.clone(), player.clone())
     );
-    if let Some(save) = ServerPlayerData::save_players(&server) {
-        save.await?;
-    }
+    server.save_all().await?;
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let records = records_on_disk(&crashed, pos, uuid).await;
     let file = crashed_server
@@ -751,11 +764,11 @@ async fn autosave_cost_with_many_entities() -> TestResult {
         server.simulation_pool.install(f);
         start.elapsed()
     };
-    let mut times = [const { Vec::new() }; 9];
+    let mut times = [const { Vec::new() }; 5];
     let save = async |request: Request| {
         let saves = server.saves.clone();
         let whole = std::time::Instant::now();
-        let save = tokio::spawn(async move { saves.save(request).await });
+        let save = tokio::spawn(async move { saves.save(request, Wait::ForTick).await });
         while !server.saves.has_waiting_job() {
             tokio::task::yield_now().await;
         }
@@ -769,24 +782,14 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             let chunk = &chunks[(index + round + 1) % chunks.len()];
             cow.get_entity().set_pos(center(chunk));
         }
-        let player = &players[round % PLAYERS];
-        let of_player = || Request::of_players(&server, vec![player.clone()]);
-        times[5].push(save(of_player()).await.0);
-        player.touch_reach();
-        times[6].push(save(of_player()).await.0);
         times[1].push(save(Request::of_server(&server)).await.0);
         mark(CHANGED);
         let (pause, whole) = save(Request::of_server(&server)).await;
         times[0].push(pause);
         times[2].push(whole);
         mark(CHANGED);
-        times[7].push(pool(&|| drop(world.copy_terrain(None, true))));
-        times[8].push(pool(&|| drop((world.copy_files(), server.copy_files()))));
-        mark(20);
-        let eager = chunks[..20].iter().map(|pos| (key(&world), *pos));
-        let request = Request::of_chunks(&server, eager.collect());
-        times[3].push(save(request).await.0);
-        times[4].push(pool(&|| drop(world.changed_chunks())));
+        times[3].push(pool(&|| drop(world.copy_terrain(true))));
+        times[4].push(pool(&|| drop((world.copy_files(), server.copy_files()))));
     }
     println!(
         "{ENTITIES} entities, {PLAYERS} players, {CHANGED} changed chunks of {}, load {}",
@@ -796,13 +799,9 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             .trim()
     );
     for (name, times) in [
-        "pause of an autosave",
+        "pause of a save",
         "pause without a changed chunk",
-        "whole autosave with the disk",
-        "pause of an eager save of 20 chunks",
-        "search for changed chunks",
-        "pause of a player save",
-        "pause of a player save with the chunks that it touched",
+        "whole save with the disk",
         "copy of the changed chunks alone",
         "copy of the other files alone",
     ]
@@ -815,14 +814,6 @@ async fn autosave_cost_with_many_entities() -> TestResult {
     }
 
     // All players leave in one tick, as when a proxy restarts.
-    let mut alone = Duration::ZERO;
-    for player in &players {
-        player.touch_reach();
-        alone += save(Request::of_players(&server, vec![player.clone()]))
-            .await
-            .0;
-    }
-    println!("  {PLAYERS} player saves, each in its own pass: {alone:?}");
     let level = &world.level;
     // As a player that stays.
     level.mark_chunks_as_newly_watched(&chunks);
@@ -841,7 +832,6 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             let view = Cylindrical::new(center, NonZero::new(5).unwrap());
             player.watched_section.store(view);
             level.mark_chunks_as_newly_watched(&view.all_chunks_within().collect::<Vec<_>>());
-            player.touch_reach();
             if rides {
                 let boat = entity(&world, &EntityType::OAK_BOAT);
                 boat.get_entity().set_pos(pos);
@@ -876,10 +866,14 @@ async fn autosave_cost_with_many_entities() -> TestResult {
         }
         pauses.sort_unstable();
         println!(
-            "  {PLAYERS} leaves in one tick, {what}: longest pause {:?}, {} ticks with a pass, all saved after {:?}",
+            "  {PLAYERS} leaves in one tick, {what}: longest pause {:?}, {} ticks with a pass, all left after {:?}",
             pauses.last(),
             pauses.len(),
             start.elapsed()
+        );
+        println!(
+            "    pause of the save after them: {:?}",
+            save(Request::of_server(&server)).await.0
         );
         (_peers, players) = join()?;
     }
@@ -1287,15 +1281,15 @@ async fn a_ride_that_leaves_during_a_save_is_not_written_to_the_chunk() -> TestR
     Ok(())
 }
 
-/// A player save that takes a ride writes the chunk that held it, and no other chunk.
+/// A save that takes a ride writes the chunk that held it, also when only the file knows this chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
+async fn a_ride_change_writes_the_old_chunk_of_the_ride() -> TestResult {
     let (folder, server, world, boat) = restarted_with(&EntityType::OAK_BOAT).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
     let cow = entity(&world, &EntityType::COW);
     assert!(world.spawn_entity(cow.clone()));
     cow.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
-    // The boat left its chunk before the player entered it: only the file knows the old chunk.
+    // The boat left its chunk before the player entered it.
     boat.get_entity().set_pos(Vector3::new(25.5, 64.0, 8.5));
     player.get_entity().set_pos(Vector3::new(40.5, 64.0, 8.5));
     boat.get_entity().set_pos(Vector3::new(40.5, 64.0, 8.5));
@@ -1304,9 +1298,7 @@ async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
             .add_passenger(boat.clone(), player.clone())
     );
     let [boat, cow] = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
-    if let Some(save) = ServerPlayerData::save_players(&server) {
-        save.await?;
-    }
+    server.save_all().await?;
     let (_image, next_server, next) = after_a_crash(&folder).await?;
     let records = [
         records_on_disk(&next, HERE, boat).await,
@@ -1316,7 +1308,7 @@ async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
     server.shutdown().await;
     assert_eq!(
         records,
-        [0, 0],
+        [0, 1],
         "[boat in its old chunk, cow in another chunk]"
     );
     Ok(())
@@ -1337,7 +1329,7 @@ async fn a_dirty_chunk_that_goes_live_keeps_its_records_for_the_write() -> TestR
     load_test_chunks(&world, &[HERE]);
     world.level.wait_for_tasks().await;
     let live = live_copies(&world, uuid);
-    world.level.save_dirty_entity_chunks(false).await?;
+    world.level.save_entity_chunks(&[HERE]).await?;
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let records = records_on_disk(&crashed, HERE, uuid).await;
     crashed_server.shutdown().await;

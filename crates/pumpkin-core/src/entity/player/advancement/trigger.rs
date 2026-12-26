@@ -1175,6 +1175,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
             tokio::time::timeout(std::time::Duration::from_secs(3), player.remove(true)).await?;
             drop(permit);
             player.save_on_disconnect(&server).await;
+            server.save_all().await?;
             let mut saved = server
                 .advancement_manager
                 .clone()

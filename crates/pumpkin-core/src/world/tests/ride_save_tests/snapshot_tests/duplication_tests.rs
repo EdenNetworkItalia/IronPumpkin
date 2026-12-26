@@ -31,6 +31,7 @@ use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod leave_tests;
+mod memory_tests;
 mod review_part1_tests;
 mod review_tests;
 
@@ -112,6 +113,80 @@ fn empty_world(server: &Arc<Server>) -> Result<Arc<World>, String> {
     })
 }
 
+/// The diamonds in the file of the player and in the entities of the chunk `HERE`: after a crash now,
+/// and after a crash that follows the next save.
+async fn file_and_ground(
+    folder: &tempfile::TempDir,
+    server: &Arc<Server>,
+    player: &Arc<Player>,
+) -> Counted<[(i32, i32); 2]> {
+    let id = player.gameprofile.id;
+    around_a_save(
+        folder,
+        server,
+        async |server: Arc<Server>, world: Arc<World>| {
+            Ok((in_file(&server, id)?, in_entities(&world).await))
+        },
+    )
+    .await
+}
+
+/// The same for the chests of the chunk `HERE`.
+async fn file_and_chest(
+    folder: &tempfile::TempDir,
+    server: &Arc<Server>,
+    player: &Arc<Player>,
+) -> Counted<[(i32, i32); 2]> {
+    let id = player.gameprofile.id;
+    around_a_save(
+        folder,
+        server,
+        async |server: Arc<Server>, world: Arc<World>| {
+            Ok((in_file(&server, id)?, in_terrain(&world).await))
+        },
+    )
+    .await
+}
+
+/// The same in the world of [`empty_world`], after a crash now.
+async fn file_and_vault(folder: &tempfile::TempDir, player: &Arc<Player>) -> Counted<(i32, i32)> {
+    let id = player.gameprofile.id;
+    crashed(folder, async |server: Arc<Server>, _| {
+        let vault = empty_world(&server)?;
+        Ok((in_file(&server, id)?, in_terrain(&vault).await))
+    })
+    .await
+}
+
+fn bank(count: i32) -> NbtTag {
+    let mut stored = NbtCompound::new();
+    stored.put_string("id", "minecraft:diamond".into());
+    stored.put_int("count", count);
+    NbtTag::Compound(stored)
+}
+
+fn in_bank(world: &Arc<World>) -> i32 {
+    let stored = world.get_custom_data("bank", "slot");
+    stored.map_or(0, |tag| in_tag(&tag))
+}
+
+/// Unloads the terrain of the chunk `HERE`, which [`load_here`] loaded.
+async fn unload_here(world: &Arc<World>) {
+    force(world, false);
+    wait_until("the chunk unloads", || {
+        world.level.should_unload.store(true, Ordering::Relaxed);
+        world.level.level_channel.notify();
+        !world.level.is_chunk_loaded(&HERE)
+    })
+    .await;
+}
+
+/// A chunk stays loaded beside a player.
+fn go_away(player: &Arc<Player>) {
+    let place = Vector3::new(4000.5, 64.0, 4000.5);
+    player.get_entity().set_pos(place);
+}
+
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -175,10 +250,10 @@ impl Ticker {
     }
 }
 
-/// A crash gives back one moment. A player picks up a stack after an autosave, and a save of the
-/// player follows: it takes the chunk of the stack along.
+/// A crash gives back one moment. A player picks up a stack after an autosave: the next save has it in
+/// the player file and no longer in the chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stack_picked_up_between_an_autosave_and_a_player_save_has_one_copy() -> TestResult {
+async fn a_picked_up_stack_has_one_copy_before_and_after_a_save() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Finder")?;
     item_at(&world, diamonds(5));
@@ -186,44 +261,30 @@ async fn a_stack_picked_up_between_an_autosave_and_a_player_save_has_one_copy() 
     player.get_entity().set_pos(Vector3::new(8.5, 65.0, 8.5));
     touch_entities(&world, &player);
     let picked_up = in_inventory(player.inventory().as_ref());
-    save_players(&server).await?;
-
-    let (_image, after, vault) = after_a_crash(&folder).await?;
-    let copies = (
-        in_file(&after, player.gameprofile.id)?,
-        in_entities(&vault).await,
-    );
-    after.shutdown().await;
+    let copies = file_and_ground(&folder, &server, &player).await?;
     server.shutdown().await;
     assert_eq!(picked_up, 5);
-    assert_eq!(copies.0 + copies.1, 5, "(player file, chunk): {copies:?}");
+    assert_eq!(copies, [(0, 5), (5, 0)], "(player file, chunk)");
     Ok(())
 }
 
-/// The same for a player that throws a stack after a player save and before an autosave.
+/// The same for a player that throws a stack.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stack_dropped_between_a_player_save_and_an_autosave_has_one_copy() -> TestResult {
+async fn a_thrown_stack_has_one_copy_before_and_after_a_save() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Thrower")?;
     player.get_entity().set_pos(POS);
     player.inventory().set_stack(0, diamonds(5));
-    save_players(&server).await?;
+    server.save_all().await?;
     player.throw_item(player.inventory().remove_stack(0));
-    autosave(&world).await;
-
-    let (_image, after, vault) = after_a_crash(&folder).await?;
-    let copies = (
-        in_file(&after, player.gameprofile.id)?,
-        in_entities(&vault).await,
-    );
-    after.shutdown().await;
+    let copies = file_and_ground(&folder, &server, &player).await?;
     server.shutdown().await;
-    assert_eq!(copies.0 + copies.1, 5, "(player file, chunk): {copies:?}");
+    assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
     Ok(())
 }
 
-/// `PlayerList.remove` writes the player at once. The chunks that the player changed go to the disk
-/// with it, also when they stay loaded, as with a second player in the base.
+/// Vanilla `PlayerList.remove` writes the player at once, and the chest that it emptied with the next
+/// autosave. Here the leave writes nothing, and one save has both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chest_is_written_with_the_player_that_emptied_it_and_left() -> TestResult {
     let (folder, server, _) = started(&[]).await?;
@@ -231,38 +292,24 @@ async fn a_chest_is_written_with_the_player_that_emptied_it_and_left() -> TestRe
     load_here(&world).await;
     let chest = chest_at(&world, AT);
     chest.set_stack(0, diamonds(5));
-    let ticker = Ticker::start(&server);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
     server.save_all().await?;
-    let start = Instant::now();
-    while in_terrain(&world).await != 5 {
-        assert!(start.elapsed() < DEADLINE, "the chest is not saved");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     player.get_entity().set_pos(POS);
-    // As a click in the screen of the chest.
-    player.touch_reach();
     player.inventory().set_stack(0, chest.remove_stack(0));
     chest.mark_dirty();
     leave(&server, &player).await;
-    ticker.stop();
-
-    let (_image, after, _) = after_a_crash(&folder).await?;
-    let vault = empty_world(&after)?;
-    let copies = (
-        in_file(&after, player.gameprofile.id)?,
-        in_terrain(&vault).await,
-    );
-    after.shutdown().await;
+    let left = file_and_vault(&folder, &player).await?;
+    asked_save(&server).await;
+    let saved = file_and_vault(&folder, &player).await?;
     server.shutdown().await;
-    assert_eq!(copies.0 + copies.1, 5, "(player file, chest): {copies:?}");
+    assert_eq!([left, saved], [(0, 5), (5, 0)], "(player file, chest)");
     Ok(())
 }
 
 /// Vanilla `PlayerList.save` writes the player data, the statistics and the advancements together.
 /// A player file with the experience of an advancement that is not done gets it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_periodic_player_save_writes_the_advancement_of_a_reward() -> TestResult {
+async fn a_save_writes_the_advancement_of_a_reward() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Explorer")?;
     let id = player.gameprofile.id;
@@ -272,7 +319,7 @@ async fn the_periodic_player_save_writes_the_advancement_of_a_reward() -> TestRe
     for criterion in requirements.requirements.iter().flatten() {
         player.trigger_advancement_criterion(advancement, criterion);
     }
-    save_players(&server).await?;
+    server.save_all().await?;
 
     let (_image, after, _) = after_a_crash(&folder).await?;
     let data = after.player_data_storage.load_data(&id)?;
@@ -306,7 +353,6 @@ async fn the_autosave_writes_the_plugin_data_of_the_world() -> TestResult {
     world.set_custom_data("bank", "slot", NbtTag::Compound(NbtCompound::new()));
     player.inventory().set_stack(0, diamonds(5));
     autosave(&world).await;
-    save_players(&server).await?;
 
     let (_image, after, vault) = after_a_crash(&folder).await?;
     let copies = (
@@ -393,44 +439,34 @@ async fn save_all_ends_after_the_chests_are_written() -> TestResult {
     Ok(())
 }
 
-/// Two players take from one chest, and one of them leaves. The chest without both goes to the disk
-/// with both files, so nobody has a stack twice or loses it.
+/// Two players take from one chest, and one of them leaves. One save has the chest and both files, so
+/// nobody has a stack twice or loses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leave_writes_each_player_that_used_the_same_chest() -> TestResult {
+async fn a_leave_is_saved_with_each_player_that_used_the_same_chest() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
     let (second, _peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
     let chest = chest_at(&world, AT);
     chest.set_stack(0, diamonds(10));
-    first.get_entity().set_pos(POS);
-    second.get_entity().set_pos(POS);
     server.save_all().await?;
-    for (player, taken) in [(&first, 3), (&second, 2)] {
-        player.touch_reach();
-        player.inventory().set_stack(0, diamonds(taken));
-    }
+    first.inventory().set_stack(0, diamonds(3));
+    second.inventory().set_stack(0, diamonds(2));
     chest.set_stack(0, diamonds(5));
     leave(&server, &first).await;
-
-    let (_image, after, vault) = after_a_crash(&folder).await?;
-    let copies = [
-        in_file(&after, first.gameprofile.id)?,
-        in_file(&after, second.gameprofile.id)?,
-        in_terrain(&vault).await,
-    ];
-    let touched = second.touched_chunks().len();
-    after.shutdown().await;
+    let ids = [&first, &second].map(|player| player.gameprofile.id);
+    let count = async |server: Arc<Server>, world: Arc<World>| {
+        let files = [in_file(&server, ids[0])?, in_file(&server, ids[1])?];
+        Ok([files[0], files[1], in_terrain(&world).await])
+    };
+    let copies = around_a_save(&folder, &server, count).await?;
     server.shutdown().await;
-    assert_eq!(copies, [3, 2, 5], "(first, second, chest)");
-    assert_eq!(touched, 0, "the save wrote these chunks");
+    assert_eq!(copies, [[0, 0, 10], [3, 2, 5]], "(first, second, chest)");
     Ok(())
 }
 
-/// A boat of a written chunk is with its rider now, so the save of one player writes a second one.
-/// The chest that the second one used goes with its file.
+/// A player empties a chest, goes into a boat far away, and another player there leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_player_that_a_ride_adds_to_a_save_brings_its_chest() -> TestResult {
-    // Out of the reach of the chest: only the boat connects the two players.
+async fn a_leave_beside_a_ridden_boat_is_saved_with_the_chest_of_the_rider() -> TestResult {
     const FAR: Vector2<i32> = Vector2::new(5, 0);
     const AWAY: Vector3<f64> = Vector3::new(88.5, 64.0, 8.5);
     let (folder, server, world) = started(&[HERE, FAR]).await?;
@@ -444,156 +480,87 @@ async fn a_player_that_a_ride_adds_to_a_save_brings_its_chest() -> TestResult {
     leaver.get_entity().set_pos(AWAY);
     rider.get_entity().set_pos(POS);
     server.save_all().await?;
-    rider.touch_reach();
     rider.inventory().set_stack(0, chest.remove_stack(0));
     chest.mark_dirty();
     rider.get_entity().set_pos(AWAY);
     let boarded = boat.get_entity().add_passenger(boat.clone(), rider.clone());
-    leaver.touch_reach();
     leave(&server, &leaver).await;
-
-    let (_image, after, vault) = after_a_crash(&folder).await?;
-    let copies = (
-        in_file(&after, rider.gameprofile.id)?,
-        in_terrain(&vault).await,
-    );
-    after.shutdown().await;
+    let copies = file_and_chest(&folder, &server, &rider).await?;
     server.shutdown().await;
     assert!(boarded);
-    assert_eq!(copies, (5, 0), "(file of the rider, chest)");
+    assert_eq!(copies, [(0, 5), (5, 0)], "(file of the rider, chest)");
     Ok(())
 }
 
-/// The unload of a chunk writes it. The player that used a chest there goes to the disk soon after
-/// it: in vanilla its old file copies the stack for the time to the next autosave.
+/// Vanilla writes a chunk at its unload, and the file of the player that used a chest there with the
+/// next autosave. Here the chunk waits in memory for the save that has both, which the ticks start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_unload_of_a_chest_takes_its_player_along() -> TestResult {
+async fn an_unloaded_chest_waits_for_the_save_with_its_player() -> TestResult {
     let (folder, server, _) = started(&[]).await?;
     let world = empty_world(&server)?;
     load_here(&world).await;
     let chest = chest_at(&world, AT);
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
-    player.get_entity().set_pos(POS);
+    go_away(&player);
     player.inventory().set_stack(0, diamonds(5));
     server.save_all().await?;
-    player.touch_reach();
     chest.set_stack(0, player.inventory().remove_stack(0));
     chest.mark_dirty();
-    // Away from the chunk, which stays loaded beside a player.
-    player
-        .get_entity()
-        .set_pos(Vector3::new(4000.5, 64.0, 4000.5));
-    let ticker = Ticker::start(&server);
-    force(&world, false);
-    wait_until("the chunk unloads", || !world.level.is_chunk_loaded(&HERE)).await;
-    let start = Instant::now();
-    loop {
-        let saved = (
-            in_file(&server, player.gameprofile.id)?,
-            in_terrain(&world).await,
-        );
-        if saved == (0, 5) {
-            break;
-        }
-        assert!(
-            start.elapsed() < DEADLINE,
-            "(player file, chest): {saved:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    ticker.stop();
-
-    let (_image, after, _) = after_a_crash(&folder).await?;
-    let vault = empty_world(&after)?;
-    let copies = (
-        in_file(&after, player.gameprofile.id)?,
-        in_terrain(&vault).await,
-    );
-    after.shutdown().await;
+    unload_here(&world).await;
+    let waiting = file_and_vault(&folder, &player).await?;
+    asked_save(&server).await;
+    let saved = file_and_vault(&folder, &player).await?;
     server.shutdown().await;
-    assert_eq!(copies, (0, 5), "(player file, chest)");
+    assert_eq!([waiting, saved], [(5, 0), (0, 5)], "(player file, chest)");
     Ok(())
 }
 
 /// Vanilla `ChunkMap.saveChunksEagerly` writes each changed chunk soon, and the player file only with
-/// the autosave: a stack that the player put into a chest is in both after a crash. Here a chunk
-/// that no online player touched is written soon, and the others with their player.
+/// the autosave: a stack that the player put into a chest is in both after a crash. Here the ticks
+/// write no chunk alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_eager_save_leaves_out_the_chests_of_online_players() -> TestResult {
-    let mut counts = Vec::new();
-    for touched in [false, true] {
-        let (folder, server, _) = started(&[]).await?;
-        let world = empty_world(&server)?;
-        load_here(&world).await;
-        let chest = chest_at(&world, AT);
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
-        player.get_entity().set_pos(POS);
-        player.inventory().set_stack(0, diamonds(5));
-        server.save_all().await?;
-        let ticker = Ticker::start(&server);
-        let stack = if touched {
-            player.touch_reach();
-            player.inventory().remove_stack(0)
-        } else {
-            // As a hopper.
-            diamonds(3)
-        };
-        chest.set_stack(0, stack);
-        chest.mark_dirty();
-        let start = Instant::now();
-        while !touched && in_terrain(&world).await != 3 {
-            assert!(start.elapsed() < DEADLINE, "no eager save");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        ticker.stop();
-        wait_until("the eager save ends", || !server.saves.runs_periodic()).await;
-
-        let (_image, after, _) = after_a_crash(&folder).await?;
-        let vault = empty_world(&after)?;
-        counts.push((
-            in_file(&after, player.gameprofile.id)?,
-            in_terrain(&vault).await,
-        ));
-        after.shutdown().await;
-        server.shutdown().await;
-    }
-    assert_eq!(counts, [(5, 3), (5, 0)], "(player file, chest)");
+async fn the_ticks_write_no_chest_without_its_player() -> TestResult {
+    let (folder, server, _) = started(&[]).await?;
+    let world = empty_world(&server)?;
+    load_here(&world).await;
+    let chest = chest_at(&world, AT);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+    player.inventory().set_stack(0, diamonds(5));
+    server.run_autosave().await;
+    chest.set_stack(0, player.inventory().remove_stack(0));
+    chest.mark_dirty();
+    let ticker = Ticker::start(&server);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    ticker.stop();
+    let ticked = file_and_vault(&folder, &player).await?;
+    autosave(&world).await;
+    let saved = file_and_vault(&folder, &player).await?;
+    server.shutdown().await;
+    assert_eq!([ticked, saved], [(5, 0), (0, 5)], "(player file, chest)");
     Ok(())
 }
 
-/// A player takes a stack out of the bank of a plugin and leaves. The data of the world goes to the
-/// disk with the player, and with each other player: one of them can have used the bank too.
+/// A player takes a stack out of the bank of a plugin and leaves, and another one puts a stack in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leave_writes_the_plugin_data_that_changed() -> TestResult {
+async fn a_leave_is_saved_with_the_plugin_data_that_changed() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
     let (second, _peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
-    let store = |count| {
-        let mut stored = NbtCompound::new();
-        stored.put_string("id", "minecraft:diamond".into());
-        stored.put_int("count", count);
-        world.set_custom_data("bank", "slot", NbtTag::Compound(stored));
-    };
-    store(5);
+    world.set_custom_data("bank", "slot", bank(5));
     second.inventory().set_stack(0, diamonds(2));
     server.save_all().await?;
     first.inventory().set_stack(0, diamonds(5));
     let _given = second.inventory().remove_stack(0);
-    store(2);
+    world.set_custom_data("bank", "slot", bank(2));
     leave(&server, &first).await;
-
-    let (_image, after, vault) = after_a_crash(&folder).await?;
-    let copies = [
-        in_file(&after, first.gameprofile.id)?,
-        in_file(&after, second.gameprofile.id)?,
-        vault
-            .get_custom_data("bank", "slot")
-            .map_or(0, |tag| in_tag(&tag)),
-    ];
-    after.shutdown().await;
+    let ids = [&first, &second].map(|player| player.gameprofile.id);
+    let count = async |server: Arc<Server>, world: Arc<World>| {
+        let files = [in_file(&server, ids[0])?, in_file(&server, ids[1])?];
+        Ok([files[0], files[1], in_bank(&world)])
+    };
+    let copies = around_a_save(&folder, &server, count).await?;
     server.shutdown().await;
-    assert_eq!(copies, [5, 0, 2], "(first, second, bank)");
+    assert_eq!(copies, [[0, 2, 5], [5, 0, 2]], "(first, second, bank)");
     Ok(())
 }
 
@@ -635,7 +602,11 @@ async fn a_change_between_the_snapshot_and_its_write_goes_to_the_next_save() -> 
     drop(writes);
     save.await??;
     let first = (in_terrain(&world).await, saved_value().await);
-    let marked = world.changed_chunks().contains(&HERE);
+    let marked = world
+        .level
+        .loaded_chunks
+        .get(&HERE)
+        .is_some_and(|chunk| chunk.is_dirty());
     server.save_all().await?;
     let second = (in_terrain(&world).await, saved_value().await);
     server.shutdown().await;
@@ -785,45 +756,33 @@ async fn a_closing_world_does_not_load_a_second_time() -> TestResult {
 }
 
 /// Vanilla `ChunkMap.tick` unloads no chunk while `ServerLevel.noSave` is set, so the region files
-/// do not change while a backup copies them.
+/// do not change while a backup copies them. Here the chunk unloads and waits in memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unload_during_save_off_does_not_write_the_region_file() -> TestResult {
-    let (_folder, server, _) = started(&[]).await?;
+    let (folder, server, _) = started(&[]).await?;
     let world = empty_world(&server)?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+    go_away(&player);
     load_here(&world).await;
     let chest = chest_at(&world, AT);
     chest.set_stack(0, diamonds(5));
     server.save_all().await?;
-    let start = Instant::now();
-    while in_terrain(&world).await != 5 {
-        assert!(start.elapsed() < DEADLINE, "the chest is not saved");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let set_saves = |on| {
-        for world in server.worlds.load().iter() {
-            world.level.save_enabled.store(on, Ordering::Relaxed);
-        }
-    };
-    set_saves(false);
-    let _taken = chest.remove_stack(0);
+    server.set_saving_off(true);
+    player.inventory().set_stack(0, chest.remove_stack(0));
     chest.mark_dirty();
-    force(&world, false);
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let unloaded = !world.level.is_chunk_loaded(&HERE);
-    let in_region = in_terrain(&world).await;
-    set_saves(true);
-    world.level.level_channel.notify();
-    wait_until("the chunk unloads after /save-on", || {
-        !world.level.is_chunk_loaded(&HERE)
-    })
-    .await;
-    let start = Instant::now();
-    while in_terrain(&world).await != 0 {
-        assert!(start.elapsed() < DEADLINE, "the chunk is not saved");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    unload_here(&world).await;
+    server.autosave_at_next_tick();
+    let ticker = Ticker::start(&server);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ticker.stop();
+    let held = file_and_vault(&folder, &player).await?;
+    let in_memory = in_terrain(&world).await;
+    server.set_saving_off(false);
+    server.run_autosave().await;
+    let saved = file_and_vault(&folder, &player).await?;
     server.shutdown().await;
-    assert_eq!(in_region, 5, "the chunk is unloaded: {unloaded}");
+    assert_eq!(in_memory, 0, "a load finds the old chest");
+    assert_eq!([held, saved], [(0, 5), (5, 0)], "(player file, chest)");
     Ok(())
 }
 
@@ -966,7 +925,6 @@ async fn a_chunk_that_unloads_while_its_hopper_moves_an_item_makes_no_copy() -> 
     .await;
     ticker.stop();
     let next_stays = world.level.is_chunk_loaded(&NEXT);
-    // An eager save can have written the chunk before, so wait for the write of the unload.
     let start = Instant::now();
     let mut counts = (0, 0);
     while counts.0 + counts.1 != 16 * 64 && start.elapsed() < Duration::from_secs(10) {

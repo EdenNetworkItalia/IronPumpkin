@@ -315,7 +315,10 @@ fn a_player_keeps_its_attachments_across_a_relog() {
     player.get_entity().set_data(combo(), 3);
     let server = support::server();
     support::RUNTIME
-        .block_on(server.player_data_storage.handle_player_leave(&player))
+        .block_on(async {
+            let storage = &server.player_data_storage;
+            storage.handle_player_leave(server, &player)
+        })
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
     let data = server
