@@ -7,7 +7,6 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
-        player.touch_reach();
         let entity_id = attack.entity_id;
         let player_entity = &player.get_entity();
         let world = player_entity.world.load_full();
@@ -27,7 +26,6 @@ impl JavaClient {
         if !player.can_interact_with_entity(target.as_ref(), 1.0) {
             return;
         }
-        player.touch_entity(target.as_ref());
         if is_invalid_attack_target(player, target.as_ref()) {
             self.try_kick(&TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,

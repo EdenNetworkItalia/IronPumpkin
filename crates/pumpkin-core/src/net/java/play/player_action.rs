@@ -22,7 +22,6 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
-        player.touch_reach();
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
