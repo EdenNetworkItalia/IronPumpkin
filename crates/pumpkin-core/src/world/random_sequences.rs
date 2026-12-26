@@ -109,6 +109,7 @@ impl SequenceHandle {
         CheckedOutSequence {
             slot: self.0.clone(),
             rng: RandomGenerator::Xoroshiro(rng),
+            loan: Loan::Closed,
         }
     }
 }
@@ -118,17 +119,57 @@ pub struct CheckedOutSequence {
     slot: Arc<SequenceSlot>,
     /// Always the `Xoroshiro` variant: a sequence is a `XoroshiroRandomSource`.
     rng: RandomGenerator,
+    loan: Loan,
+}
+
+/// Who has the state of a checked out sequence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loan {
+    /// The roll.
+    Closed,
+    /// The sequence, so other rolls draw from it.
+    Open,
+    /// The roll again, and the sequence has a fork of it.
+    Forked,
 }
 
 impl CheckedOutSequence {
     /// The random source of the sequence.
-    pub const fn rng(&mut self) -> &mut RandomGenerator {
+    ///
+    /// The first call after [`Self::lend`] takes the state from the sequence and leaves a fork
+    /// there. So a roll inside the loan neither waits nor draws the values of this roll.
+    pub fn rng(&mut self) -> &mut RandomGenerator {
+        if self.loan == Loan::Open {
+            self.loan = Loan::Forked;
+            let mut shared = self.slot.wait_ready();
+            if let Some(state) = shared.as_mut() {
+                self.rng = RandomGenerator::Xoroshiro(state.clone());
+                let fork = state.split();
+                *state = fork;
+            }
+        }
         &mut self.rng
     }
-}
 
-impl Drop for CheckedOutSequence {
-    fn drop(&mut self) {
+    /// Gives the state back to the sequence while a mod runs inside the roll. The mod can roll the
+    /// same sequence, as in vanilla, where both rolls draw from one source.
+    pub(crate) fn lend(&mut self) {
+        self.give_back();
+        self.loan = Loan::Open;
+    }
+
+    /// Ends [`Self::lend`]. It waits while another roll has the sequence checked out.
+    pub(crate) fn end_loan(&mut self) {
+        let state = self.slot.wait_ready().take();
+        if let Some(state) = state
+            && self.loan == Loan::Open
+        {
+            self.rng = RandomGenerator::Xoroshiro(state);
+        }
+        self.loan = Loan::Closed;
+    }
+
+    fn give_back(&self) {
         let RandomGenerator::Xoroshiro(rng) = &self.rng else {
             return;
         };
@@ -136,6 +177,12 @@ impl Drop for CheckedOutSequence {
         // Every waiter checks the state again: a waiter that only reads the state (`/random`)
         // must not take the wake up of a roll.
         self.slot.returned.notify_all();
+    }
+}
+
+impl Drop for CheckedOutSequence {
+    fn drop(&mut self) {
+        self.give_back();
     }
 }
 
@@ -477,6 +524,43 @@ mod tests {
         assert_eq!(done, ["command", "roll"]);
         command.join().unwrap();
         second.join().unwrap();
+    }
+
+    /// A roll inside a loan goes on with the stream of the outer roll. When the outer roll draws
+    /// inside the loan, the inner rolls get values of their own, and the stream stays with the
+    /// outer roll.
+    #[test]
+    fn a_lent_sequence_does_not_wait_and_repeats_no_value() {
+        let stream: Vec<i64> = {
+            let mut roll = RandomSequence::new(7, None).handle().check_out();
+            (0..6).map(|_| roll.rng().next_i64()).collect()
+        };
+        let sequence = RandomSequence::new(7, None);
+        let inner_roll = || sequence.handle().check_out().rng().next_i64();
+
+        let mut roll = sequence.handle().check_out();
+        let mut drawn = vec![roll.rng().next_i64()];
+        roll.lend();
+        drawn.push(inner_roll());
+        drawn.push(roll.rng().next_i64());
+        let forked = inner_roll();
+        drawn.push(roll.rng().next_i64());
+        roll.end_loan();
+        drawn.push(roll.rng().next_i64());
+        drop(roll);
+        drawn.push(inner_roll());
+        assert_eq!(drawn, stream);
+        assert!(!stream.contains(&forked));
+
+        // A loan in which only the inner roll draws.
+        let mut roll = RandomSequence::new(7, None).handle().check_out();
+        roll.lend();
+        let inner = SequenceHandle(roll.slot.clone())
+            .check_out()
+            .rng()
+            .next_i64();
+        roll.end_loan();
+        assert_eq!([inner, roll.rng().next_i64()], stream[..2]);
     }
 
     /// Review 171: `/random` waited while it held the lock of the manager, so a roll of any

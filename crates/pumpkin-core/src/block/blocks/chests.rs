@@ -275,7 +275,7 @@ fn generate_chest_loot(
         ..Default::default()
     };
     let mut random = RollRandom::new(&params, &table, seed);
-    let items = generate_loot_from_handle_with_rng(&table, random.rng(), &params);
+    let items = generate_loot_from_handle_with_rng(&table, &mut random, &params);
     (items, random)
 }
 

@@ -1,7 +1,8 @@
 //! The loot context parameters that the call sites of vanilla 26.3 set, seen from a global loot
 //! modifier on a real server: a capture modifier records the parameters of every roll, and each
 //! test runs one call site (hoe, brush, decorated pot, vault, trial spawner) and checks what the
-//! roll got. A second modifier tests an `entity_properties` condition on `interacting_entity`.
+//! roll got. A second modifier tests an `entity_properties` condition on `interacting_entity`, and a
+//! third one rolls the table of the roll again.
 //! The modifier types freeze once per process, so this file is its own test binary.
 #![expect(
     clippy::unwrap_used,
@@ -12,7 +13,10 @@
 mod support;
 
 use std::{
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -140,6 +144,29 @@ impl GlobalLootModifier for Mark {
     }
 }
 
+/// How many more times [`Reroll`] rolls the table of a roll again.
+static REROLLS: AtomicUsize = AtomicUsize::new(0);
+
+/// Adds the loot of one more roll of the same table, as a call of `LootTable.getRandomItems`.
+struct Reroll;
+
+impl GlobalLootModifier for Reroll {
+    fn apply(&self, mut loot: Vec<ItemStack>, context: &mut LootContext<'_, '_>) -> Vec<ItemStack> {
+        let left = REROLLS.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.checked_sub(1)
+        });
+        if left.is_ok() {
+            let params = context.params();
+            let world = params.world.unwrap();
+            let table = world
+                .get_loot_table(context.queried_loot_table_id())
+                .unwrap();
+            loot.extend(roll_loot(&table, 0, params));
+        }
+        loot
+    }
+}
+
 struct ContextMod;
 
 impl NativeMod for ContextMod {
@@ -160,12 +187,14 @@ impl NativeMod for ContextMod {
             .unwrap();
         cx.register_loot_modifier_type("ctxmod:mark", |_: &Value| Ok(Box::new(Mark) as _))
             .unwrap();
+        cx.register_loot_modifier_type("ctxmod:reroll", |_: &Value| Ok(Box::new(Reroll) as _))
+            .unwrap();
     }
 }
 
 register_mod!(ContextMod);
 
-/// Starts the mod, writes the data pack with the two modifiers and reloads.
+/// Starts the mod, writes the data pack with the three modifiers and reloads.
 static SETUP: LazyLock<()> = LazyLock::new(|| {
     STARTUP_HOOK.set(ironpumpkin_mods::init_mods).unwrap();
     let server = support::server();
@@ -175,6 +204,11 @@ static SETUP: LazyLock<()> = LazyLock::new(|| {
     std::fs::write(
         modifiers.join("capture.json"),
         r#"{"type": "ctxmod:capture"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        modifiers.join("reroll.json"),
+        r#"{"type": "ctxmod:reroll"}"#,
     )
     .unwrap();
     std::fs::write(
@@ -192,7 +226,7 @@ static SETUP: LazyLock<()> = LazyLock::new(|| {
     level.data_packs.enabled.push("file/ctx".to_owned());
     server.level_info.store(Arc::new(level));
     server.reload_datapacks(server);
-    assert_eq!(server.datapack_manager.get_loot_modifiers().len(), 2);
+    assert_eq!(server.datapack_manager.get_loot_modifiers().len(), 3);
 });
 
 /// Runs `action` and returns the rolls of the table `table` that it caused.
@@ -548,7 +582,7 @@ fn unseeded_rolls_of_one_table_continue_one_stream() {
         .map(|_| {
             names(&generate_loot_from_handle_with_rng(
                 &table,
-                random.rng(),
+                &mut random,
                 &params,
             ))
         })
@@ -562,6 +596,45 @@ fn unseeded_rolls_of_one_table_continue_one_stream() {
     let third = names(&roll_loot(&table, 0, &params));
     assert_eq!([first, second, third], expected[..]);
     assert_eq!(seeded, names(&roll_loot(&table, 5, &params)));
+}
+
+/// A modifier that rolls the table of its own roll waited for itself. In vanilla both rolls draw
+/// from one source, one after the other, and the sequence goes on after them.
+#[test]
+fn a_modifier_can_roll_the_table_of_its_own_roll() {
+    let _serial = support::serial();
+    LazyLock::force(&SETUP);
+    let world = support::world();
+    let rolls = |count: usize| -> Vec<String> {
+        let params = LootContextParameters {
+            world: Some(&world),
+            ..Default::default()
+        };
+        let table = world.get_loot_table(DUNGEON).unwrap();
+        (0..count)
+            .flat_map(|_| names(&roll_loot(&table, 0, &params)))
+            .collect()
+    };
+    reset_dungeon_sequence();
+    let expected = rolls(4);
+
+    reset_dungeon_sequence();
+    REROLLS.store(2, Ordering::Relaxed);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let rolling = world.clone();
+    let thread = std::thread::spawn(move || {
+        let params = LootContextParameters {
+            world: Some(&rolling),
+            ..Default::default()
+        };
+        let table = rolling.get_loot_table(DUNGEON).unwrap();
+        sender.send(names(&roll_loot(&table, 0, &params))).unwrap();
+    });
+    let mut nested = receiver.recv_timeout(support::SLOW_RUNNER).unwrap();
+    thread.join().unwrap();
+    assert_eq!(REROLLS.load(Ordering::Relaxed), 0);
+    nested.extend(rolls(1));
+    assert_eq!(nested, expected);
 }
 
 /// `Block.getDrops` rolls with no seed: the roll draws from the sequence of the table.

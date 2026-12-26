@@ -20,7 +20,9 @@
 //! After each loot table roll, the host runs the modifiers whose condition passes, from the
 //! highest priority to the lowest and inside one priority by id, and drops the list that the last
 //! one returns. A table that another table nests, or that [`LootContext::roll_loot_table_raw`]
-//! rolls, rolls without modifiers, as `getRandomItemsRaw`.
+//! rolls, rolls without modifiers, as `getRandomItemsRaw`. A table that a modifier rolls through the
+//! world runs the modifiers again, as `getRandomItems`, so a modifier that rolls its own table must
+//! know when to stop.
 //!
 //! The built-in type [`ADD_TABLE`] adds the loot of the table `table`, and the condition
 //! [`LOOT_TABLE_ID`] passes for the table `loot_table_id` only:
@@ -65,11 +67,11 @@
 //! }
 //! ```
 
-pub use pumpkin_core::world::loot::LootContextParameters;
 pub use pumpkin_core::world::loot::modifiers::{
     ADD_TABLE, DEFAULT_PRIORITY, GlobalLootModifier, LOOT_TABLE_ID, LootContext, LootModifierError,
     UNKNOWN_LOOT_TABLE,
 };
+pub use pumpkin_core::world::loot::{LootContextParameters, RollRandom};
 pub use pumpkin_data::item_stack::ItemStack;
 pub use serde_json::Value;
 

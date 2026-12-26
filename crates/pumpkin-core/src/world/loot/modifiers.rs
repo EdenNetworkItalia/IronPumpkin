@@ -31,8 +31,8 @@ use tracing::error;
 use crate::plugin::guarded_call::guarded_call;
 
 use super::{
-    DynamicLootCondition, Item, LootContextParameters, LootTableHandle, check_dynamic_condition,
-    generation, get_context_loot_table,
+    DynamicLootCondition, Item, LootContextParameters, LootTableHandle, RollRandom,
+    check_dynamic_condition, generation, get_context_loot_table,
 };
 
 /// `IGlobalLootModifier.DEFAULT_PRIORITY`.
@@ -293,15 +293,17 @@ impl LootModifiers {
                 .is_none_or(|condition| context.test(condition))
             {
                 let before = generated_loot.clone();
-                generated_loot = guarded_call(|| loaded.modifier.apply(generated_loot, context))
-                    .unwrap_or_else(|_| {
-                        error!(
-                            "Error applying global loot modifier {} for loot table {}!",
-                            loaded.id,
-                            context.queried_loot_table_id()
-                        );
-                        before
-                    });
+                context.random.lend();
+                let modified = guarded_call(|| loaded.modifier.apply(generated_loot, context));
+                context.random.end_loan();
+                generated_loot = modified.unwrap_or_else(|_| {
+                    error!(
+                        "Error applying global loot modifier {} for loot table {}!",
+                        loaded.id,
+                        context.queried_loot_table_id()
+                    );
+                    before
+                });
             }
         }
         generated_loot
@@ -339,17 +341,17 @@ fn generate(
     params: &LootContextParameters<'_>,
     modifiers: &LootModifiers,
 ) -> Vec<ItemStack> {
-    generate_with_rng(handle, &mut super::random_source(seed), params, modifiers)
+    generate_with_rng(handle, &mut RollRandom::seeded(seed), params, modifiers)
 }
 
 /// [`generate`] on the random source of the caller, which `LootTable.fill` goes on with.
 pub(super) fn generate_with_rng(
     handle: &LootTableHandle,
-    random: &mut RandomGenerator,
+    random: &mut RollRandom,
     params: &LootContextParameters<'_>,
     modifiers: &LootModifiers,
 ) -> Vec<ItemStack> {
-    let loot = generation::generate_with_rng(handle.into(), random, params);
+    let loot = generation::generate_with_rng(handle.into(), random.rng(), params);
     let mut context = LootContext {
         params,
         queried_loot_table_id: handle.id.as_deref().unwrap_or(UNKNOWN_LOOT_TABLE),
@@ -362,7 +364,7 @@ pub(super) fn generate_with_rng(
 pub struct LootContext<'a, 'b> {
     params: &'a LootContextParameters<'b>,
     queried_loot_table_id: &'a str,
-    random: &'a mut RandomGenerator,
+    random: &'a mut RollRandom,
 }
 
 impl<'a, 'b> LootContext<'a, 'b> {
@@ -370,7 +372,7 @@ impl<'a, 'b> LootContext<'a, 'b> {
     pub const fn new(
         params: &'a LootContextParameters<'b>,
         queried_loot_table_id: &'a str,
-        random: &'a mut RandomGenerator,
+        random: &'a mut RollRandom,
     ) -> Self {
         Self {
             params,
@@ -393,15 +395,15 @@ impl<'a, 'b> LootContext<'a, 'b> {
     }
 
     /// `LootContext.getRandom`: the random source of the roll.
-    pub const fn random(&mut self) -> &mut RandomGenerator {
-        self.random
+    pub fn random(&mut self) -> &mut RandomGenerator {
+        self.random.rng()
     }
 
     /// `LootTable.getRandomItemsRaw` of the table `id` with this context: no modifiers run on the
     /// result. An unknown table yields nothing.
     pub fn roll_loot_table_raw(&mut self, id: &str) -> Vec<ItemStack> {
         get_context_loot_table(self.params, id).map_or_else(Vec::new, |handle| {
-            generation::generate_with_rng((&handle).into(), self.random, self.params)
+            generation::generate_with_rng((&handle).into(), self.random.rng(), self.params)
         })
     }
 
@@ -417,7 +419,8 @@ impl<'a, 'b> LootContext<'a, 'b> {
                     .tool
                     .as_ref()
                     .is_some_and(|tool| tool.item == &Item::SHEARS);
-                check_dynamic_condition(condition, has_silk_touch, has_shears, params, self.random)
+                let rng = self.random.rng();
+                check_dynamic_condition(condition, has_silk_touch, has_shears, params, rng)
             }
             ModifierCondition::AllOf(terms) => terms.iter().all(|term| self.test(term)),
             ModifierCondition::AnyOf(terms) => terms.iter().any(|term| self.test(term)),

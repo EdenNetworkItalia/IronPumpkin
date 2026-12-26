@@ -238,7 +238,7 @@ impl DecoratedPotBlockEntity {
                 ..Default::default()
             };
             let mut random = RollRandom::new(&params, &handle, seed);
-            let generated = generate_loot_from_handle_with_rng(&handle, random.rng(), &params);
+            let generated = generate_loot_from_handle_with_rng(&handle, &mut random, &params);
             let mut item = this
                 .item
                 .lock()

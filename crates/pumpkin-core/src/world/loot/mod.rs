@@ -706,20 +706,20 @@ pub fn generate_loot_from_handle(
     seed: i64,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    generate_loot_from_handle_with_rng(handle, &mut random_source(seed), params)
+    generate_loot_from_handle_with_rng(handle, &mut RollRandom::seeded(seed), params)
 }
 
-/// [`generate_loot_from_handle`] on the random source `rng`, which the caller goes on with.
+/// [`generate_loot_from_handle`] on the random source `random`, which the caller goes on with.
 #[must_use]
 pub fn generate_loot_from_handle_with_rng(
     handle: &LootTableHandle,
-    rng: &mut RandomGenerator,
+    random: &mut RollRandom,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
     if let Some(modifiers) = modifiers::active(params) {
-        return modifiers::generate_with_rng(handle, rng, params, &modifiers);
+        return modifiers::generate_with_rng(handle, random, params, &modifiers);
     }
-    generation::generate_with_rng(handle.into(), rng, params)
+    generation::generate_with_rng(handle.into(), random.rng(), params)
 }
 
 /// Vanilla `RandomSource.create(seed)`: the legacy random source of an explicit seed. The loot
@@ -741,7 +741,7 @@ pub fn roll_loot(
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
     let mut random = RollRandom::new(params, handle, optional_seed);
-    generate_loot_from_handle_with_rng(handle, random.rng(), params)
+    generate_loot_from_handle_with_rng(handle, &mut random, params)
 }
 
 /// The random source of a container roll.
@@ -755,7 +755,8 @@ pub fn roll_loot(
 /// A source from a sequence has the sequence checked out until it drops: another roll of the
 /// same sequence waits, so two rolls never draw the same values, and the sequence goes on where
 /// the roll ended. A `/random reset` during the roll replaces the sequence, and the roll ends on
-/// the old state.
+/// the old state. While a loot modifier runs, the sequence has its state back, so the modifier can
+/// roll the same table.
 pub struct RollRandom {
     source: RollSource,
 }
@@ -801,10 +802,24 @@ impl RollRandom {
     }
 
     /// The random source of the roll.
-    pub const fn rng(&mut self) -> &mut RandomGenerator {
+    pub fn rng(&mut self) -> &mut RandomGenerator {
         match &mut self.source {
             RollSource::Own(rng) => rng,
             RollSource::Sequence(sequence) => sequence.rng(),
+        }
+    }
+
+    /// See [`CheckedOutSequence::lend`].
+    fn lend(&mut self) {
+        if let RollSource::Sequence(sequence) = &mut self.source {
+            sequence.lend();
+        }
+    }
+
+    /// See [`CheckedOutSequence::end_loan`].
+    fn end_loan(&mut self) {
+        if let RollSource::Sequence(sequence) = &mut self.source {
+            sequence.end_loan();
         }
     }
 }
@@ -900,7 +915,7 @@ pub fn fill_chest_inventory_handle(
     params: &LootContextParameters<'_>,
 ) {
     let mut random = RollRandom::new(params, handle, seed);
-    let items_to_place = generate_loot_from_handle_with_rng(handle, random.rng(), params);
+    let items_to_place = generate_loot_from_handle_with_rng(handle, &mut random, params);
     place_items_in_chest(inventory, items_to_place, random.rng());
 }
 

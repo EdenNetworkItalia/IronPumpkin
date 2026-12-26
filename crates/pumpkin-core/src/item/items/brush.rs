@@ -56,7 +56,7 @@ fn roll_archaeology(
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
     let mut random = RollRandom::new(params, table, seed);
-    generate_loot_from_handle_with_rng(table, random.rng(), params)
+    generate_loot_from_handle_with_rng(table, &mut random, params)
 }
 
 /// Vanilla `BrushableBlockEntity.unpackLootTable` and its item. A block that has neither an item
