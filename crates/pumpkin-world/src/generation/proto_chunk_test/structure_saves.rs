@@ -731,3 +731,61 @@ fn a_lower_dimension_bottom_keeps_the_sections_together() {
     let light = resumed.light_engine.lock().unwrap();
     assert!(matches!(light.sky_light[5], LightContainer::Empty(1)));
 }
+
+/// A half generated chunk of a deeper dimension holds a structure mob below the bottom. Each save
+/// before the spawn stage has it once. The world decides about it at that stage.
+#[test]
+fn a_structure_mob_below_the_dimension_stays_in_the_save() {
+    use crate::chunk::format::anvil::SingleChunkDataSerializer;
+    use crate::chunk::{ChunkData, ChunkSections};
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::chunk::ChunkStatus;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::math::vector2::Vector2;
+
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mob = |y: f64| {
+        let mut mob = NbtCompound::new();
+        mob.put_string("id", "minecraft:villager".into());
+        mob.put_list("Pos", [1.5, y, 2.5].map(NbtTag::Double).to_vec());
+        mob
+    };
+    let mut chunk = ChunkData::empty(0, 0);
+    chunk.section = ChunkSections::new(28, -128);
+    chunk.status = ChunkStatus::Features;
+    let entities = [mob(-100.0), mob(40.0)].map(NbtTag::Compound).to_vec();
+    chunk
+        .preserved_tags
+        .lock()
+        .unwrap()
+        .put_list("entities", entities);
+
+    let mut uuids = Vec::new();
+    for _ in 0..2 {
+        let proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+        let mut staged = Chunk::Proto(Box::new(proto));
+        staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(level) = staged else {
+            unreachable!()
+        };
+        chunk = ChunkData::from_bytes(&level.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
+        assert_eq!(chunk.status, ChunkStatus::Features);
+        let kept = chunk.preserved_tags.lock().unwrap();
+        let kept = kept.get_list("entities").unwrap().iter();
+        let mut kept: Vec<_> = kept.filter_map(NbtTag::extract_compound).cloned().collect();
+        // Each save after the first one keeps the UUIDs.
+        uuids.push([0, 1].map(|index| kept[index].get_uuid("UUID").unwrap()));
+        for nbt in &mut kept {
+            nbt.child_tags.remove("UUID");
+        }
+        assert_eq!(kept, [mob(-100.0), mob(40.0)]);
+    }
+    assert_eq!(uuids[0], uuids[1]);
+}

@@ -672,7 +672,14 @@ impl ProtoChunk {
         if !entities.is_empty() {
             let (entities, finalize): (Vec<_>, Vec<_>) = entities
                 .into_iter()
-                .map(|(nbt, finalize)| (NbtTag::Compound(nbt), i8::from(finalize)))
+                .map(|(mut nbt, finalize)| {
+                    // As vanilla. The world saves the spawned entity before this chunk. After a
+                    // crash between both, the UUID refuses the second one.
+                    if nbt.get_uuid("UUID").is_none() {
+                        nbt.put_uuid("UUID", uuid::Uuid::new_v4());
+                    }
+                    (NbtTag::Compound(nbt), i8::from(finalize))
+                })
                 .unzip();
             self.preserved_tags.put_list("entities", entities);
             // Vanilla finalizes an entity before it stores it; Pumpkin finalizes at the spawn.
@@ -1104,13 +1111,13 @@ impl ProtoChunk {
 
     /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.
     pub fn add_structure_entity(&mut self, nbt: NbtCompound) {
-        self.pending_structure_entities.push((nbt, true));
+        self.queue_entity(nbt, true);
     }
 
     /// Vanilla `WorldGenRegion.addFreshEntity` without `Mob.finalizeSpawn`: the entity keeps its
     /// saved data.
     pub fn add_fresh_entity(&mut self, nbt: NbtCompound) {
-        self.pending_structure_entities.push((nbt, false));
+        self.queue_entity(nbt, false);
     }
 
     pub fn take_pending_structure_entities(&mut self) -> Vec<(NbtCompound, bool)> {
@@ -1139,6 +1146,12 @@ impl ProtoChunk {
 
     /// A template entity: `finalize` is the `finalizeEntities` flag of the template placement.
     pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.queue_entity(nbt, finalize);
+    }
+
+    /// Two uses of one template or plugin tag give two entities, so its UUID goes.
+    fn queue_entity(&mut self, mut nbt: NbtCompound, finalize: bool) {
+        nbt.child_tags.remove("UUID");
         self.pending_structure_entities.push((nbt, finalize));
     }
 

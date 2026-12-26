@@ -10404,13 +10404,12 @@ impl World {
 
     pub fn spawn_structure_entity(
         self: &Arc<Self>,
-        mut nbt: NbtCompound,
+        nbt: &NbtCompound,
         biome: Option<&'static Biome>,
         finalize: bool,
     ) {
-        nbt.child_tags.remove("UUID");
         let explicit_variant = nbt.get_string("variant").map(ToString::to_string);
-        if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), self) {
+        if let Some(entity) = load_static_entity_from_nbt(nbt, Vector3::default(), self) {
             if finalize && let Some(mob) = entity.get_mob() {
                 let biome =
                     biome.unwrap_or_else(|| self.get_biome(&entity.get_entity().block_pos.load()));
@@ -11676,7 +11675,7 @@ impl WorldPortalExt for WorldPortal {
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
         for (nbt, biome, finalize) in entities {
             if let Some(nbt) = self.0.keep_structure_entity_below(nbt) {
-                self.0.spawn_structure_entity(nbt, Some(biome), finalize);
+                self.0.spawn_structure_entity(&nbt, Some(biome), finalize);
             }
         }
     }

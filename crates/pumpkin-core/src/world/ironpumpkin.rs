@@ -432,7 +432,11 @@ impl World {
                 remove_record(data, uuid);
             }
             if live && !crate::content::is_inactive_record(&record) {
-                self.unread_entities().push((pos, record.clone()));
+                let uuid = record.get_uuid("UUID");
+                let mut waiting = self.unread_entities();
+                // After a crash, the spawn stage of the chunk can give the same record again.
+                waiting.retain(|(_, other)| uuid.is_none() || other.get_uuid("UUID") != uuid);
+                waiting.push((pos, record.clone()));
             }
             data.push(record);
         }

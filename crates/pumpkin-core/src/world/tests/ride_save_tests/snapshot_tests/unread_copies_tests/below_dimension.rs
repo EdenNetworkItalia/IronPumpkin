@@ -523,3 +523,46 @@ async fn a_structure_cart_below_the_dimension_waits_in_anvil() -> TestResult {
 async fn a_structure_cart_below_the_dimension_waits_in_pump() -> TestResult {
     a_structure_cart_waits_for_the_depth(ChunkConfig::Pump).await
 }
+
+/// A crash after the save of the spawned entity and before the save of its terrain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structure_entity_has_one_copy_after_a_crash() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let format = ChunkConfig::default();
+    let uuid = Uuid::new_v4();
+    let (server, world) = open(&folder, &format, -64).await?;
+    let mut cart = cart_record(uuid);
+    cart.put_list("Pos", [CART.x, 300.0, CART.z].map(NbtTag::Double).to_vec());
+    save_half_generated(&world, cart).await?;
+    let crashed = tempfile::tempdir()?;
+    copy_files(folder.path(), crashed.path())?;
+    load(&world).await;
+    assert_eq!(live_copies(&world, uuid), 1);
+    server.shutdown().await;
+    assert_eq!(in_both(&folder, &format).await?, [0, 1]);
+
+    // The entity chunks of the end beside the terrain of the start.
+    let entities = |root: &tempfile::TempDir| -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let mut folders = vec![root.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    let in_arena = path.components().any(|part| part.as_os_str() == "arena");
+                    if in_arena && path.ends_with("entities") {
+                        return Ok(path);
+                    }
+                    folders.push(path);
+                }
+            }
+        }
+        Err("no entity folder".into())
+    };
+    let from = entities(&folder)?;
+    let to = crashed.path().join(from.strip_prefix(folder.path())?);
+    std::fs::create_dir_all(&to)?;
+    copy_files(&from, &to)?;
+    assert_eq!(in_both(&crashed, &format).await?, [1, 1]);
+    assert_eq!(restarted(&crashed, &format, uuid).await?, (1, [0, 1]));
+    Ok(())
+}

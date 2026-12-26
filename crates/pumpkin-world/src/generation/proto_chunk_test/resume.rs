@@ -202,8 +202,16 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
         let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap();
         let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
         assert_eq!(resumed.stage, stage);
+        let mut queued = resumed.take_pending_structure_entities();
+        let uuids = queued.iter_mut().map(|(nbt, _)| {
+            let uuid = nbt.get_uuid("UUID");
+            nbt.child_tags.remove("UUID");
+            uuid.expect("a saved entity has a UUID")
+        });
+        let uuids: Vec<_> = uuids.collect();
+        assert_ne!(uuids[0], uuids[1]);
         assert_eq!(
-            resumed.take_pending_structure_entities(),
+            queued,
             [(entity.clone(), true), (template_entity.clone(), false)]
         );
         assert!(!resumed.preserved_tags.child_tags.contains_key("entities"));
