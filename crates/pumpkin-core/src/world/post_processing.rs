@@ -67,6 +67,8 @@ impl World {
         // The lock covers the check and the change to `Waiting`: a neighbour that loads after the
         // check is in a later pass of `update_active_chunks`, and that pass sees `Waiting`.
         let mut pending = self.lock_pending_post_processing();
+        #[cfg(test)]
+        tests::NEIGHBOUR_CHECKS.set(tests::NEIGHBOUR_CHECKS.get() + 1);
         let loaded = square(chunk_pos).all(|pos| self.level.is_chunk_loaded(&pos));
         // A chunk without an entry stopped ticking. It runs its marks when it ticks again.
         if !loaded && let Some(state) = pending.get_mut(&chunk_pos) {
@@ -109,19 +111,20 @@ impl World {
 
     /// Follows a change of the ticking chunks: the chunks of `started` do not tick until
     /// [`Self::post_process_generation`] ran for them, and a chunk that is not in `ticking` keeps
-    /// its marks for the next time it ticks. Returns the waiting chunks to try again. The caller
-    /// holds the tracker lock.
+    /// its marks for the next time it ticks. Returns the waiting chunks to try again, those next
+    /// to a chunk of `loaded`. The caller holds the tracker lock.
     pub(super) fn update_pending_post_processing(
         &self,
         ticking: &FxHashSet<Vector2<i32>>,
         started: &[Vector2<i32>],
+        loaded: &FxHashSet<Vector2<i32>>,
     ) -> Vec<Vector2<i32>> {
         let mut pending = self.lock_pending_post_processing();
         pending.retain(|pos, _| ticking.contains(pos));
         pending.extend(started.iter().map(|&pos| (pos, PendingMarks::Running)));
         let mut retried = Vec::new();
         for (&pos, state) in pending.iter_mut() {
-            if *state == PendingMarks::Waiting {
+            if *state == PendingMarks::Waiting && square(pos).any(|near| loaded.contains(&near)) {
                 *state = PendingMarks::Running;
                 retried.push(pos);
             }
@@ -169,7 +172,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{cell::Cell, sync::Arc};
 
     use pumpkin_data::{
         Block, BlockStateId,
@@ -195,6 +198,11 @@ mod tests {
         entity::ai::test_support::{load_entities, world},
         world::World,
     };
+
+    thread_local! {
+        /// How often this thread looked for the neighbours of a chunk with marks.
+        pub(super) static NEIGHBOUR_CHECKS: Cell<usize> = const { Cell::new(0) };
+    }
 
     const CENTER: Vector2<i32> = Vector2::new(0, 0);
     const EAST: Vector2<i32> = Vector2::new(1, 0);
@@ -470,6 +478,42 @@ mod tests {
         assert!(marks_ran(&world));
         assert_eq!(diamonds(&world, &CHEST), 2);
         assert_the_lamp_ticks_once(&world);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_waiting_chunk_looks_for_its_neighbours_only_when_one_loads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+        let checks = |world: &Arc<World>| {
+            NEIGHBOUR_CHECKS.set(0);
+            for _ in 0..3 {
+                world.update_active_chunks();
+            }
+            NEIGHBOUR_CHECKS.get()
+        };
+        let quiet = checks(&world);
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(2, 0), ChunkData::empty_sync(2, 0));
+        let far = checks(&world);
+        // A block entity that is stored in the waiting chunk waits with the others.
+        let second = CHEST.south();
+        world
+            .level
+            .set_block_state(&second, Block::CHEST.default_state.id);
+        world.add_block_entity_nbt(second, &chest_nbt(second));
+        let stored = checks(&world);
+        let live = world.get_live_block_entity(&second).is_some();
+        load_east(&world);
+        let near = checks(&world);
+
+        assert_eq!((quiet, far, stored, near), (0, 0, 0, 1));
+        assert!(!live);
+        assert!(marks_ran(&world));
+        assert!(world.get_live_block_entity(&second).is_some());
         world.level.shutdown().await;
         Ok(())
     }

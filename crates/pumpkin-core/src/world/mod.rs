@@ -930,6 +930,7 @@ impl World {
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
         let mut full_changed = FxHashSet::default();
+        let mut loaded = FxHashSet::default();
         // A block ticking position can unload and reload between drains. Deduplicate only
         // within this pass so the replacement chunk gets its own migration.
         let mut migrated: FxHashSet<_> = migrations.iter().copied().collect();
@@ -938,6 +939,7 @@ impl World {
                 pumpkin_world::level::LoadedChunkChange::Loaded(pos, _) => {
                     let pos = *pos;
                     full_changed.insert(pos);
+                    loaded.insert(pos);
                     loaded_for_poi.insert(pos);
                     if block_ticking_chunks.contains(&pos) && self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.insert(pos);
@@ -958,8 +960,11 @@ impl World {
                 changes.push(change);
             }
         }
-        let retried =
-            self.update_pending_post_processing(&tracker.loaded_block_ticking_chunks, &migrations);
+        let retried = self.update_pending_post_processing(
+            &tracker.loaded_block_ticking_chunks,
+            &migrations,
+            &loaded,
+        );
         let mut stored_block_entities = FxHashSet::default();
         let pending_marks = self.lock_pending_post_processing();
         while let Some(pos) = self.pending_block_entity_migrations.pop() {
