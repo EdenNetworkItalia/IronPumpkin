@@ -16,9 +16,13 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.bossevents.CustomBossEvents;
+import net.minecraft.util.datafix.DataFixTypes;
+import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.RandomSequences;
 import net.minecraft.world.Stopwatches;
 import net.minecraft.world.level.timers.TimerQueue;
 import net.minecraft.world.scores.ScoreboardSaveData;
@@ -30,6 +34,9 @@ import net.minecraft.world.scores.ScoreboardSaveData;
  * into {@code out}, and reports a decode error or a difference. {@code equal <a> <b>}: compares the
  * {@code data} of the files of two worlds. The order of the lists that vanilla keeps in a map or a
  * set does not count. A running stopwatch differs by the time between the two reads.
+ *
+ * <p>{@code fix <world> <out>}: converts the scoreboard of an older version with the data fixer of
+ * vanilla and writes what vanilla would save into {@code out}.
  */
 public class SavedDataOracle {
     /** The lists whose order vanilla does not keep. */
@@ -47,6 +54,8 @@ public class SavedDataOracle {
         Path first = Path.of(args[1]), second = Path.of(args[2]);
         if (args[0].equals("check")) {
             check(first, second);
+        } else if (args[0].equals("fix")) {
+            fix(first, second);
         } else {
             equal(first, second);
         }
@@ -59,10 +68,15 @@ public class SavedDataOracle {
         codecs.put("minecraft/custom_boss_events.dat", CustomBossEvents.TYPE.codec());
         codecs.put("minecraft/scheduled_events.dat", TimerQueue.TYPE.codec());
         codecs.put("minecraft/stopwatches.dat", Stopwatches.TYPE.codec());
+        codecs.put("minecraft/random_sequences.dat", RandomSequences.TYPE.codec());
         var container = Class.forName("net.minecraft.world.level.storage.CommandStorage$Container")
             .getDeclaredField("CODEC");
         container.setAccessible(true);
         Codec<?> storage = (Codec<?>) container.get(null);
+        // The namespace "." has its file directly in the data folder.
+        if (Files.isRegularFile(world.resolve("data").resolve("command_storage.dat"))) {
+            codecs.put("command_storage.dat", storage);
+        }
         try (Stream<Path> namespaces = Files.list(world.resolve("data"))) {
             namespaces.sorted().forEach(namespace -> {
                 String name = namespace.getFileName() + "/command_storage.dat";
@@ -97,6 +111,24 @@ public class SavedDataOracle {
             NbtIo.writeCompressed(copy, target);
             compare(entry.getKey(), root.getCompoundOrEmpty("data"), written);
         }
+    }
+
+    private static void fix(Path world, Path out) throws Exception {
+        String name = "minecraft/scoreboard.dat";
+        CompoundTag root = read(world.resolve("data").resolve(name));
+        int version = NbtUtils.getDataVersion(root, 1343);
+        CompoundTag fixed = DataFixTypes.SAVED_DATA_SCOREBOARD.updateToCurrentVersion(
+            DataFixers.getDataFixer(), root, version);
+        Tag written =
+            reencode(ScoreboardSaveData.TYPE.codec(), fixed.getCompoundOrEmpty("data"), name);
+        if (written == null) {
+            return;
+        }
+        fixed.put("data", written);
+        Path target = out.resolve("data").resolve(name);
+        Files.createDirectories(target.getParent());
+        NbtIo.writeCompressed(fixed, target);
+        OUT.println("FIXED " + name + " from " + version);
     }
 
     private static <T> Tag reencode(Codec<T> codec, Tag data, String name) {

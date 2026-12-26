@@ -708,6 +708,10 @@ pub enum WorldInfoError {
         folder.display()
     )]
     RegionsWithoutLevelDat { folder: PathBuf },
+    #[error(
+        "The world has folders of the layout before Minecraft 26.1: {folders}. The server does not use them, and would write new data next to them. Copy the world, then start the server once with --force-upgrade to move them. Nothing was changed"
+    )]
+    OldLayout { folders: String },
 }
 
 #[cfg(test)]

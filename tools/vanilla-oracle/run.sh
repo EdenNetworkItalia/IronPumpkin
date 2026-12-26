@@ -2,7 +2,7 @@
 # Compiles FeatureOracle against a vanilla server bundler jar and runs it.
 #
 #   tools/vanilla-oracle/run.sh <server bundler jar> <work dir> feature|positions <args...>
-#   tools/vanilla-oracle/run.sh <server bundler jar> <work dir> check|equal <world> <world>
+#   tools/vanilla-oracle/run.sh <server bundler jar> <work dir> check|equal|fix <world> <world>
 #
 # The work dir receives the extracted jars and the compiled classes; keep it under target/scratch.
 set -euo pipefail
@@ -15,7 +15,7 @@ if [ ! -d "$work/x/META-INF/versions" ]; then
 fi
 cp="$(find "$work/x/META-INF/versions" "$work/x/META-INF/libraries" -name '*.jar' | sort | paste -sd:)"
 case "${1:-}" in
-check | equal) main=SavedDataOracle ;;
+check | equal | fix) main=SavedDataOracle ;;
 *) main=FeatureOracle ;;
 esac
 if [ ! -f "$work/classes/$main.class" ] || [ "$here/$main.java" -nt "$work/classes/$main.class" ]; then
