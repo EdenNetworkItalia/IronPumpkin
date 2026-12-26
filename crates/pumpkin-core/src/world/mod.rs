@@ -514,8 +514,11 @@ pub struct World {
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
-    /// Block ticking chunks whose post-processing marks wait for a neighbour chunk to load.
-    pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// The block ticking chunks whose post-processing marks have not run. They do not tick. A
+    /// change of the ticking sets updates it under the tracker lock. Only the chunk map is locked
+    /// under it.
+    pending_post_processing:
+        std::sync::Mutex<FxHashMap<Vector2<i32>, post_processing::PendingMarks>>,
     /// Inactive passengers whose vehicle was destroyed. The next save of their chunk makes them
     /// records of their own.
     unread_entities: std::sync::Mutex<Vec<(Vector2<i32>, NbtCompound)>>,
@@ -955,17 +958,20 @@ impl World {
                 changes.push(change);
             }
         }
-        let activated = migrations.len();
-        let mut pending_migrations = FxHashSet::default();
+        let retried =
+            self.update_pending_post_processing(&tracker.loaded_block_ticking_chunks, &migrations);
+        let mut stored_block_entities = FxHashSet::default();
+        let pending_marks = self.lock_pending_post_processing();
         while let Some(pos) = self.pending_block_entity_migrations.pop() {
-            pending_migrations.insert(pos);
-        }
-        for pos in pending_migrations {
-            if block_ticking_chunks.contains(&pos) && self.level.is_chunk_loaded(&pos) {
-                migrations.push(pos);
+            // The migration of a chunk with waiting marks takes these block entities too.
+            if block_ticking_chunks.contains(&pos)
+                && self.level.is_chunk_loaded(&pos)
+                && !pending_marks.contains_key(&pos)
+            {
+                stored_block_entities.insert(pos);
             }
         }
-        let retry_post_processing = Arc::clone(&block_ticking_chunks);
+        drop(pending_marks);
         drop(block_ticking_chunks);
         drop(active_chunks);
         drop(tracker);
@@ -995,12 +1001,11 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| (player.get_entity().chunk_pos.load(), player.is_spectator())),
         );
-        self.retry_post_processing(&retry_post_processing);
         for &pos in &loaded_for_poi {
             self.index_test_instance_pois(pos);
             self.restore_moving_blocks(pos);
         }
-        for pos in &migrations[..activated] {
+        for pos in &migrations {
             let Some((scheduled, unchecked)) = self.level.read_chunk_sync(pos, |chunk| {
                 crate::block::entities::creaking_heart::recover_generated_hearts(chunk)
             }) else {
@@ -1016,10 +1021,14 @@ impl World {
                 );
             }
         }
-        for pos in migrations {
+        for pos in migrations.into_iter().chain(retried) {
             // Vanilla `LevelChunk.postProcessGeneration` runs the marks, then creates the
             // pending block entities.
-            self.post_process_generation(pos);
+            if self.post_process_generation(pos) {
+                self.migrate_pending_block_entities(pos);
+            }
+        }
+        for pos in stored_block_entities {
             self.migrate_pending_block_entities(pos);
         }
         if !changes.is_empty() {
@@ -1131,6 +1140,10 @@ impl World {
             level < ChunkLoading::FULL_CHUNK_LEVEL
         });
         drop(loading);
+        // The ticking chunk of vanilla exists only after `postProcessGeneration`.
+        let pending = self.lock_pending_post_processing();
+        candidates.retain(|(pos, _)| !pending.contains_key(pos));
+        drop(pending);
         candidates
             .into_iter()
             .filter_map(|(pos, can_position_tick)| {
@@ -3575,7 +3588,8 @@ impl World {
 
     /// The ticking chunks that [`Self::update_active_chunks`] activated. Vanilla starts to tick a
     /// chunk after `LevelChunk.postProcessGeneration`, so a chunk that loads after the last
-    /// activation waits for the next one. The entity ticking chunks are block ticking too.
+    /// activation waits for the next one, and a chunk with waiting marks waits for their run. The
+    /// entity ticking chunks are block ticking too.
     fn activated_ticking_chunks(&self) -> (ChunkSet, ChunkSet) {
         // The ticking sets change only under this lock, so the three sets are of one moment.
         let tracker = self
@@ -3596,14 +3610,15 @@ impl World {
         tests::ticking_sets_window();
         let activated = &tracker.loaded_block_ticking_chunks;
         // The activated chunks are a subset of the block ticking chunks.
-        if activated.len() == block_ticking_chunks.len() {
+        let pending = self.lock_pending_post_processing();
+        if pending.is_empty() && activated.len() == block_ticking_chunks.len() {
             return (active_chunks, block_ticking_chunks);
         }
         let keep = |chunks: &FxHashSet<Vector2<i32>>| {
             Arc::new(
                 chunks
                     .iter()
-                    .filter(|pos| activated.contains(pos))
+                    .filter(|pos| activated.contains(pos) && !pending.contains_key(pos))
                     .copied()
                     .collect::<FxHashSet<_>>(),
             )

@@ -9,49 +9,73 @@ use pumpkin_world::{
     chunk::{io::Dirtiable, post_processing::PostProcessing},
     world::BlockFlags,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::World;
 use crate::block::OnScheduledTickArgs;
 
+/// The marks of a chunk that does not tick yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingMarks {
+    /// An `update_active_chunks` runs them.
+    Running,
+    /// They wait for a neighbour chunk to load.
+    Waiting,
+}
+
+/// The chunk and its eight neighbours.
+fn square(center: Vector2<i32>) -> impl Iterator<Item = Vector2<i32>> {
+    (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| center.add_raw(dx, dz)))
+}
+
 impl World {
     /// Runs the post-processing marks of a chunk that became block ticking, and clears them.
+    /// Returns whether the chunk has no more marks, so it can tick.
     ///
     /// Vanilla runs them before the chunk goes to the clients. Here the chunk can be on a
     /// client already, so a changed block is sent to the clients.
     ///
-    /// Vanilla ticks a chunk only when its neighbours are loaded. A chunk with a neighbour that
-    /// is not loaded keeps its marks and waits in `pending_post_processing`.
-    pub(super) fn post_process_generation(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
-        let has_marks = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                !chunk
-                    .post_processing
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_empty()
-            })
-            .unwrap_or(false);
-        if !has_marks {
-            return;
-        }
+    /// Vanilla `ChunkMap.prepareTickingChunk` runs them when the neighbours are loaded. A chunk
+    /// with a neighbour that is not loaded keeps its marks and waits in
+    /// `pending_post_processing`.
+    pub(super) fn post_process_generation(self: &Arc<Self>, chunk_pos: Vector2<i32>) -> bool {
         // Vanilla unloads chunks only between ticks, so the neighbours stay until the marks ran.
         // The scheduler takes this lock before the chunk map. So no guard of the map and no lock
         // of `update_active_chunks` may be held here.
         let _unloads = self.level.hold_unloads();
-        let neighbours_loaded = (-1..=1).all(|dx| {
-            (-1..=1).all(|dz| {
-                self.level
-                    .is_chunk_loaded(&Vector2::new(chunk_pos.x + dx, chunk_pos.y + dz))
-            })
-        });
-        if !neighbours_loaded {
-            self.pending_post_processing
+        let Some(has_marks) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            !chunk
+                .post_processing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(chunk_pos);
-            return;
+                .is_empty()
+        }) else {
+            return false;
+        };
+        if has_marks {
+            if !self.neighbours_loaded_or_wait(chunk_pos) {
+                return false;
+            }
+            self.run_marks(chunk_pos);
         }
+        self.lock_pending_post_processing().remove(&chunk_pos);
+        true
+    }
+
+    /// Whether the neighbours of the chunk are loaded. If not, the chunk waits for them.
+    fn neighbours_loaded_or_wait(&self, chunk_pos: Vector2<i32>) -> bool {
+        // The lock covers the check and the change to `Waiting`: a neighbour that loads after the
+        // check is in a later pass of `update_active_chunks`, and that pass sees `Waiting`.
+        let mut pending = self.lock_pending_post_processing();
+        let loaded = square(chunk_pos).all(|pos| self.level.is_chunk_loaded(&pos));
+        // A chunk without an entry stopped ticking. It runs its marks when it ticks again.
+        if !loaded && let Some(state) = pending.get_mut(&chunk_pos) {
+            *state = PendingMarks::Waiting;
+        }
+        loaded
+    }
+
+    fn run_marks(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
         let min_section_y = self.dimension.min_y >> 4;
         let positions: Vec<BlockPos> = self
             .level
@@ -75,23 +99,34 @@ impl World {
         });
     }
 
-    /// Retries the chunks of [`Self::post_process_generation`] that waited for a neighbour.
-    /// A chunk that stopped ticking keeps its marks for the next time it ticks.
-    pub(super) fn retry_post_processing(
-        self: &Arc<Self>,
-        block_ticking_chunks: &rustc_hash::FxHashSet<Vector2<i32>>,
-    ) {
-        let waiting = std::mem::take(
-            &mut *self
-                .pending_post_processing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for chunk_pos in waiting {
-            if block_ticking_chunks.contains(&chunk_pos) && self.level.is_chunk_loaded(&chunk_pos) {
-                self.post_process_generation(chunk_pos);
+    pub(super) fn lock_pending_post_processing(
+        &self,
+    ) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, PendingMarks>> {
+        self.pending_post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Follows a change of the ticking chunks: the chunks of `started` do not tick until
+    /// [`Self::post_process_generation`] ran for them, and a chunk that is not in `ticking` keeps
+    /// its marks for the next time it ticks. Returns the waiting chunks to try again. The caller
+    /// holds the tracker lock.
+    pub(super) fn update_pending_post_processing(
+        &self,
+        ticking: &FxHashSet<Vector2<i32>>,
+        started: &[Vector2<i32>],
+    ) -> Vec<Vector2<i32>> {
+        let mut pending = self.lock_pending_post_processing();
+        pending.retain(|pos, _| ticking.contains(pos));
+        pending.extend(started.iter().map(|&pos| (pos, PendingMarks::Running)));
+        let mut retried = Vec::new();
+        for (&pos, state) in pending.iter_mut() {
+            if *state == PendingMarks::Waiting {
+                *state = PendingMarks::Running;
+                retried.push(pos);
             }
         }
+        retried
     }
 
     /// The loop body of vanilla `postProcessGeneration` for each marked position: the fluid
@@ -134,17 +169,310 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use pumpkin_data::{
         Block, BlockStateId,
         block_properties::{
             HorizontalFacing, OakFenceLikeProperties, PointedDripstoneLikeProperties,
-            SpeleothemThickness, StairsShape, WhiteWoolStairsLikeProperties,
+            RedstoneOreLikeProperties, SpeleothemThickness, StairsShape,
+            WhiteWoolStairsLikeProperties,
         },
+        item::Item,
+        item_stack::ItemStack,
     };
+    use pumpkin_inventory::Inventory;
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-    use pumpkin_world::chunk::{ChunkData, post_processing::PostProcessing};
+    use pumpkin_world::{
+        chunk::{ChunkData, post_processing::PostProcessing},
+        tick::{ScheduledTick, TickPriority},
+        world::BlockFlags,
+    };
 
-    use crate::entity::ai::test_support::world;
+    use crate::{
+        block::entities::{BlockEntity, chest::ChestBlockEntity},
+        entity::ai::test_support::{load_entities, world},
+        world::World,
+    };
+
+    const CENTER: Vector2<i32> = Vector2::new(0, 0);
+    const EAST: Vector2<i32> = Vector2::new(1, 0);
+    const FENCE: BlockPos = BlockPos::new(2, 64, 2);
+    const LAMP: BlockPos = BlockPos::new(6, 64, 6);
+    const CHEST: BlockPos = BlockPos::new(8, 64, 8);
+    /// The delay that the saved tick of the lamp has left.
+    const LAMP_DELAY: i32 = 3;
+
+    fn lit_lamp() -> BlockStateId {
+        RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP)
+    }
+
+    /// The saved form of a chest with five diamonds.
+    fn chest_nbt(pos: BlockPos) -> NbtCompound {
+        let chest = ChestBlockEntity::new(pos);
+        chest.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+        let mut nbt = NbtCompound::new();
+        chest.write_internal(&mut nbt);
+        nbt
+    }
+
+    /// The chunk after a save and a load.
+    fn reload(chunk: &ChunkData) -> Result<Arc<ChunkData>, Box<dyn std::error::Error>> {
+        let bytes = chunk.internal_to_bytes().map_err(|e| format!("{e:?}"))?;
+        Ok(Arc::new(ChunkData::internal_from_bytes(
+            &bytes,
+            Vector2::new(chunk.x, chunk.z),
+        )?))
+    }
+
+    /// A saved chunk with a marked fence beside stone, a lit lamp whose tick has a delay left,
+    /// and a chest with five diamonds.
+    fn marked_chunk() -> Result<Arc<ChunkData>, Box<dyn std::error::Error>> {
+        let mut chunk = ChunkData::empty(CENTER.x, CENTER.y);
+        let put = |pos: BlockPos, state, mark| {
+            place(&chunk, pos.0.x, pos.0.y, pos.0.z, state, mark);
+        };
+        put(FENCE, Block::OAK_FENCE.default_state.id, true);
+        put(FENCE.east(), Block::STONE.default_state.id, false);
+        put(LAMP, lit_lamp(), false);
+        put(CHEST, Block::CHEST.default_state.id, false);
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .insert(CHEST, chest_nbt(CHEST));
+        chunk.block_ticks = std::iter::once(ScheduledTick {
+            delay: LAMP_DELAY,
+            priority: TickPriority::Normal,
+            position: LAMP,
+            value: &Block::REDSTONE_LAMP,
+        })
+        .collect();
+        reload(&chunk)
+    }
+
+    /// Forces the chunk of [`marked_chunk`] and loads all its neighbours except the east one, so
+    /// its marks wait.
+    fn waiting_world(folder: &tempfile::TempDir) -> Result<Arc<World>, Box<dyn std::error::Error>> {
+        let world = world(folder);
+        world.level.insert_loaded_chunk(CENTER, marked_chunk()?);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let pos = Vector2::new(x, z);
+                if pos != CENTER && pos != EAST {
+                    world
+                        .level
+                        .insert_loaded_chunk(pos, ChunkData::empty_sync(x, z));
+                }
+            }
+        }
+        load_entities(&world, CENTER);
+        world.set_chunk_forced_for_test(CENTER, true);
+        world.update_active_chunks();
+        Ok(world)
+    }
+
+    fn load_east(world: &Arc<World>) {
+        world
+            .level
+            .insert_loaded_chunk(EAST, ChunkData::empty_sync(EAST.x, EAST.y));
+    }
+
+    fn step(world: &Arc<World>, ticks: i32) {
+        for _ in 0..ticks {
+            world.update_active_chunks();
+            world.tick_chunks();
+        }
+    }
+
+    fn marks_ran(world: &World) -> bool {
+        OakFenceLikeProperties::from_state_id(world.get_block_state_id(&FENCE)).east
+    }
+
+    fn diamonds(world: &World, pos: &BlockPos) -> u8 {
+        world
+            .get_block_entity(pos)
+            .and_then(BlockEntity::get_inventory)
+            .map_or(0, |chest| chest.get_stack(0).item_count)
+    }
+
+    /// Steps the world until the lamp tick is due, and checks that it runs with its saved delay
+    /// and only once.
+    fn assert_the_lamp_ticks_once(world: &Arc<World>) {
+        step(world, LAMP_DELAY - 1);
+        assert_eq!(world.get_block_state_id(&LAMP), lit_lamp());
+        step(world, 1);
+        assert_eq!(
+            world.get_block_state_id(&LAMP),
+            Block::REDSTONE_LAMP.default_state.id,
+            "the tick of the lamp is lost"
+        );
+        world.set_block_state(&LAMP, lit_lamp(), BlockFlags::empty());
+        step(world, 2 * LAMP_DELAY);
+        assert_eq!(
+            world.get_block_state_id(&LAMP),
+            lit_lamp(),
+            "the tick of the lamp ran twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_chunk_with_waiting_marks_does_not_tick() -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `ChunkMap.prepareTickingChunk` waits for the neighbours, then runs
+        // `postProcessGeneration` (the marks, then the pending block entities), and only then
+        // `startTickingChunk` starts the delays of the saved ticks.
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+
+        step(&world, 2 * LAMP_DELAY);
+        world.post_game_event(
+            pumpkin_data::game_event::GameEvent::BlockChange,
+            CHEST.to_f64(),
+            &crate::world::game_event::GameEventContext::NONE,
+        );
+        let (entity_ticking, block_ticking) = world.activated_ticking_chunks();
+        let selected = [&entity_ticking, &block_ticking].map(|set| set.contains(&CENTER));
+        let waiting = (
+            marks_ran(&world),
+            world.get_block_state_id(&LAMP),
+            world.get_live_block_entity(&CHEST).is_some(),
+            selected,
+        );
+
+        load_east(&world);
+        world.update_active_chunks();
+        assert_eq!(waiting, (false, lit_lamp(), false, [false; 2]));
+        assert!(marks_ran(&world));
+        assert!(world.get_live_block_entity(&CHEST).is_some());
+        assert_the_lamp_ticks_once(&world);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_live_block_entity_of_a_waiting_chunk_ticks() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Vanilla `LevelChunk.isTicking` reads only the level of the chunk
+        // (`ChunkLevel.fullStatus`). A block entity that something made live
+        // (`promotePendingBlockEntity`) ticks also before `postProcessGeneration`.
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+        let block_ticking = world.block_ticking_chunks.read().unwrap().clone();
+        assert!(world.block_entities_to_tick(&block_ticking).is_empty());
+        assert_eq!(diamonds(&world, &CHEST), 5);
+        assert_eq!(world.block_entities_to_tick(&block_ticking).len(), 1);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_waiting_chunk_is_no_spawning_chunk() -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `ChunkMap.collectSpawningChunks` takes the chunks with a ticking chunk
+        // (`ChunkHolder.getTickingChunk`), the result of `prepareTickingChunk`.
+        use crate::entity::{EntityBase, ai::test_support};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spawner")?;
+        player.get_entity().set_pos(CHEST.to_f64());
+        world.level.insert_loaded_chunk(CENTER, marked_chunk()?);
+        world.set_chunk_forced_for_test(CENTER, true);
+        world.update_active_chunks();
+        let spawning = |world: &World| {
+            world
+                .collect_spawning_chunks()
+                .iter()
+                .any(|(pos, ..)| *pos == CENTER)
+        };
+        let while_waiting = spawning(&world);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) != (0, 0) {
+                    let neighbour = ChunkData::empty_sync(x, z);
+                    world
+                        .level
+                        .insert_loaded_chunk(Vector2::new(x, z), neighbour);
+                }
+            }
+        }
+        world.update_active_chunks();
+        let after = spawning(&world);
+        server.shutdown().await;
+        assert_eq!((while_waiting, after), (false, true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_chunk_that_leaves_and_returns_while_it_waits_ticks_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+        step(&world, 2);
+        // A player empties the chest while the chunk waits.
+        let chest = world.get_block_entity(&CHEST).ok_or("no chest")?;
+        let inventory = chest.clone().get_inventory().ok_or("no inventory")?;
+        inventory.set_stack(0, ItemStack::EMPTY.clone());
+
+        world.set_chunk_forced_for_test(CENTER, false);
+        step(&world, 2);
+        load_east(&world);
+        step(&world, 2);
+        assert!(
+            !marks_ran(&world),
+            "the marks ran in a chunk that does not tick"
+        );
+        assert!(world.pending_post_processing.lock().unwrap().is_empty());
+
+        world.set_chunk_forced_for_test(CENTER, true);
+        world.update_active_chunks();
+        assert!(marks_ran(&world));
+        assert!(
+            world
+                .get_live_block_entity(&CHEST)
+                .is_some_and(|live| Arc::ptr_eq(&live, &chest)),
+            "the chest was made a second time"
+        );
+        assert_eq!(diamonds(&world, &CHEST), 0);
+        assert_the_lamp_ticks_once(&world);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_chunk_that_saves_and_unloads_while_it_waits_ticks_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = waiting_world(&folder)?;
+        step(&world, 2);
+        let inventory = world
+            .get_block_entity(&CHEST)
+            .and_then(BlockEntity::get_inventory)
+            .ok_or("no inventory")?;
+        inventory.set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+
+        let (_, chunk) = world
+            .level
+            .loaded_chunks
+            .remove(&CENTER)
+            .ok_or("no chunk")?;
+        let _ = world.sync_block_entities_to_chunk(&chunk, true);
+        step(&world, 1);
+        assert!(!chunk.post_processing.lock().unwrap().is_empty());
+        world.level.insert_loaded_chunk(CENTER, reload(&chunk)?);
+        step(&world, 2);
+        assert!(!marks_ran(&world));
+        assert!(world.get_live_block_entity(&CHEST).is_none());
+
+        load_east(&world);
+        world.update_active_chunks();
+        assert!(marks_ran(&world));
+        assert_eq!(diamonds(&world, &CHEST), 2);
+        assert_the_lamp_ticks_once(&world);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     /// Writes a block without updates, as world generation does, and marks it.
     fn place(chunk: &ChunkData, x: i32, y: i32, z: i32, state: BlockStateId, mark: bool) {
@@ -231,8 +559,7 @@ mod tests {
         place(&east, 16, 64, 0, stone, false);
         world
             .level
-            .loaded_chunks
-            .insert(Vector2::new(1, 0), std::sync::Arc::new(east));
+            .insert_loaded_chunk(EAST, std::sync::Arc::new(east));
         world.update_active_chunks();
 
         let fence_at = |x, z| {

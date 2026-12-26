@@ -31,6 +31,26 @@ fn wait_until_loaded(chunk: Vector2<i32>) {
     }
 }
 
+/// Vanilla `ChunkMap.prepareTickingChunk`: a chunk starts to tick when its neighbours are loaded
+/// and its post-processing marks ran.
+fn wait_until_ticking(chunk: Vector2<i32>) {
+    let world = support::world();
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while world.level.read_chunk_sync(&chunk, |chunk| {
+        chunk.post_processing.lock().unwrap().is_empty()
+    }) != Some(true)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the marks of {chunk:?} did not run"
+        );
+        world.update_active_chunks();
+        sleep(Duration::from_millis(10));
+    }
+    // A chunk without marks can be in the map before its load notice.
+    world.update_active_chunks();
+}
+
 #[test]
 fn forcing_a_chunk_loads_it() {
     let _serial = support::serial();
@@ -196,10 +216,9 @@ fn the_neighbours_of_a_forced_chunk_tick_blocks_and_not_random_ticks() {
     let outside = Vector2::new(62, 60);
 
     world.set_chunk_forced(forced, true);
-    for chunk in [forced, neighbour, outside] {
-        wait_until_loaded(chunk);
+    for chunk in [forced, neighbour] {
+        wait_until_ticking(chunk);
     }
-    world.update_active_chunks();
     let entity = world.active_chunks.read().unwrap().clone();
     let block = world.block_ticking_chunks.read().unwrap().clone();
     assert!(entity.contains(&forced) && block.contains(&forced));
@@ -302,7 +321,7 @@ fn an_overdue_scheduled_tick_runs_on_the_first_block_tick() {
     assert_eq!(world.get_block_state_id(&lamp), lit_lamp());
 
     world.set_chunk_forced(neighbour, true);
-    world.update_active_chunks();
+    wait_until_ticking(outside);
     assert!(
         world
             .block_ticking_chunks

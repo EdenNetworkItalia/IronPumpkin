@@ -52,10 +52,17 @@ fn world_in(folder: PathBuf, level_info: Arc<ArcSwap<LevelData>>) -> Arc<World> 
 async fn force_and_wait(world: &Arc<World>) {
     world.set_chunk_forced(CHUNK, true);
     let deadline = Instant::now() + Duration::from_secs(180);
-    while !world.level.is_chunk_loaded(&CHUNK) {
-        assert!(Instant::now() < deadline, "the forced chunk did not load");
+    // Vanilla `ChunkMap.prepareTickingChunk`: a chunk starts to tick when its neighbours are
+    // loaded and its post-processing marks ran.
+    while world.level.read_chunk_sync(&CHUNK, |chunk| {
+        chunk.post_processing.lock().unwrap().is_empty()
+    }) != Some(true)
+    {
+        assert!(Instant::now() < deadline, "the forced chunk does not tick");
+        world.update_active_chunks();
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // A chunk without marks can be in the map before its load notice.
     world.update_active_chunks();
 }
 
