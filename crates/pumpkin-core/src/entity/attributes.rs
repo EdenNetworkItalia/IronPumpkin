@@ -3,6 +3,8 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -147,6 +149,21 @@ impl AttributeInstance {
         self.mark_dirty();
     }
 
+    fn java_property(&self, id: u8) -> Property {
+        let modifiers = self
+            .modifiers
+            .iter()
+            .map(|modifier| {
+                AttributeModifier::new(
+                    modifier.id.clone(),
+                    modifier.amount,
+                    modifier.operation as i8,
+                )
+            })
+            .collect();
+        Property::new(VarInt(i32::from(id)), self.base_value, modifiers)
+    }
+
     fn pack(&self, attribute: &Attributes) -> NbtCompound {
         let mut packed = NbtCompound::new();
         packed.put_string("id", attribute.name.to_string());
@@ -234,6 +251,20 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
     }
 }
 
+/// Vanilla `AttributeMap.getSyncableAttributes`, as the properties of the Java packet.
+pub(crate) fn syncable_properties(attributes: &FxHashMap<u8, AttributeInstance>) -> Vec<Property> {
+    let mut properties: Vec<Property> = attributes
+        .iter()
+        .filter(|(id, _)| {
+            attributes_by_id(**id)
+                .is_some_and(pumpkin_data::dynamic_registries::is_attribute_syncable)
+        })
+        .map(|(id, instance)| instance.java_property(*id))
+        .collect();
+    properties.sort_unstable_by_key(|property| property.id.0);
+    properties
+}
+
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,
@@ -242,16 +273,13 @@ pub fn send_attribute_updates_for_living(
     use pumpkin_protocol::bedrock::client::update_attributes::{
         AttributeData as BeAttribute, CUpdateAttributes as BePacket,
     };
-    use pumpkin_protocol::codec::var_int::VarInt;
     use pumpkin_protocol::codec::var_ulong::VarULong;
-    use pumpkin_protocol::java::client::play::AttributeModifier as JeAttrMod;
     use pumpkin_protocol::java::client::play::CUpdateAttributes as JePacket;
-    use pumpkin_protocol::java::client::play::Property as JeProperty;
 
     let creative_flight_changed = attributes
         .iter()
         .any(|attribute| attribute.id == Attributes::NEOFORGE_CREATIVE_FLIGHT.id);
-    let mut je_properties: Vec<JeProperty> = Vec::with_capacity(attributes.len());
+    let mut je_properties: Vec<Property> = Vec::with_capacity(attributes.len());
     let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
 
     for attribute in attributes {
@@ -259,28 +287,13 @@ pub fn send_attribute_updates_for_living(
         let effective_value = living.get_attribute_value(&attribute);
 
         if pumpkin_data::dynamic_registries::is_attribute_syncable(&attribute) {
-            // Pull modifiers for this attribute
-            let mut modifiers = Vec::new();
-            if let Some(inst) = living
+            let attributes = living
                 .attributes
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&attribute.id)
-            {
-                for mod_inst in &inst.modifiers {
-                    modifiers.push(JeAttrMod::new(
-                        mod_inst.id.clone(),
-                        mod_inst.amount,
-                        mod_inst.operation as i8,
-                    ));
-                }
-            }
-
-            // Move modifiers into the property
-            je_properties.push(JeProperty::new(
-                VarInt(i32::from(attribute.id)),
-                base_value,
-                modifiers,
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            je_properties.push(attributes.get(&attribute.id).map_or_else(
+                || Property::new(VarInt(i32::from(attribute.id)), base_value, Vec::new()),
+                |instance| instance.java_property(attribute.id),
             ));
         }
 

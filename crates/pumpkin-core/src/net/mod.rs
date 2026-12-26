@@ -436,6 +436,15 @@ impl ClientPlatform {
         match self {
             Self::Java(java) => {
                 entity.send_java_spawn_packets(java, &mut |data| java.try_enqueue_packet(data));
+                let base = entity.get_entity();
+                let holder = base
+                    .leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let Some(link) = base.java_link_packet(holder.as_ref()) {
+                    java.try_send_packet(&link);
+                }
             }
             Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}

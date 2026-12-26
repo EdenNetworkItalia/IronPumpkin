@@ -222,6 +222,16 @@ impl SynchedEntityData {
     /// Serializes every value that differs from the default the client assumes, or
     /// `None` when they are all still at their default.
     pub fn get_non_default_values_for_version(&self, version: &EncodingKey) -> Option<Box<[u8]>> {
+        self.with_non_default_values(*version, |values| values)
+    }
+
+    /// Gives `run` the result of [`Self::get_non_default_values_for_version`]. No value changes
+    /// before `run` returns.
+    pub(crate) fn with_non_default_values<R>(
+        &self,
+        version: EncodingKey,
+        run: impl FnOnce(Option<Box<[u8]>>) -> R,
+    ) -> R {
         let items = self
             .items
             .lock()
@@ -234,7 +244,7 @@ impl SynchedEntityData {
                 let before_len = buf.len();
                 if item
                     .serializer
-                    .write(item.tracked.id, item.tracked.r#type, &mut buf, version)
+                    .write(item.tracked.id, item.tracked.r#type, &mut buf, &version)
                     .is_ok()
                     && buf.len() > before_len
                 {
@@ -243,12 +253,10 @@ impl SynchedEntityData {
             }
         }
 
-        if !has_any {
-            return None;
-        }
-
-        buf.put_u8(255);
-        Some(buf.into_boxed_slice())
+        run(has_any.then(|| {
+            buf.put_u8(255);
+            buf.into_boxed_slice()
+        }))
     }
 }
 
