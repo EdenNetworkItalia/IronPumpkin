@@ -269,9 +269,10 @@ impl Saves {
         TickMark(self)
     }
 
-    /// Runs `job` at the end of the tick, however long the tick takes, and at once when no ticker
-    /// runs or when a command calls it. In the middle of a tick, a stack can be on its way between
-    /// two places, or change after the job read it. `Err` when the caller is a part of the tick: the
+    /// Runs `job` at the end of the tick, however long the tick takes, and at once when a command calls
+    /// it. When no ticker runs, it waits for the call of a plugin that runs, as a save does. In the
+    /// middle of a tick or of a call, a stack can be on its way between two places, or change after
+    /// the job read it. `Err` when the caller is a part of the tick: the
     /// tick would wait for it, so the job does not run. The argument tells whether the job may use
     /// the simulation pool. The job fires no event, waits for nothing, and changes only the memory.
     pub(super) async fn at_tick_point<R: Send + 'static>(
@@ -326,8 +327,14 @@ impl Saves {
                 result.await.map_err(failed)
             };
         }
+        let goes_on = inside.is_some() || self.is_inside();
+        let turn = if goes_on || lock(&self.jobs).ticker.is_some() {
+            None
+        } else {
+            self.gate.turn_of_save(STUCK_TICK).await
+        };
         self.run(&job, false, true);
-        drop(inside);
+        drop((turn, inside));
         result.await.map_err(failed)
     }
 
