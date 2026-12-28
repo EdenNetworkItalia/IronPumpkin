@@ -146,10 +146,17 @@ async fn interrupt_first_join(server: &Arc<Server>) -> Result<uuid::Uuid, String
         .await
         .map_err(|_| "Disconnected client stuck sending the first chunk")?
         .map_err(|err| format!("Interrupted connection task failed: {err}"))?;
-    if server.get_player_by_uuid(id).is_some()
-        || view
+    // A full chunk counts as a watcher until it unloads, some ticks after the ticket is gone.
+    let unwatched = async {
+        while view
             .all_chunks_within()
             .any(|pos| world.level.is_chunk_watched(&pos))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    if timeout(Duration::from_secs(10), unwatched).await.is_err()
+        || server.get_player_by_uuid(id).is_some()
         || tickets().get(&center) != before.get(&center)
         || player
             .held_chunk_ticket
