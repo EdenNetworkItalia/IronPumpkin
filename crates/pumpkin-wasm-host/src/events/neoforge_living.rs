@@ -1,12 +1,10 @@
-//! The v0.2 conversions of the `NeoForge` 26.3 living entity events (`event.entity.living`) of
+//! The Wasm conversions of the `NeoForge` 26.3 living entity events (`event.entity.living`) of
 //! `pumpkin_core::plugin::living`.
 //!
 //! A blocking handler writes back only the settable fields; the other fields keep the native
 //! values, as `NeoForge` has no setter for them.
 
-use std::sync::Arc;
-
-use crate::state::{FromResource, PluginHostState};
+use crate::state::PluginHostState;
 use pumpkin_core::plugin::living::{
     CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
     ItemDrop, LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
@@ -18,12 +16,9 @@ use pumpkin_core::plugin::living::{
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
 use pumpkin_util::math::vector3::Vector3;
-use tokio::sync::Mutex;
-use wasmtime::component::Resource;
 
 use crate::{
-    events::{CleanupEvent, ToFromWasmEvent, to_wasm_block_position, to_wasm_hand},
-    living_entity::{to_wit_damage_type, to_wit_equipment_slot},
+    events::{CleanupEvent, ToFromWasmEvent, neoforge_support::*},
     pumpkin::plugin::neoforge_events::{
         BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
         DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
@@ -40,37 +35,24 @@ use crate::{
     },
 };
 
-fn add<T: FromResource>(state: &mut PluginHostState, item: T::Internal) -> Resource<T> {
-    state.add(item).expect("failed to add resource")
-}
-
-fn add_item_stack(
-    state: &mut PluginHostState,
-    item: &ItemStack,
-) -> Resource<crate::pumpkin::plugin::item_stack::ItemStack> {
-    add(state, Arc::new(Mutex::new(item.clone())))
-}
-
-fn discard<T: FromResource>(state: &mut PluginHostState, res: &Resource<T>) {
-    state.discard_to_be_removed(res);
-}
-
 pub(super) fn to_wasm_damage_source(
     state: &mut PluginHostState,
     source: &DamageSource,
-) -> WitDamageSource {
-    WitDamageSource {
+) -> wasmtime::Result<WitDamageSource> {
+    Ok(WitDamageSource {
         damage_type: to_wit_damage_type(&source.damage_type),
         direct_entity: source
             .direct_entity
             .clone()
-            .map(|entity| add(state, entity)),
+            .map(|entity| add(state, entity))
+            .transpose()?,
         causing_entity: source
             .causing_entity
             .clone()
-            .map(|entity| add(state, entity)),
-        source_position: source.source_position.map(super::to_wasm_position),
-    }
+            .map(|entity| add(state, entity))
+            .transpose()?,
+        source_position: source.source_position.map(to_wasm_position),
+    })
 }
 
 pub(super) fn discard_damage_source(state: &mut PluginHostState, source: &WitDamageSource) {
@@ -133,8 +115,8 @@ living_event!(
     LivingDamageEventPre,
     LivingDamageEventPreData,
     |this, state| LivingDamageEventPreData {
-        entity: add(state, this.entity.clone()),
-        source: to_wasm_damage_source(state, &this.source),
+        entity: add(state, this.entity.clone())?,
+        source: to_wasm_damage_source(state, &this.source)?,
         original_damage: this.original_damage,
         new_damage: this.new_damage(),
     },
@@ -147,8 +129,8 @@ living_event!(
     LivingDamageEventPost,
     LivingDamageEventPostData,
     |this, state| LivingDamageEventPostData {
-        entity: add(state, this.entity.clone()),
-        source: to_wasm_damage_source(state, &this.source),
+        entity: add(state, this.entity.clone())?,
+        source: to_wasm_damage_source(state, &this.source)?,
         original_damage: this.original_damage,
         inflicted_damage: this.inflicted_damage,
         health_damage: this.health_damage,
@@ -165,8 +147,8 @@ living_event!(
     LivingEntityUseItemEventStart,
     LivingEntityUseItemEventStartData,
     |this, state| LivingEntityUseItemEventStartData {
-        entity: add(state, this.entity.clone()),
-        item: add_item_stack(state, &this.item),
+        entity: add(state, this.entity.clone())?,
+        item: add_item_stack(state, &this.item)?,
         hand: to_wasm_hand(this.hand),
         duration: this.duration,
         cancelled: this.cancelled,
@@ -181,8 +163,8 @@ living_event!(
     LivingEntityUseItemEventTick,
     LivingEntityUseItemEventTickData,
     |this, state| LivingEntityUseItemEventTickData {
-        entity: add(state, this.entity.clone()),
-        item: add_item_stack(state, &this.item),
+        entity: add(state, this.entity.clone())?,
+        item: add_item_stack(state, &this.item)?,
         hand: to_wasm_hand(this.hand),
         duration: this.duration,
         cancelled: this.cancelled,
@@ -197,8 +179,8 @@ living_event!(
     LivingEntityUseItemEventStop,
     LivingEntityUseItemEventStopData,
     |this, state| LivingEntityUseItemEventStopData {
-        entity: add(state, this.entity.clone()),
-        item: add_item_stack(state, &this.item),
+        entity: add(state, this.entity.clone())?,
+        item: add_item_stack(state, &this.item)?,
         hand: to_wasm_hand(this.hand),
         duration: this.duration,
         cancelled: this.cancelled,
@@ -212,7 +194,7 @@ living_event!(
     LivingKnockBackEvent,
     LivingKnockBackEventData,
     |this, state| LivingKnockBackEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         strength: this.strength,
         ratio_x: this.ratio_x,
         ratio_z: this.ratio_z,
@@ -233,7 +215,7 @@ living_event!(
     LivingFallEvent,
     LivingFallEventData,
     |this, state| LivingFallEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         distance: this.distance,
         damage_multiplier: this.damage_multiplier,
         cancelled: this.cancelled,
@@ -249,7 +231,7 @@ living_event!(
     LivingDrownEvent,
     LivingDrownEventData,
     |this, state| LivingDrownEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         drowning: this.drowning,
         damage_amount: this.damage_amount,
         bubble_count: this.bubble_count,
@@ -267,11 +249,12 @@ living_event!(
     LivingExperienceDropEvent,
     LivingExperienceDropEventData,
     |this, state| LivingExperienceDropEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         attacking_player: this
             .attacking_player
             .clone()
-            .map(|player| add(state, player)),
+            .map(|player| add(state, player))
+            .transpose()?,
         original_experience: this.original_experience,
         dropped_experience: this.dropped_experience,
         cancelled: this.cancelled,
@@ -282,32 +265,36 @@ living_event!(
     }
 );
 
-fn to_wasm_drop(state: &mut PluginHostState, drop: &ItemDrop) -> WitLivingDrop {
-    WitLivingDrop {
-        stack: add_item_stack(state, &drop.stack),
-        position: super::to_wasm_position(drop.position),
-        velocity: super::to_wasm_position(drop.velocity),
-    }
+fn to_wasm_drop(state: &mut PluginHostState, drop: &ItemDrop) -> wasmtime::Result<WitLivingDrop> {
+    Ok(WitLivingDrop {
+        stack: add_item_stack(state, &drop.stack)?,
+        position: to_wasm_position(drop.position),
+        velocity: to_wasm_position(drop.velocity),
+    })
 }
 
 impl ToFromWasmEvent for LivingDropsEvent {
     type Wit = LivingDropsEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LivingDropsEventData {
-        LivingDropsEventData {
-            entity: add(state, self.entity.clone()),
-            source: to_wasm_damage_source(state, &self.source),
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> wasmtime::Result<LivingDropsEventData> {
+        Ok(LivingDropsEventData {
+            entity: add(state, self.entity.clone())?,
+            source: to_wasm_damage_source(state, &self.source)?,
             drops: self
                 .drops
                 .iter()
                 .map(|drop| to_wasm_drop(state, drop))
-                .collect(),
+                .collect::<wasmtime::Result<Vec<_>>>()?,
             recently_hit: self.recently_hit,
             cancelled: self.cancelled,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: LivingDropsEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: LivingDropsEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         discard(state, &data.entity);
         discard_damage_source(state, &data.source);
         // The list that the guest hands back replaces the list of the event: the drops it kept,
@@ -328,8 +315,8 @@ impl ToFromWasmEvent for LivingDropsEvent {
             .filter_map(|drop| {
                 let stack = state.take(drop.stack).ok()?;
                 let stack = stack.try_lock().ok()?.clone();
-                let position = super::from_wasm_position(drop.position);
-                let velocity = super::from_wasm_position(drop.velocity);
+                let position = from_wasm_position(drop.position);
+                let velocity = from_wasm_position(drop.velocity);
                 let finite = |vector: &Vector3<f64>| {
                     vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
                 };
@@ -345,10 +332,8 @@ impl ToFromWasmEvent for LivingDropsEvent {
             })
             .collect();
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: LivingDropsEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct LivingDropsEvent from WASM")
+        Ok(())
     }
 }
 
@@ -356,8 +341,8 @@ living_event!(
     LivingShieldBlockEvent,
     LivingShieldBlockEventData,
     |this, state| LivingShieldBlockEventData {
-        entity: add(state, this.entity.clone()),
-        source: to_wasm_damage_source(state, &this.source),
+        entity: add(state, this.entity.clone())?,
+        source: to_wasm_damage_source(state, &this.source)?,
         damage: this.damage,
         original_blocked_damage: this.original_blocked_damage,
         blocked_damage: this.blocked_damage,
@@ -375,19 +360,22 @@ living_event!(
 impl ToFromWasmEvent for LivingGetProjectileEvent {
     type Wit = LivingGetProjectileEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LivingGetProjectileEventData {
-        LivingGetProjectileEventData {
-            entity: add(state, self.entity.clone()),
-            projectile_weapon: add_item_stack(state, &self.projectile_weapon),
-            projectile: add_item_stack(state, &self.projectile),
-        }
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<LivingGetProjectileEventData> {
+        Ok(LivingGetProjectileEventData {
+            entity: add(state, self.entity.clone())?,
+            projectile_weapon: add_item_stack(state, &self.projectile_weapon)?,
+            projectile: add_item_stack(state, &self.projectile)?,
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: LivingGetProjectileEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         discard(state, &data.entity);
         discard(state, &data.projectile_weapon);
         // The guest hands back the stack of `projectile`, its own or a new one.
@@ -396,10 +384,8 @@ impl ToFromWasmEvent for LivingGetProjectileEvent {
         {
             self.projectile = stack.clone();
         }
-    }
 
-    fn from_wasm_event(_data: LivingGetProjectileEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct LivingGetProjectileEvent from WASM")
+        Ok(())
     }
 }
 
@@ -407,7 +393,7 @@ living_event!(
     LivingEventLivingJumpEvent,
     LivingEventLivingJumpEventData,
     |this, state| LivingEventLivingJumpEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
     },
     |target, data| {}
 );
@@ -416,8 +402,12 @@ living_event!(
     LivingEventLivingVisibilityEvent,
     LivingEventLivingVisibilityEventData,
     |this, state| LivingEventLivingVisibilityEventData {
-        entity: add(state, this.entity.clone()),
-        looking_entity: this.looking_entity.clone().map(|entity| add(state, entity)),
+        entity: add(state, this.entity.clone())?,
+        looking_entity: this
+            .looking_entity
+            .clone()
+            .map(|entity| add(state, entity))
+            .transpose()?,
         visibility_modifier: this.visibility_modifier,
     },
     |target, data| {
@@ -429,7 +419,7 @@ living_event!(
     LivingDestroyBlockEvent,
     LivingDestroyBlockEventData,
     |this, state| LivingDestroyBlockEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         block_pos: to_wasm_block_position(this.pos),
         state_id: this.state.id.as_u16(),
         cancelled: this.cancelled,
@@ -443,8 +433,8 @@ living_event!(
     LivingConversionEventPost,
     LivingConversionEventPostData,
     |this, state| LivingConversionEventPostData {
-        entity: add(state, this.entity.clone()),
-        outcome: add(state, this.outcome.clone()),
+        entity: add(state, this.entity.clone())?,
+        outcome: add(state, this.outcome.clone())?,
     },
     |target, data| {}
 );
@@ -453,10 +443,10 @@ living_event!(
     LivingEquipmentChangeEvent,
     LivingEquipmentChangeEventData,
     |this, state| LivingEquipmentChangeEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         slot: to_wit_equipment_slot(&this.slot),
-        from: add_item_stack(state, &this.from),
-        to: add_item_stack(state, &this.to),
+        from: add_item_stack(state, &this.from)?,
+        to: add_item_stack(state, &this.to)?,
     },
     |target, data| {}
 );
@@ -465,10 +455,17 @@ living_event!(
     CanContinueSleepingEvent,
     CanContinueSleepingEventData,
     |this, state| CanContinueSleepingEventData {
-        entity: add(state, this.entity.clone()),
-        problem: this.problem.as_ref().map(|problem| WitBedSleepingProblem {
-            message: problem.message.clone().map(|message| add(state, message)),
-        }),
+        entity: add(state, this.entity.clone())?,
+        problem: match &this.problem {
+            Some(problem) => Some(WitBedSleepingProblem {
+                message: problem
+                    .message
+                    .clone()
+                    .map(|message| add(state, message))
+                    .transpose()?,
+            }),
+            None => None,
+        },
         may_continue_sleeping: this.may_continue_sleeping,
     },
     |target, data| {
@@ -480,7 +477,7 @@ living_event!(
     EffectParticleModificationEvent,
     EffectParticleModificationEventData,
     |this, state| EffectParticleModificationEventData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         effect: to_wasm_effect(&this.effect),
         original_particle_color: this.original_particle_color,
         particle_color: this.particle_color,
@@ -496,9 +493,13 @@ living_event!(
     MobEffectEventApplicable,
     MobEffectEventApplicableData,
     |this, state| MobEffectEventApplicableData {
-        entity: add(state, this.entity.clone()),
+        entity: add(state, this.entity.clone())?,
         effect: to_wasm_effect(&this.effect),
-        effect_source: this.effect_source.clone().map(|entity| add(state, entity)),
+        effect_source: this
+            .effect_source
+            .clone()
+            .map(|entity| add(state, entity))
+            .transpose()?,
         result: to_wasm_applicable_result(this.result),
     },
     |target, data| {

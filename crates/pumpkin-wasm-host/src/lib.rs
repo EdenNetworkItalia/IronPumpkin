@@ -734,48 +734,6 @@ impl AccessorExt for Accessor<PluginHostState, HasSelf<PluginHostState>> {
     fn add_res<T: FromResource>(&self, item: T::Internal) -> wasmtime::Result<Resource<T>> {
         self.with(|mut host| host.get().add(item))
     }
-
-    fn server(&self) -> wasmtime::Result<std::sync::Arc<pumpkin_core::server::Server>> {
-        self.with(|mut host| host.get().require_server().cloned())
-    }
-}
-
-/// Server access for synchronous host imports, which work on the host state directly instead of
-/// through an [`Accessor`].
-pub(crate) trait RequireServer {
-    /// Borrows the server, failing if the host state has none set.
-    fn require_server(&self) -> wasmtime::Result<&std::sync::Arc<pumpkin_core::server::Server>>;
-}
-
-/// Defers host work until the guest call can release the store, in call order.
-pub(crate) trait DeferHost {
-    /// Queues `run` on the queue of the store. `label` names it in the log. See
-    /// [`crate::deferred`].
-    fn defer(
-        &self,
-        label: impl Into<String>,
-        run: impl FnOnce() + Send + 'static,
-    ) -> wasmtime::Result<()>;
-}
-
-impl DeferHost for PluginHostState {
-    fn defer(
-        &self,
-        label: impl Into<String>,
-        run: impl FnOnce() + Send + 'static,
-    ) -> wasmtime::Result<()> {
-        let runtime = self.require_server()?.runtime.clone();
-        self.deferred.push(&runtime, label, run);
-        Ok(())
-    }
-}
-
-impl RequireServer for PluginHostState {
-    fn require_server(&self) -> wasmtime::Result<&std::sync::Arc<pumpkin_core::server::Server>> {
-        self.server
-            .as_ref()
-            .ok_or_else(|| wasmtime::Error::msg("Server not available"))
-    }
 }
 
 /// Locking for a standard [`Mutex`](std::sync::Mutex) that ignores poisoning.
@@ -900,6 +858,7 @@ mod tests {
     use pumpkin_protocol::VarInt;
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::version::JavaMinecraftVersion;
 
     #[test]
     fn rejects_missing_particle_options() {

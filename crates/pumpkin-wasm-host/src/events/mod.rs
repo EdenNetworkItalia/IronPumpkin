@@ -17,9 +17,21 @@ use pumpkin_core::{
     server::Server,
 };
 
+#[macro_use]
+mod neoforge_support;
+
 pub mod cleanup;
 pub mod dialog;
 pub mod enchantment;
+mod neoforge;
+mod neoforge_entity;
+mod neoforge_item;
+mod neoforge_living;
+mod neoforge_payload;
+mod neoforge_player;
+mod neoforge_registry;
+mod neoforge_server;
+mod neoforge_sound;
 pub mod server;
 pub mod world;
 

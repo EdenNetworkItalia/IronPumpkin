@@ -128,7 +128,7 @@ pub type Dialog = crate::java_dialogs::Dialog;
     alias = "java-packet",
     mapped
 )]
-pub type JavaPacket = Option<Bytes>;
+pub type JavaPacket = Box<dyn FnOnce(pumpkin_protocol::EncodingKey) -> Option<Bytes> + Send>;
 #[api(
     import = "bedrock-packets",
     name = "clientbound-packet",
@@ -3284,7 +3284,8 @@ impl JavaPlayer {
     #[api(blocking)]
     pub fn send_packet(&self, packet: JavaPacket) -> HostResult<()> {
         let client = self.0.client.java().ok_or("Not a java player")?;
-        if let Some(bytes) = packet {
+        // The ids of mod content in a packet depend on what this client negotiated.
+        if let Some(bytes) = packet(client.encoding_key()) {
             client.try_enqueue_packet_data(bytes);
         }
         Ok(())

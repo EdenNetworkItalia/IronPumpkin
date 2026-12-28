@@ -1,4 +1,4 @@
-//! The v0.2 conversions of the `NeoForge` 26.3 `PlayLevelSoundEvent.AtPosition` and
+//! The Wasm conversions of the `NeoForge` 26.3 `PlayLevelSoundEvent.AtPosition` and
 //! `PlayLevelSoundEvent.AtEntity`.
 //!
 //! A blocking handler writes back the sound, the category, the volume, the pitch and the cancel.
@@ -11,11 +11,10 @@ use pumpkin_core::{
 use pumpkin_protocol::IdOr;
 
 use crate::{
-    events::{neoforge::add, to_wasm_position},
+    events::neoforge_support::*,
     pumpkin::plugin::neoforge_events::{
         PlayLevelSoundEventAtEntityData, PlayLevelSoundEventAtPositionData,
     },
-    world::{from_wit_sound_category, to_wit_sound_category},
 };
 
 macro_rules! sound_event {
@@ -44,7 +43,7 @@ sound_event!(
     PlayLevelSoundEventAtPosition,
     PlayLevelSoundEventAtPositionData,
     |this, state| PlayLevelSoundEventAtPositionData {
-        target_world: add(state, this.world.clone()),
+        target_world: add(state, this.world.clone())?,
         position: to_wasm_position(this.position),
         sound: this.sound.as_ref().map(wit_sound_name),
         source: to_wit_sound_category(this.source),
@@ -67,8 +66,8 @@ sound_event!(
     PlayLevelSoundEventAtEntity,
     PlayLevelSoundEventAtEntityData,
     |this, state| PlayLevelSoundEventAtEntityData {
-        entity: add(state, this.entity.clone()),
-        target_world: add(state, this.world.clone()),
+        entity: add(state, this.entity.clone())?,
+        target_world: add(state, this.world.clone())?,
         sound: this.sound.as_ref().map(wit_sound_name),
         source: to_wit_sound_category(this.source),
         original_volume: this.original_volume,

@@ -1,11 +1,10 @@
-//! The v0.2 conversions of the `NeoForge` 26.3 server, data pack and command events of the root
+//! The Wasm conversions of the `NeoForge` 26.3 server, data pack and command events of the root
 //! `event` package, and of `PermissionsChangedEvent`.
 //!
 //! A blocking handler writes back only the settable fields; the other fields keep the native
-//! values, as `NeoForge` has no setter for them. `AddServerReloadListenersEvent` has no record:
-//! its only use is to add a reload listener, which is host code. `TagsUpdatedEventServerDataLoad`
-//! and `GameShuttingDownEvent` carry no data: they have an `event-type` and no record, so a
-//! handler is registered by name and the host needs no conversion.
+//! values, as `NeoForge` has no setter for them. `AddServerReloadListenersEvent` is not
+//! published: its only use is to add a reload listener, which is host code.
+//! `TagsUpdatedEventServerDataLoad` and `GameShuttingDownEvent` have a name and no record.
 
 use pumpkin_core::plugin::{
     api::events::network::PlayerNegotiationEvent,
@@ -14,8 +13,7 @@ use pumpkin_core::plugin::{
 };
 
 use crate::{
-    events::neoforge::add,
-    player::to_wit_permission_level,
+    events::neoforge_support::*,
     pumpkin::plugin::neoforge_events::{
         CommandEventData, LootTableLoadEventData, OnDatapackSyncEventData,
         PermissionsChangedEventData, PlayerNegotiationEventData,
@@ -46,7 +44,8 @@ server_event!(
             .source
             .output
             .as_player()
-            .map(|player| add(state, player)),
+            .map(|player| add(state, player))
+            .transpose()?,
         sender_name: this.source.name.clone(),
         command: this.command.clone(),
         exception: this.exception.clone(),
@@ -63,7 +62,7 @@ server_event!(
     PermissionsChangedEvent,
     PermissionsChangedEventData,
     |this, state| PermissionsChangedEventData {
-        player: add(state, this.player.clone()),
+        player: add(state, this.player.clone())?,
         new_level: to_wit_permission_level(this.new_level),
         old_level: to_wit_permission_level(this.old_level),
         cancelled: this.cancelled,
@@ -77,7 +76,11 @@ server_event!(
     OnDatapackSyncEvent,
     OnDatapackSyncEventData,
     |this, state| OnDatapackSyncEventData {
-        player: this.player.clone().map(|player| add(state, player)),
+        player: this
+            .player
+            .clone()
+            .map(|player| add(state, player))
+            .transpose()?,
     },
     |target, data| {}
 );
