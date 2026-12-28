@@ -21,7 +21,6 @@ impl BlockBehaviour for VaultBlock {
         props.to_state_id(args.block)
     }
 
-    #[expect(clippy::too_many_lines)]
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if args.item_stack.is_empty() {
             return BlockActionResult::PassToDefaultBlockAction;
