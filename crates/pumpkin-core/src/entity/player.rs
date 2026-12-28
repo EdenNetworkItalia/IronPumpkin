@@ -1914,10 +1914,11 @@ impl Player {
             }
             Some(LoadedRide::InWorld) | None => None,
         };
+        let joined = ride.as_ref().map(self_and_passengers).unwrap_or_default();
         if let Some(root) = &ride {
             let attach = read_attach(&root_vehicle);
-            if let Some(vehicle) = self_and_passengers(root)
-                .into_iter()
+            if let Some(vehicle) = joined
+                .iter()
                 .find(|vehicle| Some(vehicle.get_entity().entity_uuid) == attach)
             {
                 vehicle.get_entity().add_passenger_with_force(
@@ -1936,7 +1937,7 @@ impl Player {
                 );
             }
         }
-        world.finish_ride_join(self, ride.as_ref());
+        world.finish_ride_join(self, ride.as_ref(), &joined);
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {

@@ -27,8 +27,9 @@ pub struct MinecartInventory {
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
-    /// Set under the lock of `items` when the vehicle goes to another world. Its copy there holds
-    /// the items, so a hopper or a screen that still has this inventory gets nothing.
+    /// Set under the lock of `items` when the vehicle goes to another world, or leaves its world with
+    /// a player or a chunk. Its copy holds the items, so a hopper or a screen that still has this
+    /// inventory gets nothing.
     left_world: AtomicBool,
     /// The entities with an open screen of a chest vehicle, each with the vehicle it opened
     /// (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`). A close emits `container_close`
@@ -62,13 +63,19 @@ impl MinecartInventory {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Closes the inventory for changes before the vehicle is copied to another world.
+    /// Closes the inventory for changes before the copy of a vehicle that leaves its world.
     pub fn leave_world(&self) {
         let _items = self.write_items();
         self.left_world.store(true, Ordering::Relaxed);
     }
 
-    /// The items for a change, `None` when they belong to the vehicle in another world.
+    /// Ends [`Self::leave_world`] for a vehicle that stays.
+    pub fn stay_in_world(&self) {
+        let _items = self.write_items();
+        self.left_world.store(false, Ordering::Relaxed);
+    }
+
+    /// The items for a change, `None` when they belong to the copy of the vehicle.
     fn items_to_change(&self) -> Option<RwLockWriteGuard<'_, Vec<ItemStack>>> {
         let items = self.write_items();
         (!self.left_world.load(Ordering::Relaxed)).then_some(items)

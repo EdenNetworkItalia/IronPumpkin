@@ -341,16 +341,20 @@ impl World {
 
     /// The end of the join of a player with a saved ride that is live now. The player data stops
     /// to hold the ride in the same step. A player that left meanwhile keeps it in the data, and
-    /// the live ride goes.
+    /// the live ride goes. `joined` are the entities that [`Self::load_ride`] made live.
     pub(crate) fn finish_ride_join(
         &self,
         player: &Arc<Player>,
         root: Option<&Arc<dyn EntityBase>>,
+        joined: &[Arc<dyn EntityBase>],
     ) {
         let saves = self.saves();
         let ride = saves.between_passes(|| {
             saves.ride_joined(player);
             if player.drop_kept_ride() {
+                for entity in joined {
+                    entity.open_container();
+                }
                 return Vec::new();
             }
             let mut ride = Vec::new();
@@ -533,6 +537,8 @@ impl World {
         if self.spawn_cancelled(entity.as_ref(), false) {
             return LoadedRide::Refused;
         }
+        // The player data hold the items until `finish_ride_join`.
+        entity.close_container();
         if !self.add_restored_entity(&entity) {
             return LoadedRide::InWorld;
         }

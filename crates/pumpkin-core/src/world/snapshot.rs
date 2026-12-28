@@ -551,13 +551,20 @@ impl Saves {
                 }) else {
                     break;
                 };
+                let members = forest.members(ride);
+                // Before the copy: a mod or a handler can hold the chest of a boat.
+                for member in &members {
+                    member.close_container();
+                }
                 // Before the claim: the ride stays in the world when the player cannot be written.
                 let part = forest.player_part(&leaving, storage);
                 saves.note_unwritable(false, &forest);
                 if part.data.is_none() || forest.is_ride_unwritable(ride) {
+                    for member in &members {
+                        member.open_container();
+                    }
                     break;
                 }
-                let members = forest.members(ride);
                 let claimed = claim(members.clone(), RemovalReason::UnloadedWithPlayer);
                 if claimed.len() == members.len() {
                     leaving.keep_ride(part.root_vehicle);
@@ -691,6 +698,12 @@ impl Saves {
                     && !forest.is_ride_unwritable(ride)
             };
             let mut rides: Vec<_> = forest.rides.iter().filter(|ride| leaves(ride)).collect();
+            // Before the copy, as for the ride of a player that leaves.
+            for ride in &rides {
+                for member in forest.members(ride) {
+                    member.close_container();
+                }
+            }
             let written = map(parallel, &rides, |ride| forest.records(ride.root));
             part.records = chunks
                 .iter()
@@ -704,7 +717,15 @@ impl Saves {
                 }
             }
             self.note_unwritable(false, &forest);
-            rides.retain(|ride| leaves(ride));
+            rides.retain(|ride| {
+                let is_leaving = leaves(ride);
+                if !is_leaving {
+                    for member in forest.members(ride) {
+                        member.open_container();
+                    }
+                }
+                is_leaving
+            });
             // As `Entity.setRemoved` in the same step as the record: nothing else removes an
             // entity that waits in its chunk.
             let members: Vec<_> = rides.iter().flat_map(|ride| forest.members(ride)).collect();
@@ -1735,6 +1756,7 @@ fn return_to_world(entities: &[Arc<dyn EntityBase>]) -> Vec<Arc<dyn EntityBase>>
             let base = entity.get_entity();
             base.removed.store(false, Ordering::Release);
             base.removal_reason.store(None);
+            entity.open_container();
         }
         replaced.extend(
             entities
