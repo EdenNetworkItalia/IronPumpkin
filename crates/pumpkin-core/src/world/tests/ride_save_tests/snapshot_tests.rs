@@ -17,9 +17,10 @@ const PAUSE: Duration = Duration::from_millis(500);
 async fn started(
     chunks: &[Vector2<i32>],
 ) -> Result<(tempfile::TempDir, Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
+    let folder = empty_world_folder()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    assert!(world.is_flat());
     load_test_chunks(&world, chunks);
     world.level.wait_for_tasks().await;
     Ok((folder, server, world))

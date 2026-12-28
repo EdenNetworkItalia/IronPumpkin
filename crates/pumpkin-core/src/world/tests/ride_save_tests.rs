@@ -484,6 +484,18 @@ fn copy_files(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<(
     Ok(())
 }
 
+/// The folder of a server with an empty Overworld. The usual generation around a loaded chunk adds
+/// the chest minecarts of a mineshaft at a random seed, and they are live entities like any other.
+fn empty_world_folder() -> std::io::Result<tempfile::TempDir> {
+    let folder = tempfile::tempdir()?;
+    let pack = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/tests/worldgen-datapacks/pumpkin-void"
+    );
+    copy_files(pack.as_ref(), &folder.path().join("datapacks/pumpkin-void"))?;
+    Ok(folder)
+}
+
 /// Copies the files of a running server and starts a server on them, as after a crash.
 pub(super) async fn after_a_crash(
     folder: &tempfile::TempDir,
@@ -501,12 +513,6 @@ async fn records_on_disk(world: &Arc<World>, pos: Vector2<i32>, uuid: Uuid) -> u
 }
 
 fn load_test_chunks(world: &Arc<World>, positions: &[Vector2<i32>]) {
-    // The generation around a forced chunk adds animals at random, also into these chunks.
-    world.level_info.rcu(|info| {
-        let mut info = (**info).clone();
-        info.game_rules.spawn_mobs = false;
-        info
-    });
     for &pos in positions {
         world
             .level
@@ -919,9 +925,10 @@ async fn restarted_with(
     ),
     Box<dyn std::error::Error>,
 > {
-    let folder = tempfile::tempdir()?;
+    let folder = empty_world_folder()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    assert!(world.is_flat());
     load_test_chunks(&world, &[HERE, THERE]);
     world.level.wait_for_tasks().await;
     let saved = entity(&world, kind);
