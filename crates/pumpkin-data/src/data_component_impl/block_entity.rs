@@ -217,14 +217,14 @@ pub struct ContainerImpl {
 /// the filled slots: the same slots hold equal stacks.
 impl PartialEq for ContainerImpl {
     fn eq(&self, other: &Self) -> bool {
-        let left = self.slots();
-        let right = other.slots();
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(a, b)| match (a, b) {
-                (Some(a), Some(b)) => a.are_equal(b),
-                (None, None) => true,
-                _ => false,
-            })
+        let (ours, theirs) = (self.filled_slots(), other.filled_slots());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(&theirs)
+                .all(|((slot, stack), (other_slot, other_stack))| {
+                    slot == other_slot && stack.are_equal(other_stack)
+                })
     }
 }
 impl Eq for ContainerImpl {}
@@ -250,7 +250,13 @@ impl ContainerImpl {
     }
 
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let items = entries(tag.extract_list()?, "slot", |entry| {
+        let list = tag.extract_list()?;
+        // Vanilla keeps the item and drops the entries past the limit.
+        let kept = &list[..list.len().min(Self::MAX_SIZE)];
+        if kept.len() < list.len() {
+            left_out(|| format!("leaving out the slots after {}", Self::MAX_SIZE));
+        }
+        let items = entries(kept, "slot", |entry| {
             let entry = entry.extract_compound()?;
             let slot = u8::try_from(entry.get_numeric_int("slot")?).ok()?;
             let item = entry.get("item")?;
