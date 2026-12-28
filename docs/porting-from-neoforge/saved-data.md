@@ -12,13 +12,23 @@ After a crash the disk holds the moment of the last full save. A stack that move
 
 - **A leave writes nothing alone.** The state of the player waits in memory for the next save. A player that joins before this save gets the state from memory.
 - **The unload of a chunk writes nothing alone.** Its changes wait in memory, and a load of the chunk takes them from there.
+- **A tick that takes long:** a leave and an unload wait for its end. A login of the same player waits too, and is refused with a message when the tick does not end in time. The player keeps all it has.
+- **The deletion of a chunk** (`delete-chunk`) waits for the next save too. A load finds the chunk missing at once.
 - **What starts a save:** the autosave, `/save-all`, the unload of a world and the stop. A leave and an unload also ask for one, at most one in 30 seconds. They ask with `autosave_ticks = 0` too.
 
 What can still go wrong in a crash, as in vanilla:
 
 - The crash comes between two files of one save. A stack that moved since the save before can then be in both files or in none.
-- A file does not write, for example because the disk is full. The other files of the save are written. The file goes into the next save, and until then it holds an older moment. The log has the error.
+- A file of a world or of the server does not write. The other files of the save are written. The file goes into the next save, and until then it holds an older moment.
 - A stack that is on the cursor of a player during a save is in no file. A crash before the next save loses it.
+
+**Files of players.** When the server cannot replace the file of a player, it writes the same data into the folder `unwritten` beside it, and the next join reads it there. The name of this second file has the hashes of the own file and of its `.dat_old` copy at that time. The server ignores the second file, and logs that, when the files have changed since. When the second place does not write either, for example because the disk is full, the save changes no file at all. The server tries again after 30 seconds then, and with the next autosave when the state is in the second place.
+
+When the folder `unwritten` does not read, the server still writes the own files. A player cannot join until the folder reads, because a newer state can be in it.
+
+The log and the operators get the error of a file one time, and a message when the file is written again.
+
+**Items of a player that left.** From the copy of the state on, the inventory, the ender chest, the parrots on the shoulders and the chest of a ride give nothing and take nothing. A mod that still holds one of them reads empty stacks when it takes an item out. The chest of a boat or a minecart that unloads with its chunk does the same. The next session of the player and the vehicle that loads again have their own copy.
 
 ## Key Differences
 
@@ -68,3 +78,10 @@ The custom data of the world and the attachments do not have this problem. Use t
 `/save-off` stops all writes that the server starts itself. Players that leave and chunks that unload wait in memory until `/save-on`, so the memory grows with the area that the players visit. `/save-all flush` still writes, and it ends when all files are on the disk or with the errors of all parts. A world does not unload under `/save-off`. The stop of the server writes everything.
 
 For a backup, run `/save-off`, then `/save-all flush`, copy the folder, and run `/save-on`.
+
+**Before you copy a backup over a world**, stop the server and delete these two folders of the world:
+
+- `players/data/unwritten`
+- `players/advancements/unwritten`
+
+A file in them can be newer than the backup, and a join would read it instead of the file from the backup. Delete them before the copy: the backup can have such files of its own, and they belong to it.

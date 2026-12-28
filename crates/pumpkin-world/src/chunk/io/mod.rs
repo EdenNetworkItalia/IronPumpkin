@@ -87,13 +87,6 @@ where
         folder: &'a LevelFolder,
         coord: Vector2<i32>,
     ) -> impl Future<Output = bool> + Send + 'a;
-
-    /// Deletes a chunk from its region file (or pending saves) if present.
-    fn delete_chunk<'a>(
-        &'a self,
-        folder: &'a LevelFolder,
-        coord: Vector2<i32>,
-    ) -> impl Future<Output = bool> + Send + 'a;
 }
 
 /// One open region file (32x32 chunks) of a storage format.

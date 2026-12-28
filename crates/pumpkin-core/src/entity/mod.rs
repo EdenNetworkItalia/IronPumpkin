@@ -680,8 +680,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
-    /// Closes the container of a vehicle for changes, before its copy enters another world.
+    /// Closes the container of a vehicle for changes, before its copy enters another world or leaves
+    /// this one with a player or a chunk.
     fn close_container(&self) {}
+
+    /// Ends [`Self::close_container`] for a vehicle that stays.
+    fn open_container(&self) {}
 
     /// Players are tracked by profile name, every other entity by its UUID.
     fn get_scoreboard_name(&self) -> String {

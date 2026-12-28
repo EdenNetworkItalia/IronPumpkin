@@ -252,12 +252,14 @@ async fn on_lookup_done(
 
 - Keep the closure short, because the next tick waits for it. Do the slow work, such as a file, the network or a database, before the call.
 - On a thread that may block, use `Server::run_between_ticks_blocking(task)`.
-- Do not make the call with a lock that other code of the mod needs inside a tick, such as a handler or the behaviour of a block. Do not wait in a handler for a task that makes the call. In both cases the tick and the call wait for each other, and a NeoForge server stops for good. IronPumpkin ends the wait of the call after 10 seconds: it returns a `TickWaitError`, the closure does not run, and the log has an error with the place of the call.
+- Do not make the call with a lock that other code of the mod needs inside a tick, such as a handler or the behaviour of a block. Do not wait in a handler for a task that makes the call. In both cases the tick and the call wait for each other, and a NeoForge server stops for good. IronPumpkin ends the wait of the call when the tick or the command is in one handler of a mod for 30 seconds: the call returns a `TickWaitError`, the closure does not run, and the log has an error with the place of the call. So a handler must not work for that long. Behind any other slow work, such as a large command, the call waits until the work ends.
 - Code that already runs inside a tick needs no call: event handlers of the server ticks and of the world, block, item and entity code, the handlers on `HandlerThread::Main` and the closures of `PayloadContext::enqueue_work`. A call from there runs the closure at once. `Server::is_inside_tick` tells which case applies.
 
 A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches, a data pack function and a data pack change run between two ticks. When a handler or a command of the plugin makes the call, they run at once, as a part of the tick that waits for it.
 
-A save that a handler starts, for example with the `save-all` command, also runs at once. It contains what the handler has changed until then. When a handler moves an item in two steps, save after the second step.
+A save never runs inside a tick, a handler or a command, because an item can be between two places there. `Server::save_all` from such a place returns an error at once, and the save runs at the end of the tick.
+
+`Server::unload_world` from a tick, a handler or a closure of `run_between_ticks` returns an error at once too, and the world stays open. To close a world from a handler, start a task that calls `unload_world`, and do not wait for this task in the handler. Move the players out of the world first.
 
 ## The events with NeoForge semantics
 

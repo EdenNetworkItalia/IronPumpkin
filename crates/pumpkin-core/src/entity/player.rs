@@ -901,6 +901,8 @@ pub struct Player {
     packet_guard: Mutex<()>,
     /// A leave waits here for the action that runs.
     action_gate: action_gate::ActionGate,
+    /// A death since [`Self::freeze`], or one that ran beside it, never drops the items.
+    keeps_items: AtomicBool,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1262,6 +1264,7 @@ impl Player {
             inbound_packets: SegQueue::new(),
             packet_guard: Mutex::new(()),
             action_gate: action_gate::ActionGate::default(),
+            keeps_items: AtomicBool::new(false),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -1732,12 +1735,13 @@ impl Player {
                 Self::award_kill(adv, trigger);
             }
         });
-        award
-            .await
-            .map_err(|e| format!("Player disconnect task failed: {e}"))?;
+        if let Err(error) = award.await {
+            tracing::error!("The last kills of a player that left gave no advancement: {error}");
+        }
         server
             .player_data_storage
             .handle_player_leave(server, self)
+            .await
             .map_err(|e| format!("Failed to keep the player data: {e}"))
     }
 
@@ -1935,10 +1939,11 @@ impl Player {
             }
             Some(LoadedRide::InWorld) | None => None,
         };
+        let joined = ride.as_ref().map(self_and_passengers).unwrap_or_default();
         if let Some(root) = &ride {
             let attach = read_attach(&root_vehicle);
-            if let Some(vehicle) = self_and_passengers(root)
-                .into_iter()
+            if let Some(vehicle) = joined
+                .iter()
                 .find(|vehicle| Some(vehicle.get_entity().entity_uuid) == attach)
             {
                 vehicle.get_entity().add_passenger_with_force(
@@ -1957,7 +1962,7 @@ impl Player {
                 );
             }
         }
-        world.finish_ride_join(self, ride.as_ref());
+        world.finish_ride_join(self, ride.as_ref(), &joined);
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -6284,8 +6289,15 @@ impl Player {
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
-                self.forget_unread_position();
+                // A save sees the new world and the place in it together.
+                new_world.saves().step(|| {
+                    let entity = self.get_entity();
+                    entity.set_world(new_world.clone());
+                    self.forget_unread_position();
+                    entity.set_pos(position);
+                    entity.set_rotation(yaw, pitch);
+                    entity.last_pos.store(position);
+                });
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6354,10 +6366,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -7074,6 +7082,10 @@ impl Player {
         if invulnerable {
             return false;
         }
+        // The hit can release a parrot.
+        let Some(_action) = self.start_action() else {
+            return false;
+        };
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
@@ -7603,11 +7615,26 @@ impl Player {
 
     /// Runs the death of the player after `PlayerDeathEvent`. `source` builds the damage source
     /// of `LivingDropsEvent`, which fires once here with every stack that the player drops.
+    ///
+    /// Returns `false` when the player left during the events of the death. Its saved data has the
+    /// items then, so nothing drops.
     pub fn handle_killed(
         &self,
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
-    ) {
+    ) -> bool {
+        // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
+        // for the main slots and every equipment slot.
+        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
+        let inventory = self.inventory();
+        let stacks = if keep_inventory {
+            inventory.main_to_change().map(|_| Vec::new())
+        } else {
+            inventory.take_all()
+        };
+        let Some(stacks) = stacks else {
+            return false;
+        };
         // The experience of the player goes to the ground.
         self.release_shoulders();
         self.trigger_advancement(
@@ -7625,32 +7652,11 @@ impl Player {
             BlockPos::floored_v(self.position()),
         ));
 
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
-
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
         let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
         let mut held_drops = Vec::new();
         if !keep_inventory {
-            // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
-            // for the main slots and every equipment slot.
-            let mut stacks: Vec<ItemStack> = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter_mut()
-                .map(|item| std::mem::replace(item, ItemStack::EMPTY.clone()))
-                .collect();
-            stacks.extend(
-                self.inventory()
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .drain()
-                    .map(|(_, stack)| stack),
-            );
             crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
                 for stack in stacks {
                     if stack.is_empty() || prevents_equipment_drop(&stack) {
@@ -7692,6 +7698,7 @@ impl Player {
         self.send_combat_death(death_msg);
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
+        true
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -7953,6 +7960,33 @@ impl Player {
     /// The client swings by itself (`Prediction.PREDICTED`).
     pub fn throw_item(&self, item_stack: ItemStack) {
         self.spawn_dropped_item(item_stack, true);
+    }
+
+    /// Starts an action that the leave waits for. `None` when the player leaves.
+    pub(crate) fn start_action(&self) -> Option<action_gate::RunningAction<'_>> {
+        let action = self.action_gate.enter();
+        (!self.is_leaving()).then_some(action)
+    }
+
+    /// Ends the changes of what the player holds, before the first copy of the state that its leave
+    /// keeps. A mod can break this copy, and a later one still has the same items.
+    pub(crate) fn freeze(&self) {
+        // Read first: a death that finds the items frozen ends without a drop.
+        let has_died = self.living_entity.health.load() <= 0.0 && !self.action_gate.is_running();
+        self.inventory.freeze();
+        self.ender_chest_inventory.freeze();
+        self.freeze_shoulders();
+        if !has_died {
+            self.keeps_items.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the leave goes on beside a death that has not dropped the items.
+    pub(crate) fn dies_with_items(&self) -> bool {
+        let gate = &self.action_gate;
+        (self.keeps_items.load(Ordering::SeqCst) || gate.has_left() && gate.is_running())
+            && self.living_entity.health.load() <= 0.0
+            && !self.inventory.is_empty()
     }
 
     /// Whether the player is on its way out of the server, so its save can already be done.

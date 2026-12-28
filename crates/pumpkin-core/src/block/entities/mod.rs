@@ -320,6 +320,25 @@ pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
     if before == after { read } else { after }
 }
 
+/// Takes the content out of `block_entity`, whose data was `read`.
+///
+/// Returns `None` when `read` still has all of it. Else another thread moved an item since then, and
+/// the result is a block entity with the data and the content of now.
+pub fn take_content(
+    block_entity: &Arc<dyn BlockEntity>,
+    read: &NbtCompound,
+) -> Option<Arc<dyn BlockEntity>> {
+    let copy = block_entity_from_nbt(read)?;
+    let data = || {
+        let mut nbt = NbtCompound::new();
+        copy.write_internal(&mut nbt);
+        nbt
+    };
+    let before = data();
+    block_entity.clone().move_content(&copy);
+    (data() != before).then_some(copy)
+}
+
 fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> {
     static IDS: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, u16>> =
         std::sync::OnceLock::new();

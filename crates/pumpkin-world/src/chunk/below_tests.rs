@@ -282,6 +282,17 @@ fn every_format_keeps_the_sections_below_the_dimension() {
     }
 }
 
+/// The write of a save reads a copy of the chunk.
+#[test]
+fn the_copy_of_a_save_has_the_sections_below_the_dimension() {
+    for block_biomes in [true, false] {
+        let active = deep_chunk(block_biomes).fitted(&OVERWORLD).unwrap();
+        for reload in [anvil, pump] {
+            assert_whole(&reload(&active.copy_for_save()), block_biomes);
+        }
+    }
+}
+
 /// The server computes the block biomes of a chunk that a pump file has without them. The Anvil
 /// layout then has block biomes in every section.
 #[test]

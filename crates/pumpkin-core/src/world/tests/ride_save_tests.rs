@@ -302,7 +302,7 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     Ok(())
 }
 
-/// A ride that the player file cannot hold is in its chunk while its player is online. At the leave
+/// The disk takes no file of a player, so a save changes no file, and the ride stays live. At the leave
 /// it waits with the state of the player, until the file writes.
 #[tokio::test]
 async fn a_failed_player_write_keeps_the_ride() -> TestResult {
@@ -320,8 +320,8 @@ async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     std::fs::remove_dir_all(&path)?;
     std::fs::write(&path, b"")?;
 
-    world.save().await?;
-    let while_riding = records_of(&chunk, uuid);
+    let refused = world.save().await;
+    let while_riding = (live_copies(&world, uuid), records_of(&chunk, uuid));
     player.remove(true).await;
     player.save_on_disconnect(&server).await;
     let failed = server.save_all().await;
@@ -332,8 +332,8 @@ async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     let storage = PlayerDataStorage::new(&path, true);
     let (_, file) = storage.load_player_data(&player.gameprofile.id)?;
     server.shutdown().await;
-    assert!(failed.is_err());
-    assert_eq!((while_riding, waits), (1, (0, 0)));
+    assert!(refused.is_err() && failed.is_err());
+    assert_eq!((while_riding, waits), ((1, 0), (0, 0)));
     saved?;
     assert!(saved_ride(&file).is_some_and(|ride| holds(ride, uuid)));
     Ok(())
@@ -501,6 +501,12 @@ async fn records_on_disk(world: &Arc<World>, pos: Vector2<i32>, uuid: Uuid) -> u
 }
 
 fn load_test_chunks(world: &Arc<World>, positions: &[Vector2<i32>]) {
+    // The generation around a forced chunk adds animals at random, also into these chunks.
+    world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        info.game_rules.spawn_mobs = false;
+        info
+    });
     for &pos in positions {
         world
             .level
@@ -1371,39 +1377,56 @@ async fn an_activation_does_not_revive_an_entity_that_a_save_recorded() -> TestR
     Ok(())
 }
 
+fn files_in(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let paths = entries.map(|entry| entry.path());
+    paths
+        .flat_map(|path| {
+            if path.is_dir() {
+                files_in(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// The place and the sectors of the chunk `HERE` in a region file, the first one of the header.
+fn record(region: &[u8]) -> Option<(&[u8], &[u8])> {
+    let place = region.get(..4)?;
+    let sectors = u32::from_be_bytes(place.try_into().ok()?) as usize;
+    let (start, count) = ((sectors >> 8) * 4096, (sectors & 0xFF) * 4096);
+    Some((place, region.get(start..start + count)?))
+}
+
+/// What the damaged part of the stored chunk holds.
+const DAMAGE: [u8; 32] = [0xA5; 32];
+
+/// A stopped server with a cow in the chunk `HERE` whose stored entities do not read. Returns the
+/// region file with its content.
+async fn with_unreadable_entities()
+-> Result<(tempfile::TempDir, std::path::PathBuf, Vec<u8>, Uuid), Box<dyn std::error::Error>> {
+    let (folder, server, _world, cow) = restarted_with(&EntityType::COW).await?;
+    let uuid = cow.get_entity().entity_uuid;
+    server.shutdown().await;
+    let mut files = files_in(folder.path()).into_iter();
+    let path = files
+        .find(|path| path.ends_with("entities/r.0.0.mca"))
+        .ok_or("no region file of entities")?;
+    let mut broken = std::fs::read(&path)?;
+    // After the two header sectors: the length and the compression, then the data.
+    broken[8192 + 5..8192 + 37].copy_from_slice(&DAMAGE);
+    std::fs::write(&path, &broken)?;
+    let stored = record(&broken).ok_or("the chunk is not in the file")?;
+    assert_eq!(stored.1[5..37], DAMAGE, "the chunk is in another place");
+    Ok((folder, path, broken, uuid))
+}
+
 /// The owner's fail-safe rule: data that does not read is not overwritten. The chunk is empty in
 /// memory, and neither a save nor a stop writes that over the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_entity_chunk_is_not_overwritten_by_an_empty_one() -> TestResult {
-    fn region_file(folder: &std::path::Path) -> Option<std::path::PathBuf> {
-        std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                region_file(&path)
-            } else {
-                (path.ends_with("entities/r.0.0.mca")).then_some(path)
-            }
-        })
-    }
-    /// The place and the sectors of the chunk `HERE`, the first one of the header. The generation
-    /// around the forced chunk can add other chunks with animals to the file.
-    fn record(region: &[u8]) -> Option<(&[u8], &[u8])> {
-        let place = region.get(..4)?;
-        let sectors = u32::from_be_bytes(place.try_into().ok()?) as usize;
-        let (start, count) = ((sectors >> 8) * 4096, (sectors & 0xFF) * 4096);
-        Some((place, region.get(start..start + count)?))
-    }
-    let (folder, server, _world, cow) = restarted_with(&EntityType::COW).await?;
-    let uuid = cow.get_entity().entity_uuid;
-    server.shutdown().await;
-    let path = region_file(folder.path()).ok_or("no region file of entities")?;
-    let mut broken = std::fs::read(&path)?;
-    // After the two header sectors: the length and the compression, then the data.
-    broken[8192 + 5..8192 + 37].fill(0xA5);
-    std::fs::write(&path, &broken)?;
-    let stored = record(&broken).ok_or("the chunk is not in the file")?;
-    assert_eq!(stored.1[5..37], [0xA5; 32], "the chunk is in another place");
-
+    let (folder, path, broken, uuid) = with_unreadable_entities().await?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     // An animal of the generation in the chunk would replace the record, after its copy.
@@ -1419,6 +1442,37 @@ async fn an_unreadable_entity_chunk_is_not_overwritten_by_an_empty_one() -> Test
     server.shutdown().await;
     assert_eq!(live, 0);
     let after = std::fs::read(&path)?;
-    assert!(record(&after) == Some(stored), "the stored chunk changed");
+    assert!(
+        record(&after) == record(&broken),
+        "the stored chunk changed"
+    );
+    Ok(())
+}
+
+/// A new entity comes into the same chunk, so the save writes the chunk. The bytes of the stored
+/// entities stay in a copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_entity_in_an_unreadable_chunk_leaves_a_copy_of_the_stored_ones() -> TestResult {
+    let (folder, path, broken, _uuid) = with_unreadable_entities().await?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    load_test_chunks(&world, &[HERE]);
+    world.level.wait_for_tasks().await;
+    let new = entity(&world, &EntityType::COW);
+    let uuid = new.get_entity().entity_uuid;
+    assert!(world.spawn_entity(new));
+    server.save_all().await?;
+    server.shutdown().await;
+    let after = std::fs::read(&path)?;
+    let mut copies = files_in(folder.path());
+    copies.retain(|file| {
+        let holds = |bytes: Vec<u8>| bytes.windows(DAMAGE.len()).any(|part| part == DAMAGE);
+        *file != path && std::fs::read(file).is_ok_and(holds)
+    });
+    let (_image, next_server, next) = after_a_crash(&folder).await?;
+    let saved = records_on_disk(&next, HERE, uuid).await;
+    next_server.shutdown().await;
+    assert!(record(&after) != record(&broken), "the chunk is written");
+    assert_eq!((saved, copies.len()), (1, 1), "(new cow, copies)");
     Ok(())
 }

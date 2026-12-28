@@ -1121,10 +1121,11 @@ impl WorldHandle {
         Ok((Arc::clone(&self.0), Arc::downgrade(&chunk)))
     }
 
-    /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    /// Deletes an unloaded chunk at the specified chunk coordinates with its entities. A load
+    /// finds it missing at once, and the files change with the next save of the server.
+    /// Returns `false` if the chunk is currently loaded or does not exist.
     pub async fn delete_chunk(&self, x: i32, z: i32) -> bool {
-        self.0.level.delete_chunk(Vector2::new(x, z)).await
+        self.0.delete_chunk(Vector2::new(x, z)).await
     }
 
     /// Returns whether the chunk at the specified chunk coordinates is marked as force-loaded.

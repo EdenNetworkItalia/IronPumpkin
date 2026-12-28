@@ -2608,8 +2608,6 @@ impl PluginManager {
         handlers: &HandlerMap,
         skip_wasm: bool,
     ) -> E {
-        // The first poll runs on the thread that waits for the handlers.
-        let _wait = PluginWait::start();
         let slot = Arc::new(RwLock::new(Some(event)));
         let erased: Arc<RwLock<dyn EventSlot>> = slot.clone();
         dispatch::dispatch_slot(

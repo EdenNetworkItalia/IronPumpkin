@@ -1296,8 +1296,9 @@ async fn the_deepest_storage_survives() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let accessor = |id: &str| StorageDataAccessor::new(id.to_string(), server.clone());
-    assert!(accessor("deep:x").set_data(&nested(508)).is_err());
-    assert!(accessor("deep:x").set_data(&nested(507)).is_ok());
+    let read = compound(&[]);
+    assert!(accessor("deep:x").set_data(&nested(508), &read).is_err());
+    assert!(accessor("deep:x").set_data(&nested(507), &read).is_ok());
     {
         let mut storage = server.command_storage.lock().unwrap();
         storage.insert("deep:other".to_string(), nested(1));

@@ -10,6 +10,7 @@ use crate::entity::player::Player;
 use crate::plugin::api::events::player::advancement_progress::{
     AdvancementProgressSnapshot, AdvancementProgressType,
 };
+use crate::world::snapshot::PrepareError;
 use indexmap::IndexMap;
 use pumpkin_data::advancement_data::{
     AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
@@ -22,7 +23,8 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
-use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable, write_atomic};
+use pumpkin_world::data::safe_file::{Replace, keep_unreadable, mark_readable};
+use pumpkin_world::data::second_place::{NoPlace, ReadyFile, newest, prepare};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
@@ -300,6 +302,17 @@ pub enum AdvancementDataError {
     Json(serde_json::Error),
     #[error("Unsupported advancement data version: {0}")]
     Version(i32),
+    #[error(transparent)]
+    NoPlace(#[from] NoPlace),
+}
+
+impl From<AdvancementDataError> for PrepareError {
+    fn from(error: AdvancementDataError) -> Self {
+        match error {
+            AdvancementDataError::NoPlace(error) => Self::NoPlace(error),
+            error => Self::Other(error.to_string()),
+        }
+    }
 }
 
 /// The progress of one moment, for its write.
@@ -310,13 +323,10 @@ pub struct AdvancementsCopy {
 }
 
 impl AdvancementsCopy {
-    /// Replaces the file in one step.
-    pub(crate) fn write(self) -> Result<(), AdvancementDataError> {
-        let json = disk::encode(self.records)?;
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(AdvancementDataError::Io)?;
-        }
-        write_atomic(&self.path, json.as_bytes()).map_err(AdvancementDataError::Io)
+    /// The first half of the write: the file changes in [`ReadyFile::put_in_place`].
+    pub(crate) fn prepare(self) -> Result<ReadyFile, AdvancementDataError> {
+        let json = disk::encode(self.records)?.into_bytes();
+        Ok(prepare(&self.path, json, Replace::InOneStep, Ok(()))?)
     }
 }
 
@@ -489,7 +499,13 @@ impl PlayerAdvancement {
         let Some(copy) = self.copy_for_save() else {
             return Ok(());
         };
-        tokio::task::spawn_blocking(move || copy.write())
+        let write = move || {
+            let error = copy.prepare()?.put_in_place()?;
+            error.map_or(Ok(()), |error| {
+                Err(AdvancementDataError::Io(std::io::Error::other(error)))
+            })
+        };
+        tokio::task::spawn_blocking(write)
             .await
             .map_err(|err| AdvancementDataError::Io(err.into()))?
     }
@@ -503,7 +519,8 @@ impl PlayerAdvancement {
 
         // Don't replace data we couldn't read or understand.
         self.load_failed = true;
-        let json = match read(&self.path) {
+        let path = newest(&self.path, Replace::InOneStep).map_err(AdvancementDataError::Io)?;
+        let json = match read(&path) {
             Ok(json) => json,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.load_failed = false;
@@ -518,12 +535,12 @@ impl PlayerAdvancement {
             Ok(loaded_data) => loaded_data,
             Err(error) => {
                 if let AdvancementDataError::Json(cause) = &error {
-                    keep_unreadable(&self.path, cause);
+                    keep_unreadable(&path, cause);
                 }
                 return Err(error);
             }
         };
-        mark_readable(&self.path);
+        mark_readable(&path);
         self.use_records(loaded_data);
         Ok(())
     }
@@ -1466,7 +1483,8 @@ mod tests {
 
         pa.load().unwrap();
 
-        pa.copy_for_save().unwrap().write().unwrap();
+        let file = pa.copy_for_save().unwrap().prepare().unwrap();
+        assert_eq!(file.put_in_place().unwrap(), None);
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
         assert_eq!(

@@ -18,8 +18,8 @@ use pumpkin_protocol::java::client::play::CSetPlayerInventory;
 use pumpkin_util::Hand;
 use rustc_hash::FxHashMap;
 use std::any::Any;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard};
 
 use tracing::warn;
 
@@ -43,6 +43,8 @@ pub struct PlayerInventory {
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
     pub unread_slots: crate::UnreadSlots,
+    /// See [`Self::freeze`].
+    is_frozen: AtomicBool,
 }
 
 impl PlayerInventory {
@@ -69,7 +71,56 @@ impl PlayerInventory {
             selected_slot: AtomicU8::new(0),
             entity_equipment,
             unread_slots: crate::UnreadSlots::default(),
+            is_frozen: AtomicBool::new(false),
         }
+    }
+
+    /// Ends the changes of the items, because the saved data of the player has them from now on. A
+    /// command or an event handler can hold a player that left: it takes nothing out, and a stack
+    /// that it gives does not fit.
+    pub fn freeze(&self) {
+        let _main = self
+            .main_inventory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.is_frozen.store(true, Ordering::SeqCst);
+    }
+
+    /// The main slots for a change, `None` after [`Self::freeze`].
+    pub fn main_to_change(&self) -> Option<RwLockWriteGuard<'_, [ItemStack; Self::MAIN_SIZE]>> {
+        let main = self
+            .main_inventory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!self.is_frozen.load(Ordering::SeqCst)).then_some(main)
+    }
+
+    /// The equipment for a change, `None` after [`Self::freeze`].
+    pub fn equipment_to_change(&self) -> Option<MutexGuard<'_, EntityEquipment>> {
+        let equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!self.is_frozen.load(Ordering::SeqCst)).then_some(equipment)
+    }
+
+    /// Takes the stacks of all slots, `None` after [`Self::freeze`].
+    pub fn take_all(&self) -> Option<Vec<ItemStack>> {
+        let mut main = self.main_to_change()?;
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stacks: Vec<_> = main
+            .iter_mut()
+            .map(|item| std::mem::replace(item, ItemStack::EMPTY.clone()))
+            .collect();
+        stacks.extend(equipment.equipment.drain().map(|(_, stack)| stack));
+        Some(stacks)
     }
 
     /// Fast non-blocking count of an item across all main inventory slots.
@@ -111,10 +162,9 @@ impl PlayerInventory {
     /// Sets the item in the currently selected hotbar slot.
     pub fn set_held_item(&self, stack: ItemStack) {
         let selected = self.get_selected_slot() as usize;
-        let mut inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut inv) = self.main_to_change() else {
+            return;
+        };
         inv[selected] = stack;
     }
 
@@ -126,10 +176,9 @@ impl PlayerInventory {
                 let Some(slot) = self.equipment_slots.get(&Self::OFF_HAND_SLOT) else {
                     return;
                 };
-                self.entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put(slot, stack);
+                if let Some(mut equipment) = self.equipment_to_change() {
+                    equipment.put(slot, stack);
+                }
             }
         }
     }
@@ -167,14 +216,13 @@ impl PlayerInventory {
             return (ItemStack::EMPTY.clone(), ItemStack::EMPTY.clone());
         };
         let selected = self.get_selected_slot() as usize;
-        let mut main_inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut main_inv) = self.main_to_change() else {
+            return (self.held_item(), self.off_hand_item());
+        };
         let mut equipment = self
             .entity_equipment
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         let main_hand_item = main_inv[selected].clone();
         let new_main = equipment.put(slot, main_hand_item.clone());
         main_inv[selected] = new_main.clone();
@@ -190,6 +238,9 @@ impl PlayerInventory {
     /// The slot for the next items of `stack`: one with room next to the same item, then an empty
     /// one. -1 when there is none.
     fn find_slot_for(&self, stack: &ItemStack) -> i16 {
+        if self.is_frozen.load(Ordering::SeqCst) {
+            return -1;
+        }
         match self.get_occupied_slot_with_room_for_stack(stack) {
             -1 => self.get_empty_slot(),
             slot => slot,
@@ -202,10 +253,9 @@ impl PlayerInventory {
     fn add_stack_to_slot(&self, slot: usize, stack: ItemStack) -> usize {
         if slot >= Self::MAIN_SIZE {
             if let Some(slot_type) = self.equipment_slots.get(&slot) {
-                let mut equipment = self
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(mut equipment) = self.equipment_to_change() else {
+                    return usize::from(stack.item_count);
+                };
                 let mut current = equipment.get(slot_type);
                 if current.is_empty() {
                     let max_stack = stack.get_max_stack_size();
@@ -234,10 +284,9 @@ impl PlayerInventory {
             return stack.item_count as usize;
         }
 
-        let mut inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut inv) = self.main_to_change() else {
+            return usize::from(stack.item_count);
+        };
         // The slot can hold another item than the one that the search for a slot saw.
         let self_stack = &mut inv[slot];
         if !self_stack.is_empty() && !self_stack.are_items_and_components_equal(&stack) {
@@ -402,10 +451,9 @@ impl PlayerInventory {
         let swappable = self.get_swappable_hotbar_slot();
         self.set_selected_slot(swappable as u8);
         let selected = self.get_selected_slot() as usize;
-        let mut inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut inv) = self.main_to_change() else {
+            return;
+        };
 
         if let Some(empty_slot) = inv.iter().position(ItemStack::is_empty)
             && !inv[selected].is_empty()
@@ -421,10 +469,9 @@ impl PlayerInventory {
         let swappable = self.get_swappable_hotbar_slot();
         self.set_selected_slot(swappable as u8);
         let selected = self.get_selected_slot() as usize;
-        let mut inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut inv) = self.main_to_change() else {
+            return;
+        };
         inv.swap(selected, slot);
     }
 
@@ -449,16 +496,13 @@ impl PlayerInventory {
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inv[slot] = stack;
-        } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
-            self.entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(slot_type, stack);
+            if let Some(mut inv) = self.main_to_change() {
+                inv[slot] = stack;
+            }
+        } else if let Some(slot_type) = self.equipment_slots.get(&slot)
+            && let Some(mut equipment) = self.equipment_to_change()
+        {
+            equipment.put(slot_type, stack);
         }
     }
 
@@ -526,10 +570,9 @@ impl PlayerInventory {
 
 impl Clearable for PlayerInventory {
     fn clear(&self) {
-        let mut inv = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut inv) = self.main_to_change() else {
+            return;
+        };
         inv.fill_with(|| ItemStack::EMPTY.clone());
         self.entity_equipment
             .lock()
@@ -585,16 +628,15 @@ impl Inventory for PlayerInventory {
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
         if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(mut inv) = self.main_to_change() else {
+                return ItemStack::EMPTY.clone();
+            };
             std::mem::replace(&mut inv[slot], ItemStack::EMPTY.clone())
         } else if let Some(slot) = self.equipment_slots.get(&slot) {
-            self.entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(slot, ItemStack::EMPTY.clone())
+            self.equipment_to_change().map_or_else(
+                || ItemStack::EMPTY.clone(),
+                |mut equipment| equipment.put(slot, ItemStack::EMPTY.clone()),
+            )
         } else {
             ItemStack::EMPTY.clone()
         }
@@ -602,20 +644,18 @@ impl Inventory for PlayerInventory {
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
         if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(mut inv) = self.main_to_change() else {
+                return ItemStack::EMPTY.clone();
+            };
             if !inv[slot].is_empty() && amount > 0 {
                 inv[slot].split(amount)
             } else {
                 ItemStack::EMPTY.clone()
             }
         } else if let Some(slot) = self.equipment_slots.get(&slot) {
-            let mut equipment = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(mut equipment) = self.equipment_to_change() else {
+                return ItemStack::EMPTY.clone();
+            };
             let mut stack = equipment.get(slot);
 
             if !stack.is_empty() && amount > 0 {
@@ -632,16 +672,13 @@ impl Inventory for PlayerInventory {
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inv[slot] = stack;
+            if let Some(mut inv) = self.main_to_change() {
+                inv[slot] = stack;
+            }
         } else if let Some(slot) = self.equipment_slots.get(&slot) {
-            self.entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(slot, stack);
+            if let Some(mut equipment) = self.equipment_to_change() {
+                equipment.put(slot, stack);
+            }
         } else {
             warn!("Failed to get Equipment Slot at {slot}");
         }
@@ -649,15 +686,22 @@ impl Inventory for PlayerInventory {
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot < Self::MAIN_SIZE {
-            return crate::update_locked_stack(&self.main_inventory, slot, update);
+            let Some(mut inv) = self.main_to_change() else {
+                return false;
+            };
+            let mut stack = inv[slot].clone();
+            let changed = update(&mut stack);
+            if changed {
+                inv[slot] = stack;
+            }
+            return changed;
         }
         let Some(slot) = self.equipment_slots.get(&slot) else {
             return false;
         };
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut equipment) = self.equipment_to_change() else {
+            return false;
+        };
         let mut stack = equipment.get(slot);
         let changed = update(&mut stack);
         if changed {

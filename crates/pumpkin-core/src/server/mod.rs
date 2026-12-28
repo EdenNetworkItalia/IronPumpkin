@@ -73,7 +73,7 @@ mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
 pub mod inactive;
-mod ironpumpkin;
+pub(crate) mod ironpumpkin;
 mod key_store;
 pub mod online_profiles;
 pub mod perf_profiler;
@@ -1609,7 +1609,7 @@ impl Server {
             world.prepare_to_close().await;
         }
         // The last snapshot, then the storages close.
-        if let Some(server) = self.shared() {
+        let saved = if let Some(server) = self.shared() {
             let save = || self.saves.save(Request::of_server(&server), Wait::ForTick);
             let mut outcome = save().await;
             if outcome.has_failed() {
@@ -1620,9 +1620,12 @@ impl Server {
             if let Err(err) = outcome.result() {
                 error!("The last save failed: {err}");
             }
-        }
+            outcome.has_written()
+        } else {
+            true
+        };
         for world in worlds.iter() {
-            world.close_storage().await;
+            world.close_storage(saved).await;
         }
         info!("Completed worlds");
     }
@@ -2064,6 +2067,7 @@ impl Server {
     }
 
     fn tick_inside_gate(self: &Arc<Self>) {
+        let _tick = self.saves.tick();
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();

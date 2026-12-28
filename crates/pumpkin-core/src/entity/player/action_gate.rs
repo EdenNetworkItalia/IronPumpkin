@@ -48,6 +48,10 @@ impl ActionGate {
         RunningAction(self)
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst) != 0
+    }
+
     /// Waits until no action runs. Call it after the player is marked as leaving. Returns `false`
     /// when an action still runs: it is stuck, or this call is a part of it.
     pub(crate) async fn wait_until_idle(&self) -> bool {

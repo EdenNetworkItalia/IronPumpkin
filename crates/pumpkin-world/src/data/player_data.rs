@@ -1,4 +1,5 @@
-use super::safe_file::{ReadError, read_gzip_or_old_strict, write_replacing};
+use super::safe_file::{ReadError, Replace, read_gzip_or_old_strict, write_replacing};
+use super::second_place::{NoPlace, ReadyFile, newest, prepare};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
 use std::collections::HashMap;
@@ -38,6 +39,17 @@ pub enum PlayerDataError {
     Nbt(String),
     #[error("the player file on the disk does not read, so it is not replaced")]
     Unreadable,
+    #[error(transparent)]
+    NoPlace(#[from] NoPlace),
+}
+
+impl From<ReadError> for PlayerDataError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::Io(error) => Self::Io(error),
+            error @ ReadError::Nbt(_) => Self::Nbt(error.to_string()),
+        }
+    }
 }
 
 impl PlayerDataStorage {
@@ -124,8 +136,20 @@ impl PlayerDataStorage {
         Ok((true, nbt))
     }
 
-    /// Reads the file of a player and notes whether a save can replace it.
+    /// Reads the newest state of a player: its file, or the second place of it.
     fn read(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let path = self.get_player_data_path(uuid);
+        // Also when the second place is newer: a save must not replace a file that does not read.
+        let own = self.read_own(uuid);
+        let newest = newest(&path, Replace::KeepOld)?;
+        if newest == path {
+            return own;
+        }
+        Ok(read_gzip_or_old_strict(&newest)?)
+    }
+
+    /// Reads the file of a player and notes whether a save can replace it.
+    fn read_own(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let path = self.get_player_data_path(uuid);
         let error = match read_gzip_or_old_strict(&path) {
             Ok(read) => {
@@ -143,14 +167,12 @@ impl PlayerDataStorage {
         if self.unreadable().insert(*uuid, state) != Some(state) {
             error!(
                 "Failed to read the player file {} or its .dat_old copy: {error}. Until it reads, \
-                 the player cannot join, and the server does not change the files.",
+                 the server does not change the files, and the player can join only with a newer \
+                 state in the folder unwritten.",
                 path.display()
             );
         }
-        Err(match error {
-            ReadError::Io(error) => PlayerDataError::Io(error),
-            error @ ReadError::Nbt(_) => PlayerDataError::Nbt(error.to_string()),
-        })
+        Err(error.into())
     }
 
     /// Saves player data to NBT file and updates cache.
@@ -172,19 +194,7 @@ impl PlayerDataStorage {
             return Ok(());
         }
 
-        let state = self.unreadable().get(uuid).copied();
-        match state {
-            // An administrator can have repaired it. No join reads the file while a newer state waits
-            // in memory.
-            Some(Unreadable::Broken) => {
-                self.read(uuid).map_err(|_| PlayerDataError::Unreadable)?;
-            }
-            Some(Unreadable::Disk) => {
-                self.read(uuid)?;
-            }
-            None => {}
-        }
-
+        self.check_replaceable(uuid)?;
         let path = self.get_player_data_path(uuid);
 
         // Ensure parent directory exists
@@ -196,10 +206,7 @@ impl PlayerDataStorage {
         }
 
         // Write a temporary file, then replace the file and keep the old one as `.dat_old`
-        let bytes = write_gzip_compound_tag_to_bytes(data).map_err(|e| {
-            error!("Failed to serialize player data for {uuid}: {e}");
-            PlayerDataError::Nbt(e.to_string())
-        })?;
+        let bytes = encode(uuid, data)?;
         write_replacing(&path, &bytes).map_err(|e| {
             error!("Failed to write player data for {uuid}: {e}");
             PlayerDataError::Io(e)
@@ -207,12 +214,101 @@ impl PlayerDataStorage {
         debug!("Saved player data for {uuid} to disk");
         Ok(())
     }
+
+    /// The first half of a save: no file changes before [`ReadyFile::put_in_place`]. A file that
+    /// cannot be replaced gets a second place.
+    ///
+    /// # Errors
+    /// [`PlayerDataError::NoPlace`] when the disk takes the data in neither place.
+    pub fn prepare_player_data(
+        &self,
+        uuid: &Uuid,
+        data: NbtCompound,
+    ) -> Result<ReadyFile, PlayerDataError> {
+        let bytes = encode(uuid, data)?;
+        let own = self.check_replaceable(uuid).map_err(io::Error::other);
+        let path = self.get_player_data_path(uuid);
+        Ok(prepare(&path, bytes, Replace::KeepOld, own)?)
+    }
+
+    /// Reads a file again that did not read: an administrator can have repaired it. No join reads
+    /// the file while a newer state waits in memory.
+    fn check_replaceable(&self, uuid: &Uuid) -> Result<(), PlayerDataError> {
+        let state = self.unreadable().get(uuid).copied();
+        match state {
+            Some(Unreadable::Broken) => {
+                self.read_own(uuid)
+                    .map_err(|_| PlayerDataError::Unreadable)?;
+            }
+            Some(Unreadable::Disk) => {
+                self.read_own(uuid)?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+fn encode(uuid: &Uuid, data: NbtCompound) -> Result<Vec<u8>, PlayerDataError> {
+    write_gzip_compound_tag_to_bytes(data).map_err(|e| {
+        error!("Failed to serialize player data for {uuid}: {e}");
+        PlayerDataError::Nbt(e.to_string())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::PlayerDataStorage;
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    /// Two damaged files stay as they are while the second place has the state of the player, also in
+    /// the saves after a restart.
+    #[test]
+    fn damaged_files_stay_while_the_second_place_has_the_state() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let uuid = uuid::Uuid::from_u128(7);
+        let state = |level: i32| {
+            let mut data = NbtCompound::new();
+            data.put_int("XpLevel", level);
+            data
+        };
+        let file = dir.path().join(format!("{uuid}.dat"));
+        let old = dir.path().join(format!("{uuid}.dat_old"));
+        let save = |storage: &PlayerDataStorage, level: i32| {
+            let ready = storage.prepare_player_data(&uuid, state(level)).unwrap();
+            ready.put_in_place().unwrap()
+        };
+
+        let storage = PlayerDataStorage::new(dir.path(), true);
+        assert!(save(&storage, 1).is_none());
+        std::fs::write(&file, b"damaged").unwrap();
+        std::fs::write(&old, b"damaged too").unwrap();
+        assert!(storage.load_player_data(&uuid).is_err());
+        for level in 2..=4 {
+            assert!(save(&storage, level).is_some(), "level {level}");
+        }
+        let restarted = PlayerDataStorage::new(dir.path(), true);
+        for level in 5..=7 {
+            let (found, data) = restarted.load_player_data(&uuid).unwrap();
+            assert!(found);
+            assert_eq!(data.get_int("XpLevel"), Some(level - 1));
+            assert!(save(&restarted, level).is_some(), "level {level}");
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"damaged");
+        assert_eq!(std::fs::read(&old).unwrap(), b"damaged too");
+
+        // The administrator repairs the file: the next save replaces it.
+        std::fs::write(&file, std::fs::read(second_of(&file)).unwrap()).unwrap();
+        assert!(save(&restarted, 8).is_none());
+        let (_, data) = restarted.load_player_data(&uuid).unwrap();
+        assert_eq!(data.get_int("XpLevel"), Some(8));
+    }
+
+    fn second_of(file: &std::path::Path) -> std::path::PathBuf {
+        let folder = file.with_file_name("unwritten");
+        let mut files = std::fs::read_dir(folder).unwrap();
+        files.next().unwrap().unwrap().path()
+    }
 
     /// Vanilla `PlayerDataStorage.load` runs `DataFixTypes.PLAYER.updateToCurrentVersion`.
     #[test]

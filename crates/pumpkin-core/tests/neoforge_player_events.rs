@@ -1676,7 +1676,7 @@ fn one_event_per_fire_site_logout_save_and_stop_tracking() {
     let server = support::server();
     let storage = &server.player_data_storage;
     support::RUNTIME
-        .block_on(async { storage.handle_player_leave(server, &leaver) })
+        .block_on(storage.handle_player_leave(server, &leaver))
         .unwrap();
     assert_eq!(entries(&seen), [format!("stop {id}")]);
 

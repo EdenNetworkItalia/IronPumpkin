@@ -11,7 +11,7 @@ use super::{
     PluginManager, QueuedEvent, QueuedEventInner, TypedEventHandler,
 };
 use crate::plugin::api::events::living::LivingEventLivingVisibilityEvent;
-use crate::server::Server;
+use crate::server::{PluginWait, Server};
 
 /// Handles a concrete parent event and each event that names it as a parent.
 ///
@@ -181,7 +181,8 @@ fn dispatch_list<'a>(
 /// the Wasm plugin handlers do not run.
 ///
 /// Each handler gets its own guard on the slot, write for a blocking handler and read for a
-/// notification, and drops it before the next handler.
+/// notification, and drops it before the next handler. Each one has its own wait too: a task that it
+/// leaves behind must not run inside the handler of another plugin.
 pub(super) async fn dispatch_slot(
     slot: &Arc<RwLock<dyn EventSlot>>,
     server: &Arc<Server>,
@@ -197,6 +198,7 @@ pub(super) async fn dispatch_slot(
         if skip_wasm && handler.is_wasm_plugin() {
             continue;
         }
+        let _wait = PluginWait::start();
         let guard = Arc::clone(slot);
         let event = if handler.is_blocking() {
             QueuedEvent(QueuedEventInner::ReadWrite(guard.write_owned().await))

@@ -301,3 +301,33 @@ fn review_a_disk_error_that_passed_does_not_stop_the_saves() {
         .save_player_data(&uuid, player(2))
         .expect("the disk works again");
 }
+
+/// The server cannot replace the file, so the newest state is in the second place. The administrator
+/// deletes the file that blocks the save, and the older `.dat_old` copy stays.
+#[cfg(unix)]
+#[test]
+fn review_the_second_place_wins_over_the_old_copy_of_a_deleted_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch();
+    let storage = PlayerDataStorage::new(dir.path(), true);
+    let uuid = Uuid::new_v4();
+    let save = |value: i32| {
+        let ready = storage.prepare_player_data(&uuid, player(value)).unwrap();
+        ready.put_in_place().unwrap()
+    };
+    assert_eq!((save(1), save(2)), (None, None));
+    fs::create_dir(dir.path().join("unwritten")).unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(dir.path().join("probe"), b"").is_ok() {
+        // No mode stops root.
+        return;
+    }
+    let reason = save(3);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(reason.is_some(), "the save used the second place");
+    assert_eq!(score(&storage, &uuid), Some(3));
+
+    fs::remove_file(storage.get_player_data_path(&uuid)).unwrap();
+    let restarted = PlayerDataStorage::new(dir.path(), true);
+    assert_eq!(score(&restarted, &uuid), Some(3), "the newest state");
+}
