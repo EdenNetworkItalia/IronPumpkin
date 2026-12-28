@@ -9,17 +9,22 @@ use super::{
 };
 use crate::chunk::{ChunkData, ChunkWritingError};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::collections::hash_map::Entry;
 
 /// The newest copy of each chunk that waits for a save.
 pub(super) type WaitingTerrain = Mutex<FxHashMap<Vector2<i32>, SyncChunk>>;
+
+/// The chunks to delete with the next save.
+pub(super) type DeletedChunks = Mutex<FxHashSet<Vector2<i32>>>;
 
 /// The chunk copies of one save, for [`Level::write_terrain`]. A save that ends without the write,
 /// as after a panic, leaves them to the next save.
 #[derive(Default)]
 pub struct QueuedTerrain {
     copies: Vec<(Vector2<i32>, SyncChunk)>,
-    level: Option<(Arc<ChunkSaver>, Arc<WaitingTerrain>)>,
+    deleted: Vec<Vector2<i32>>,
+    level: Option<(Arc<ChunkSaver>, Arc<WaitingTerrain>, Arc<DeletedChunks>)>,
     /// How many chunks panicked. They stay marked for the next save.
     failed: usize,
 }
@@ -33,9 +38,10 @@ impl QueuedTerrain {
 
 impl Drop for QueuedTerrain {
     fn drop(&mut self) {
-        let Some((saver, waiting)) = &self.level else {
+        let Some((saver, waiting, deleted)) = &self.level else {
             return;
         };
+        lock(deleted).extend(self.deleted.drain(..));
         if self.copies.is_empty() {
             return;
         }
@@ -52,7 +58,7 @@ impl Drop for QueuedTerrain {
     }
 }
 
-fn lock(waiting: &WaitingTerrain) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, SyncChunk>> {
+fn lock<T>(waiting: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     waiting
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -63,9 +69,30 @@ impl Level {
         lock(&self.waiting_terrain)
     }
 
-    /// How many copies of unloaded chunks wait for the next save.
+    /// How many copies of unloaded chunks and how many deletions wait for the next save.
     pub fn waiting_chunks(&self) -> usize {
-        self.lock_waiting().len()
+        self.lock_waiting().len() + lock(&self.deleted_chunks).len()
+    }
+
+    /// Whether a chunk that is not loaded, or its entities, exist after the writes that wait.
+    pub async fn is_chunk_stored(&self, pos: Vector2<i32>) -> bool {
+        let folder = &self.level_folder;
+        self.chunk_saver.is_chunk_generated(folder, pos).await
+            || self.entity_saver.is_chunk_generated(folder, pos).await
+    }
+
+    /// Deletes an unloaded chunk and its entities. A load finds them missing at once, and the files
+    /// change with the next save. `false` when the chunk or an entity of it is still live. No save
+    /// may run: it owns copies of the chunk.
+    pub fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
+        if self.is_chunk_loaded(&pos) || !self.evict_entity_chunk(pos, true) {
+            return false;
+        }
+        self.lock_waiting().remove(&pos);
+        self.chunk_saver.queue_deletion(&self.level_folder, pos);
+        self.entity_saver.queue_deletion(&self.level_folder, pos);
+        lock(&self.deleted_chunks).insert(pos);
+        true
     }
 
     /// The copy of a chunk with changes, and its live block entities in it. `Err` after a panic: the
@@ -151,7 +178,14 @@ impl Level {
         }
         QueuedTerrain {
             copies: terrain.into_iter().collect(),
-            level: Some((self.chunk_saver.clone(), self.waiting_terrain.clone())),
+            deleted: std::mem::take(&mut *lock(&self.deleted_chunks))
+                .into_iter()
+                .collect(),
+            level: Some((
+                self.chunk_saver.clone(),
+                self.waiting_terrain.clone(),
+                self.deleted_chunks.clone(),
+            )),
             failed,
         }
     }
@@ -161,9 +195,14 @@ impl Level {
     pub async fn write_terrain(&self, mut terrain: QueuedTerrain) -> Result<(), ChunkWritingError> {
         let positions: Vec<_> = terrain.positions().collect();
         self.fill_block_biomes(&terrain.copies).await;
+        let deleted = std::mem::take(&mut terrain.deleted);
+        self.chunk_saver.release_deletions(&deleted);
         self.chunk_saver
             .release(&std::mem::take(&mut terrain.copies));
+        self.entity_saver.release_deletions(&deleted);
+        let entities = self.entity_saver.sync_regions(&deleted, false).await;
         self.chunk_saver.sync_regions(&positions, true).await?;
+        entities?;
         if terrain.failed > 0 {
             let failed = format!("{} chunks panicked in their save", terrain.failed);
             return Err(ChunkWritingError::ChunkSerializingError(failed));

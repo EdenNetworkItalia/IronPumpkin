@@ -12,13 +12,17 @@ After a crash the disk holds the moment of the last full save. A stack that move
 
 - **A leave writes nothing alone.** The state of the player waits in memory for the next save. A player that joins before this save gets the state from memory.
 - **The unload of a chunk writes nothing alone.** Its changes wait in memory, and a load of the chunk takes them from there.
+- **A tick that takes long:** a leave and an unload wait for its end. A login of the same player waits too, and is refused with a message when the tick does not end in time. The player keeps all it has.
+- **The deletion of a chunk** (`delete-chunk`) waits for the next save too. A load finds the chunk missing at once.
 - **What starts a save:** the autosave, `/save-all`, the unload of a world and the stop. A leave and an unload also ask for one, at most one in 30 seconds. They ask with `autosave_ticks = 0` too.
 
 What can still go wrong in a crash, as in vanilla:
 
 - The crash comes between two files of one save. A stack that moved since the save before can then be in both files or in none.
-- A file does not write, for example because the disk is full. The other files of the save are written. The file goes into the next save, and until then it holds an older moment. The log has the error.
+- A file of a world or of the server does not write. The other files of the save are written. The file goes into the next save, and until then it holds an older moment. The log has the error.
 - A stack that is on the cursor of a player during a save is in no file. A crash before the next save loses it.
+
+**Files of players.** When the server cannot replace the file of a player, it writes the same data into the folder `unwritten` beside it, and the next join reads it there. The name of this file has the hash of the content that it replaces. The server ignores it, and logs that, when the own file has changed since. When the second place does not write either, for example because the disk is full, the save changes no file at all. The operators and the log get the error, and the next save tries again.
 
 ## Key Differences
 

@@ -2153,7 +2153,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<bool> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
-        Ok(world.level.delete_chunk(pos).await)
+        Ok(world.delete_chunk(pos).await)
     }
 
     async fn break_block(

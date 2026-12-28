@@ -423,6 +423,22 @@ impl Saves {
         let _inside = InsideMark::set();
         let _pass = lock(&self.pass);
         f()
+    /// Runs `f` once when no save writes its files and no snapshot waits for its write.
+    pub(super) async fn between_saves<R>(&self, f: impl FnOnce() -> R) -> R {
+        let mut f = Some(f);
+        loop {
+            // In the order of the calls: the write of a snapshot that waits comes first next time.
+            let _writer = self.writer.lock().await;
+            let result = self.between_passes(|| {
+                let is_idle = lock(&self.queue).is_empty();
+                is_idle.then(|| f.take().map(|f| f())).flatten()
+            });
+            if let Some(result) = result {
+                return result;
+            }
+        }
+    }
+
     }
 
     /// Runs `f`, which moves an item between a player and the world outside the tick: a snapshot

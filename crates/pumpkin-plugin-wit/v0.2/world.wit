@@ -969,8 +969,9 @@ interface %world {
         /// Asynchronously loads or generates the chunk at the specified chunk coordinates.
         get-chunk-at-async: async func(x: s32, z: s32) -> chunk;
 
-        /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-        /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+        /// Deletes an unloaded chunk at the specified chunk coordinates with its entities. A load
+        /// finds it missing at once, and the files change with the next save of the server.
+        /// Returns `false` if the chunk is currently loaded or does not exist.
         delete-chunk: async func(x: s32, z: s32) -> bool;
 
         /// Returns whether the chunk at the specified chunk coordinates is marked as force-loaded.

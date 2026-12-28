@@ -902,6 +902,17 @@ pub fn hold_back_item_drop(
 }
 
 impl World {
+    /// Deletes an unloaded chunk and its entities. A load finds them missing at once, and the files
+    /// change with the next save: a stack that came out of the chunk is saved in the same moment.
+    /// `false` when the chunk is loaded or does not exist.
+    pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
+        if !self.level.is_chunk_stored(pos).await {
+            return false;
+        }
+        let saves = self.saves();
+        saves.between_saves(|| self.level.delete_chunk(pos)).await
+    }
+
     /// Spawns the item entities of `drops`, which a capture held back: for each drop
     /// `ItemSpawnEvent`, then the item entity with the velocity of the drop, which fires
     /// `EntityJoinLevelEvent`. An empty stack spawns nothing.

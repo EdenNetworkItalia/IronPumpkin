@@ -166,6 +166,7 @@ pub struct Level {
     /// The newest copy of each chunk that unloaded since the last save, also of the unfinished ones.
     /// Locked while a save copies chunks and queues the copies.
     waiting_terrain: Arc<saves::WaitingTerrain>,
+    deleted_chunks: Arc<saves::DeletedChunks>,
     pub should_unload: AtomicBool,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
@@ -535,6 +536,7 @@ impl Level {
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             waiting_terrain: Arc::default(),
+            deleted_chunks: Arc::default(),
             should_unload: AtomicBool::new(false),
             pending_entity_generations,
             pending_entity_loads: Arc::new(DashMap::new()),
@@ -789,41 +791,47 @@ impl Level {
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
         for pos in chunks {
-            let pos = *pos.borrow();
-            let watchers = self.chunk_watchers.entry(pos);
-            if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
-                continue;
-            }
-
-            let loading = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if loading.ticket.contains_key(&pos) {
-                continue;
-            }
-
-            if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
-                let chunk = entry.get().clone();
-                // An activation holds the data lock until it claims the chunk or its
-                // entities are live.
-                let _data = match chunk.data.try_lock() {
-                    Ok(data) => data,
-                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                    Err(TryLockError::WouldBlock) => continue,
-                };
-                if !chunk.live.load(Ordering::Acquire)
-                    && chunk.activation.load(Ordering::Acquire) == 0
-                    && !chunk.is_dirty()
-                    && !chunk.stored.is_writing()
-                    // The unload of these entities still has to rebuild their records.
-                    && !chunk.has_snapshot()
-                {
-                    chunk.evicted.store(true, Ordering::Relaxed);
-                    entry.remove();
-                }
-            }
+            self.evict_entity_chunk(*pos.borrow(), false);
         }
+    }
+
+    /// Takes an entity chunk out of memory. `with_changes` also takes one whose records are not on
+    /// the disk. `false` when it stays.
+    fn evict_entity_chunk(&self, pos: Vector2<i32>, with_changes: bool) -> bool {
+        let watchers = self.chunk_watchers.entry(pos);
+        if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
+            return false;
+        }
+
+        let loading = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loading.ticket.contains_key(&pos) {
+            return false;
+        }
+
+        let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) else {
+            return true;
+        };
+        let chunk = entry.get().clone();
+        // An activation holds the data lock until it claims the chunk or its entities are live.
+        let _data = match chunk.data.try_lock() {
+            Ok(data) => data,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        let is_idle = !chunk.live.load(Ordering::Acquire)
+            && chunk.activation.load(Ordering::Acquire) == 0
+            && (with_changes || !chunk.is_dirty())
+            && !chunk.stored.is_writing()
+            // The unload of these entities still has to rebuild their records.
+            && !chunk.has_snapshot();
+        if is_idle {
+            chunk.evicted.store(true, Ordering::Relaxed);
+            entry.remove();
+        }
+        is_idle
     }
 
     /// Advances the level tick and fills `ticks` (cleared first) with the random ticks of
@@ -1207,20 +1215,6 @@ impl Level {
         self.chunk_saver
             .is_chunk_generated(&self.level_folder, pos)
             .await
-    }
-
-    /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
-    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
-    pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
-        if self.is_chunk_loaded(&pos) {
-            return false;
-        }
-        let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
-        let entity_deleted = self
-            .entity_saver
-            .delete_chunk(&self.level_folder, pos)
-            .await;
-        chunk_deleted || entity_deleted
     }
 
     /// Drains load and unload notices. A loaded chunk with saved ticks joins the scheduled

@@ -1306,15 +1306,16 @@ async fn memory_of_the_waiting_chunks_of_new_terrain() {
     let level = Level::from_root_folder(&config, root, 0, Dimension::OVERWORLD).unwrap();
     level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
     let view = ChunkLoading::get_level_from_view_distance(VIEW as u8);
-    for column in 0..=COLUMNS {
-        {
-            let mut loading = level.chunk_loading.lock().unwrap();
-            loading.add_ticket(Vector2::new(column, 0), view);
-            if column > 0 {
-                loading.remove_ticket(Vector2::new(column - 1, 0), view);
-            }
-            loading.send_change();
+    let fly_to = |column| {
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.add_ticket(Vector2::new(column, 0), view);
+        if column > 0 {
+            loading.remove_ticket(Vector2::new(column - 1, 0), view);
         }
+        loading.send_change();
+    };
+    for column in 0..=COLUMNS {
+        fly_to(column);
         level.should_unload.store(true, Ordering::Relaxed);
         level.level_channel.notify();
         let is_loaded = |z| {
