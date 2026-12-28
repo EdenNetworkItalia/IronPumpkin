@@ -964,8 +964,8 @@ fn slot<R: Send + 'static>(
     (Slot { job, is_save }, result)
 }
 
-/// A world that no player enters and that can be out of the server. When it drops without the data of
-/// the world on the disk, the world is back.
+/// A world that no player and no entity enters and that can be out of the server. When it drops
+/// without the data of the world on the disk, the world is back.
 struct Closing {
     server: Arc<Server>,
     world: Arc<World>,
@@ -976,7 +976,7 @@ struct Closing {
 
 impl Closing {
     fn start(server: &Arc<Server>, world: &Arc<World>) -> Self {
-        world.door_closed.store(true, Ordering::SeqCst);
+        world.set_door_closed(true);
         Self {
             server: server.clone(),
             world: world.clone(),
@@ -994,7 +994,7 @@ impl Drop for Closing {
         if let Some(index) = self.index {
             self.server.put_back(index, &self.world);
         }
-        self.world.door_closed.store(false, Ordering::SeqCst);
+        self.world.set_door_closed(false);
     }
 }
 

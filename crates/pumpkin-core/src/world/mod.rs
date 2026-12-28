@@ -483,6 +483,8 @@ pub struct World {
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// Set while the last snapshot of this world runs and after it: no player comes in.
     door_closed: std::sync::atomic::AtomicBool,
+    /// The same for the entities. An entity holds it while it comes in.
+    entities_refused: RwLock<bool>,
     /// The players that come into this world and are not in its list yet.
     arriving: std::sync::atomic::AtomicUsize,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
@@ -750,6 +752,7 @@ impl World {
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             closing: std::sync::atomic::AtomicBool::new(false),
             door_closed: std::sync::atomic::AtomicBool::new(false),
+            entities_refused: RwLock::new(false),
             arriving: std::sync::atomic::AtomicUsize::new(0),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
@@ -7531,13 +7534,41 @@ impl World {
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state.load().add_entity(self, entity.as_ref());
 
+        if !self.insert_entity(&entity) {
+            return;
+        }
+        self.record_tick_spawn(entity.get_entity().entity_id);
+        self.add_pending_riders(&entity);
+    }
+
+    /// Puts a tracked entity into the list of the world. After the last snapshot of a world that
+    /// closes, no save would have it, so it stays out.
+    fn insert_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        let refused = self
+            .entities_refused
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *refused {
+            drop(refused);
+            self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.entity_tracker.remove_entity(entity.as_ref(), self);
+            return false;
+        }
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.push(entity.clone());
             new_entities
         });
-        self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        true
+    }
+
+    /// Opens or closes the world for players and entities, see [`Self::insert_entity`].
+    pub(crate) fn set_door_closed(&self, closed: bool) {
+        self.door_closed.store(closed, Ordering::SeqCst);
+        *self
+            .entities_refused
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = closed;
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -7743,11 +7774,9 @@ impl World {
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        if !self.insert_entity(&entity) {
+            return false;
+        }
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
