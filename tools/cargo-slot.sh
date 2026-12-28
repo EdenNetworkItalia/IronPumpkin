@@ -35,17 +35,34 @@ has_room() {
     [ -e "$locks/slot3" ] && awk '/^MemAvailable:/ { exit !($2 >= 25 * 1024 * 1024) }' /proc/meminfo &&
         awk '{ exit !($1 < 20) }' /proc/loadavg
 }
+# Two builds in one target folder run one after another. The second one waits here, so that its slot
+# goes to another worktree. Cargo takes its lock some time after the start, the marker covers that.
+is_building() {
+    [ -e target/debug/.cargo-build-lock ] || return 1
+    ! flock -n target/debug/.cargo-build-lock true ||
+        [ -n "$(find target/debug/.slot-start -newermt '-10 seconds' 2>/dev/null)" ]
+}
 # Only the first command of the queue looks for a free slot. The kernel gives this lock to the
 # commands in the order in which they came.
-exec 8<"$locks/queue"
-flock 8
+join_queue() {
+    while is_building; do sleep 1; done
+    exec 8<"$locks/queue"
+    flock 8
+}
+join_queue
 while :; do
+    if is_building; then
+        exec 8<&-
+        join_queue
+        continue
+    fi
     for slot in 1 2 3; do
         [ "$slot" = 3 ] && ! has_room && continue
         exec 9<"$locks/slot$slot"
         # The script holds the slot and cargo runs without fd 9: a test process that outlives
         # its run (a leaked thread, an orphan server) must not keep the slot for hours.
         if flock -n 9; then
+            [ -d target/debug ] && touch target/debug/.slot-start 2>/dev/null
             exec 8<&-
             # Alone on the machine: more jobs. The check is a snapshot, so the gain stays small
             # enough for two commands at 8 jobs to link within the memory limit.
