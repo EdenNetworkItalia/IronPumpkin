@@ -130,6 +130,12 @@ impl Gate {
             .wait_timeout_while(arrived, GATE_TIMEOUT, |arrived| *arrived < 2)
             .unwrap();
     }
+
+    /// Counts an actor that does not wait.
+    fn pass(&self) {
+        *self.arrived.lock().unwrap() += 1;
+        self.opened.notify_all();
+    }
 }
 
 struct Blocking<E, F>(F, PhantomData<fn() -> E>);
@@ -2784,18 +2790,20 @@ fn two_players_open_a_vault_once() {
     props.vault_state = VaultState::Active;
     let vault = props.to_state_id(&Block::VAULT);
     let refuses = Arc::new(AtomicBool::new(false));
-    let rolls = Arc::new(Mutex::new(0));
-    let (refuse, count) = (refuses.clone(), rolls.clone());
+    // The first player waits in the event until the second one is there or is done.
+    let gate = Arc::new(Gate::default());
+    let (refuse, meeting) = (refuses.clone(), gate.clone());
     on::<BlockDispenseLootEvent, _>(move |event| {
         if event.block_pos == pos {
-            *count.lock().unwrap() += 1;
+            meeting.meet();
             event.cancelled |= refuse.load(Ordering::Relaxed);
         }
     });
     let mut wrong = Vec::new();
-    for round in 0..ROUNDS {
-        let refused = round % 4 == 0;
+    for round in 0..40 {
+        let refused = round % 2 == 0;
         refuses.store(refused, Ordering::Relaxed);
+        *gate.arrived.lock().unwrap() = 0;
         set(pos, Block::AIR.default_state.id);
         set(pos, vault);
         for player in &players {
@@ -2805,7 +2813,10 @@ fn two_players_open_a_vault_once() {
                 .inventory()
                 .set_stack(0, ItemStack::new(1, &Item::TRIAL_KEY));
         }
-        race(&players, |player| use_block(player, pos));
+        race(&players, |player| {
+            use_block(player, pos);
+            gate.pass();
+        });
         let keys: u32 = players.iter().map(|p| held_by(p, &Item::TRIAL_KEY)).sum();
         let opened = support::world().get_block_state_id(&pos) != vault;
         let (rewarded, items) = vault_rewards(pos);
@@ -2818,7 +2829,6 @@ fn two_players_open_a_vault_once() {
             wrong.push((refused, keys, opened, rewarded, items));
         }
     }
-    assert!(*rolls.lock().unwrap() >= ROUNDS, "the event ran");
     assert!(
         wrong.is_empty(),
         "(refused, keys, opened, rewarded players, stacks): {wrong:?}"
