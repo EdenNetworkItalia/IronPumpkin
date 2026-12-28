@@ -3222,8 +3222,17 @@ interface block-entity {
         get-size: func() -> u32;
         is-empty: func() -> bool;
         get-stack: func(slot: u32) -> option<item-stack>;
+        /// Sets the stack in `slot` at once. The `generic-game-event` of a jukebox and the start or
+        /// stop of its song follow after the guest call returns, in call order with
+        /// `start-playing` and `stop-playing`.
         set-stack: async func(slot: u32, stack: option<item-stack>);
+        /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
+        /// an item of it too. Outside an event handler or a command, take an item with this
+        /// function: a stack from `get-stack` can be old when the plugin writes it back. The events
+        /// of a jukebox follow as for `set-stack`. For another container, every event fired during
+        /// this call reaches native handlers only: a Wasm handler does not get it.
         remove-stack: func(slot: u32) -> option<item-stack>;
+        /// Removes every stack at once. The events of a jukebox follow as for `set-stack`.
         clear: func();
     }
 
@@ -3320,7 +3329,11 @@ interface block-entity {
         get-block-entity: func() -> block-entity;
         get-container: func() -> container-block-entity;
         is-playing: func() -> bool;
+        /// Stops the record. The sound and the `generic-game-event` follow after the guest call
+        /// returns, in call order with the other calls of the jukebox.
         stop-playing: func();
+        /// Starts the record. The sound and the `generic-game-event` follow after the guest call
+        /// returns, in call order with the other calls of the jukebox.
         start-playing: func(length-in-ticks: u64);
     }
 
@@ -5867,9 +5880,15 @@ interface event {
         player: player,
         /// The death message to be broadcasted.
         death-message: text-component,
-        /// The amount of experience dropped by the player.
+        /// The experience that the player drops. It starts with what this death drops without a
+        /// handler: 0 when the player keeps its inventory or is a spectator.
+        ///
+        /// The player drops the value that all handlers leave. `LivingExperienceDropEvent` follows with
+        /// that value. A value equal to the start value counts as not set: the drop then follows the
+        /// levels and `keep_inventory` after the handlers. A player that keeps its inventory drops
+        /// none, so no experience exists twice.
         dropped-exp: s32,
-        /// Whether the player keeps their inventory upon death.
+        /// Whether the player keeps their inventory upon death. It starts as the game rule.
         keep-inventory: bool,
         cancelled: bool
     }
@@ -6072,6 +6091,9 @@ interface event {
     }
 
     /// An event that occurs when a player consumes an item (food, potion, etc.).
+    ///
+    /// It fires when the use finishes, before the effects and before the stack changes. A cancel ends
+    /// the use and changes nothing.
     record player-item-consume-event {
         /// The player consuming the item.
         player: player,
@@ -9918,11 +9940,15 @@ interface inventory {
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
         get-item: func(slot: u32) -> option<item-stack>;
-        /// Sets the item in the specified slot index.
+        /// Sets the item in the specified slot index at once. For the inventory of a jukebox, the
+        /// events follow after the guest call returns, as for `set-stack` of its container.
         set-item: async func(slot: u32, item: option<item-stack>);
-        /// Removes and returns the item in the specified slot index.
+        /// Removes and returns the item in the specified slot index, in one step: no hopper and no
+        /// player takes it too. Outside an event handler or a command, take an item with this
+        /// function: an item from `get-item` can be old when the plugin writes it back.
         remove-item: async func(slot: u32) -> option<item-stack>;
-        /// Clears all items from this inventory.
+        /// Clears all items from this inventory at once. For the inventory of a jukebox, the events
+        /// follow as for `set-item`.
         clear: async func();
         /// Returns all items in this inventory as a list of slots.
         get-all-items: func() -> list<option<item-stack>>;
@@ -20577,6 +20603,8 @@ interface %world {
         get-scoreboard-tags: func() -> list<string>;
         /// Returns whether this entity carries the specified scoreboard tag.
         has-scoreboard-tag: func(tag: string) -> bool;
+        /// Removes this entity from its world at once. The `entity-leave-level-event` follows after the
+        /// guest call returns, so that a Wasm handler can run.
         remove: func();
         /// Performs a raycast from the entity's eye position in its looking direction.
         raycast: func(max-distance: f64, fluid-handling: bool) -> option<raycast-result>;
@@ -20638,8 +20666,9 @@ interface %world {
         load-chunk: async func(x: s32, z: s32, generate: bool) -> option<chunk>;
         /// Asynchronously loads or generates the chunk at the specified chunk coordinates.
         get-chunk-at-async: async func(x: s32, z: s32) -> chunk;
-        /// Deletes an unloaded chunk at the specified chunk coordinates from region storage on disk.
-        /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+        /// Deletes an unloaded chunk at the specified chunk coordinates with its entities. A load
+        /// finds it missing at once, and the files change with the next save of the server.
+        /// Returns `false` if the chunk is currently loaded or does not exist.
         delete-chunk: async func(x: s32, z: s32) -> bool;
         /// Returns whether the chunk at the specified chunk coordinates is marked as force-loaded.
         is-chunk-force-loaded: func(x: s32, z: s32) -> bool;
@@ -20788,8 +20817,10 @@ interface %world {
         get-block-entity: func(pos: block-pos) -> option<block-entity-type>;
         /// Returns the raw NBT bytes of the block entity at the given position, if any.
         get-block-entity-nbt: func(pos: block-pos) -> option<list<u8>>;
-        /// Restores a block entity from raw NBT bytes at the given position.
+        /// Restores a block entity from raw NBT bytes at the given position, at once.
         /// The NBT must contain a valid "id" field (e.g. "minecraft:chest").
+        /// When this guest call read the data at `pos` with `get-block-entity-nbt` before, and an
+        /// item moved since then, this returns an error and changes nothing: read them again.
         set-block-entity-nbt: func(pos: block-pos, nbt-data: list<u8>) -> result<_, string>;
         /// Returns the name of this world (e.g. `"world"`, `"world_nether"`, `"arena_1"`).
         get-name: func() -> string;
@@ -21099,6 +21130,8 @@ interface %world {
         get-mob-data: func() -> mob-data;
         /// Sets the specialized mob-specific data for this mob.
         /// Returns false if the provided data variant is incompatible with this mob.
+        /// The data change at once. The peek sound and game event of a shulker follow after the guest
+        /// call returns, so that a Wasm handler of them can run.
         set-mob-data: func(data: mob-data) -> bool;
         /// Sets the number of freeze ticks on this entity (0 to 140).
         set-freeze-ticks: func(ticks: s32);

@@ -18,7 +18,13 @@ use pumpkin_data::{item_stack::ItemStack, potion::Effect};
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
-    events::{CleanupEvent, ToFromWasmEvent, neoforge_support::*},
+    events::{
+        CleanupEvent, ToFromWasmEvent,
+        neoforge_support::{
+            add, add_item_stack, discard, from_wasm_position, to_wasm_block_position, to_wasm_hand,
+            to_wasm_position, to_wit_damage_type, to_wit_equipment_slot,
+        },
+    },
     pumpkin::plugin::neoforge_events::{
         BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
         DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,

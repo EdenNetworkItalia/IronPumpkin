@@ -22,7 +22,11 @@ use crate::{
     events::{
         CleanupEvent, ToFromWasmEvent,
         neoforge_living::{discard_damage_source, to_wasm_damage_source},
-        neoforge_support::*,
+        neoforge_support::{
+            add, add_item_stack, discard, from_wit_attribute, from_wit_enchantment,
+            from_wit_item_operation, take_item_stack, to_data_slot, to_wasm_block_position,
+            to_wit_attribute, to_wit_enchantment, to_wit_item_operation, to_wit_slot,
+        },
     },
     pumpkin::plugin::{
         attributes::AttributeModifier as WitAttributeModifier,

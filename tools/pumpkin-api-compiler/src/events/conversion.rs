@@ -557,8 +557,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             }
         });
     }
+    // The owned copy of a getter is not needed for each type.
+    let copies = (!event.core.accessors.is_empty())
+        .then(|| quote!(#[allow(clippy::implicit_clone, clippy::redundant_clone)]));
     Ok(quote! {
         #(#extensions)*
+        #copies
         impl ToFromWasmEvent for #payload {
             type Wit = pumpkin::plugin::event::#record;
             fn to_wasm_event(&self, #state: &mut PluginHostState) -> wasmtime::Result<Self::Wit> {

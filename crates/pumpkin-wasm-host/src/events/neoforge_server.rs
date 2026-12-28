@@ -13,7 +13,7 @@ use pumpkin_core::plugin::{
 };
 
 use crate::{
-    events::neoforge_support::*,
+    events::neoforge_support::{add, to_wit_permission_level},
     pumpkin::plugin::neoforge_events::{
         CommandEventData, LootTableLoadEventData, OnDatapackSyncEventData,
         PermissionsChangedEventData, PlayerNegotiationEventData,

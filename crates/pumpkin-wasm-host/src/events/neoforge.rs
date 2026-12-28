@@ -37,7 +37,14 @@ use pumpkin_data::{
 };
 
 use crate::{
-    events::{CleanupEvent, EventExtension, ToFromWasmEvent, neoforge_support::*},
+    events::{
+        CleanupEvent, EventExtension, ToFromWasmEvent,
+        neoforge_support::{
+            add, add_item_stack, discard, from_wasm_block_position, from_wasm_position,
+            take_item_stack, to_wasm_block_position, to_wasm_hand, to_wasm_position,
+            to_wit_block_direction, to_wit_game_rule, to_wit_game_rule_value,
+        },
+    },
     pumpkin::plugin::neoforge_events::{
         BlockBreakDetails, BlockEventBlockToolModificationEventData,
         BlockEventEntityPlaceEventData, BlockEventFarmlandTrampleEventData, BlockMultiPlaceDetails,
