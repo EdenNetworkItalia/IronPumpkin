@@ -81,7 +81,7 @@ pub(super) fn add<T: FromResource>(
     state: &mut PluginHostState,
     item: T::Internal,
 ) -> wasmtime::Result<Resource<T>> {
-    Ok(state.add(item)?)
+    state.add(item)
 }
 
 pub(super) fn add_item_stack(

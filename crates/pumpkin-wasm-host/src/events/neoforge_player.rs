@@ -34,7 +34,10 @@ use crate::{
             from_wasm_interaction_result, from_wasm_tri_state, to_wasm_interaction_result,
             to_wasm_tri_state,
         },
-        neoforge_support::*,
+        neoforge_support::{
+            add, add_item_stack, discard, take_item_stack, to_wasm_block_position, to_wasm_hand,
+            to_wit_enchantment,
+        },
     },
     pumpkin::plugin::{
         item_stack::EnchantmentValue,

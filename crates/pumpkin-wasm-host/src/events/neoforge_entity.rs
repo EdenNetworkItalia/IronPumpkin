@@ -20,7 +20,14 @@ use pumpkin_core::{
 };
 
 use crate::{
-    events::{CleanupEvent, ToFromWasmEvent, neoforge_support::*, to_wasm_entity_type},
+    events::{
+        CleanupEvent, ToFromWasmEvent,
+        neoforge_support::{
+            add, discard, from_wasm_position, to_wasm_block_position, to_wasm_position,
+            to_wit_block_direction, to_wit_damage_type,
+        },
+        to_wasm_entity_type,
+    },
     pumpkin::plugin::neoforge_events::{
         EndermanAngerEventData, EntityEventEnteringSectionData, EntityEventEntityConstructingData,
         EntityInvulnerabilityCheckEventData, EntityLeaveLevelEventData, EntityMobGriefingEventData,
