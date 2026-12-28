@@ -707,6 +707,9 @@ async fn a_leave_waits_for_a_late_tick() -> TestResult {
     player
         .inventory()
         .set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    player
+        .inventory()
+        .set_stack(1, ItemStack::new(5, &Item::EMERALD));
     server.save_all().await?;
     let online = server.online_profiles.claim(id).ok_or("no claim")?;
     let (end, ends) = std::sync::mpsc::channel::<()>();
@@ -739,6 +742,8 @@ async fn a_leave_waits_for_a_late_tick() -> TestResult {
     drop(end);
     leaving.await?;
     let taken = ticker.join().unwrap();
+    // The state of the leave has it.
+    let taken_later = player.inventory().remove_stack(1).item_count;
     server.save_all().await?;
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
     let file = server
@@ -752,7 +757,9 @@ async fn a_leave_waits_for_a_late_tick() -> TestResult {
         "(waits, joined) in the tick"
     );
     assert_eq!(copies, (1, 0), "(file, chunk)");
-    assert!(!format!("{file:?}").contains("diamond"), "{taken} taken");
+    let file = format!("{file:?}");
+    assert!(!file.contains("diamond"), "{taken} taken");
+    assert!(taken_later == 0 && file.contains("emerald"));
     Ok(())
 }
 

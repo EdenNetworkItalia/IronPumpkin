@@ -4,6 +4,9 @@ use super::*;
 use crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
 use crate::plugin::api::events::level::entity::EntityLeaveLevelEvent;
 use crate::server::ironpumpkin::survives;
+use pumpkin_util::PermissionLvl;
+use pumpkin_util::text::TextComponent;
+use tokio::io::AsyncReadExt;
 
 /// Holds the first event until the test releases it.
 struct HoldsFirst {
@@ -574,5 +577,71 @@ async fn a_save_that_ends_at_the_players_keeps_every_change() -> TestResult {
     assert_eq!(before, (1, 1, 0, Some(NbtTag::Int(1)), false, 1));
     assert_eq!(after_failure, before);
     assert_eq!(after_next, (2, 2, 3, Some(NbtTag::Int(2)), true, 2));
+    Ok(())
+}
+
+/// Two files of players and one of the world stay blocked over some autosaves. An operator hears of
+/// each one once, and once more when it writes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_hears_once_of_a_blocked_file() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let (operator, mut peer) = test_support::java_sound_recipient(&server, &world, "Operator")?;
+    operator.permission_lvl.store(PermissionLvl::Four);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let reader = tokio::spawn({
+        let sent = sent.clone();
+        async move {
+            let mut bytes = vec![0; 65536];
+            while let Ok(read @ 1..) = peer.read(&mut bytes).await {
+                sent.lock().unwrap().extend_from_slice(&bytes[..read]);
+            }
+        }
+    });
+    let count = |text: &str| {
+        let sent = sent.lock().unwrap();
+        String::from_utf8_lossy(&sent).matches(text).count()
+    };
+    let mut players = Vec::new();
+    for name in ["First", "Second"] {
+        players.push(test_support::java_sound_recipient(&server, &world, name)?);
+    }
+    let ids = [0, 1].map(|index: usize| players[index].0.gameprofile.id);
+    server.save_all().await?;
+
+    let first = block_file(&server, ids[0])?;
+    let region = world.level.level_folder.entities_folder.join("r.0.0.mca");
+    std::fs::create_dir(&region)?;
+    assert!(world.spawn_entity(entity(&world, &EntityType::COW)));
+    server.run_autosave().await;
+    let second = block_file(&server, ids[1])?;
+    for _ in 0..3 {
+        server.run_autosave().await;
+    }
+    first()?;
+    for _ in 0..2 {
+        server.run_autosave().await;
+    }
+    second()?;
+    std::fs::remove_dir(&region)?;
+    server.run_autosave().await;
+    operator.send_system_message(&TextComponent::text("the end"));
+    wait_until("the operator has all messages", || count("the end") == 1).await;
+    let heard = ids.map(|id| {
+        let blocked = count(&format!("The server cannot save the data of {id}"));
+        (
+            blocked,
+            count(&format!("The server saves the data of {id} again")),
+        )
+    });
+    let of_the_world = (
+        count("The server cannot save the world in"),
+        count("The server saves the world in"),
+    );
+    let of_all = (count("The server cannot save"), count("The server saves"));
+    server.shutdown().await;
+    reader.abort();
+    assert_eq!(heard, [(1, 1); 2], "(blocked, writes again)");
+    assert_eq!(of_the_world, (1, 1));
+    assert_eq!(of_all, (3, 3));
     Ok(())
 }

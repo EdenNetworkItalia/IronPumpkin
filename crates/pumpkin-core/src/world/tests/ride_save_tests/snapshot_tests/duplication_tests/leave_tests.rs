@@ -1,7 +1,9 @@
 //! Leaves and unloads, and the paths on which an item reaches a player without a use of its chunk.
 
 use super::*;
-use crate::plugin::api::events::entity::entity_death::PlayerDeathEvent;
+use crate::plugin::api::events::entity::{
+    entity_death::PlayerDeathEvent, entity_mount::EntityMountEvent,
+};
 use pumpkin_inventory::Clearable;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
@@ -162,9 +164,13 @@ impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
     }
 }
 
-/// `/kill` of another player while the killed one leaves. Returns the diamonds of the file and of
-/// the ground, and the health in the file.
-async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f32)> {
+/// `/kill` of another player while the killed one leaves. With `is_broken`, a mod cannot write the
+/// player at its leave. Returns the diamonds of the file and of the ground, and the health in the
+/// file.
+async fn killed_beside_its_leave(
+    hold: Duration,
+    is_broken: bool,
+) -> Counted<([(i32, i32); 2], f32)> {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Killed")?;
     player.get_entity().set_pos(POS);
@@ -186,8 +192,10 @@ async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f3
         }
     });
     has_started.await?;
+    fault_tests::break_entity(is_broken.then_some(player.get_entity().entity_uuid));
     leave(&server, &player).await;
     kill.await?;
+    fault_tests::break_entity(None);
     let copies = file_and_ground(&folder, &server, &player).await?;
     let data = server
         .player_data_storage
@@ -201,7 +209,7 @@ async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f3
 /// next save finds the items of the save before the hit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_ends_before_the_leave() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(Duration::from_secs(1)).await?;
+    let (copies, health) = killed_beside_its_leave(Duration::from_secs(1), false).await?;
     assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
     assert!(health <= 0.0, "{health}");
     Ok(())
@@ -211,7 +219,17 @@ async fn a_death_ends_before_the_leave() -> TestResult {
 /// player, so the player that kept its items is not dead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(DEADLINE).await?;
+    let (copies, health) = killed_beside_its_leave(DEADLINE, false).await?;
+    assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
+    assert!(health > 0.0, "{health}");
+    Ok(())
+}
+
+/// The same, and a mod breaks the first copy of the player. The death has ended when the next save
+/// makes another one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_beside_a_leave_that_a_mod_breaks_takes_nothing() -> TestResult {
+    let (copies, health) = killed_beside_its_leave(Duration::from_secs(5), true).await?;
     assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
     assert!(health > 0.0, "{health}");
     Ok(())
@@ -320,5 +338,207 @@ async fn a_save_without_a_ticker_waits_for_the_call_between_two_ticks() -> TestR
     moved.await??;
     server.shutdown().await;
     assert_eq!(copies, [(0, 5); 2], "(player file, chest)");
+    Ok(())
+}
+
+/// The players leave after the last tick of a stop, while the tasks of the plugins still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_without_a_ticker_waits_for_the_call_between_two_ticks() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Mover")?;
+    let chest = chest_at(&world, AT);
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    let (copied, is_copied) = oneshot::channel();
+    let moved = tokio::task::spawn_blocking({
+        let (server, player) = (server.clone(), player.clone());
+        move || {
+            let _runtime = server.runtime.enter();
+            server.run_between_ticks_blocking(|| {
+                chest.set_stack(0, player.inventory().get_stack(0));
+                chest.mark_dirty();
+                let _ = copied.send(());
+                std::thread::sleep(Duration::from_millis(500));
+                player.inventory().remove_stack(0);
+            })
+        }
+    });
+    is_copied.await?;
+    leave(&server, &player).await;
+    let copies = file_and_chest(&folder, &server, &player).await?;
+    moved.await??;
+    server.shutdown().await;
+    assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chest)");
+    Ok(())
+}
+
+/// What can be taken out of a session: the stacks of its inventory and of its ender chest, and the
+/// parrots that it put into the world.
+fn taken_out_of(world: &Arc<World>, player: &Arc<Player>) -> (u8, u8, usize) {
+    let stack = player.inventory().remove_stack(0).item_count;
+    let stored = player.ender_chest_inventory().remove_stack(0).item_count;
+    world.level_time.lock().unwrap().world_age += 100;
+    player.release_shoulders();
+    let entities = world.entities.load();
+    let parrots = entities
+        .iter()
+        .filter(|entity| entity.get_entity().entity_type == &EntityType::PARROT);
+    (stack, stored, parrots.count())
+}
+
+/// A mod breaks the leave of a player, so a login is refused. What the last session holds stays
+/// closed, also after the next one has its own copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_login_opens_nothing_of_the_last_session() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+    player.get_entity().set_pos(POS);
+    player.get_entity().on_ground.store(true, Ordering::Relaxed);
+    player.inventory().set_stack(0, diamonds(5));
+    player.ender_chest_inventory().set_stack(0, diamonds(3));
+    let mut parrot = NbtCompound::new();
+    parrot.put_string("id", "minecraft:parrot".to_string());
+    assert!(player.accept_shoulder_parrot(parrot));
+    let (client, profile) = (player.client.clone(), player.gameprofile.clone());
+
+    fault_tests::break_entity(Some(player.get_entity().entity_uuid));
+    leave(&server, &player).await;
+    let after_the_leave = taken_out_of(&world, &player);
+    let refused = server.disconnect_all_players_with_profile(profile.id).await;
+    let after_the_login = taken_out_of(&world, &player);
+    fault_tests::break_entity(None);
+    let accepted = server.disconnect_all_players_with_profile(profile.id).await;
+    let (joined, _, online) = server
+        .add_player(client, profile, None)
+        .ok_or("the player did not join")?;
+    let after_the_join = taken_out_of(&world, &player);
+    let of_the_next = taken_out_of(&world, &joined);
+    drop(online);
+    server.shutdown().await;
+    assert!(refused.is_some() && accepted.is_none());
+    assert_eq!(
+        [after_the_leave, after_the_login, after_the_join],
+        [(0, 0, 0); 3],
+        "(stack, ender chest, parrots) of the last session"
+    );
+    assert_eq!(of_the_next, (5, 3, 1));
+    Ok(())
+}
+
+/// Takes the first stack out of the vehicle that the player enters.
+struct TakesOnMount(Arc<World>, Mutex<Option<u8>>);
+
+impl EventRwHandler<EntityMountEvent> for TakesOnMount {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        let vehicle = self.0.get_entity_by_id(event.mount_id);
+        let chest = vehicle.and_then(|vehicle| vehicle.get_container_inventory());
+        *self.1.lock().unwrap() = chest.map(|chest| chest.remove_stack(0).item_count);
+        Box::pin(async {})
+    }
+}
+
+/// A live boat, and its chest with 5 diamonds.
+fn chest_boat(world: &Arc<World>) -> Option<(Arc<dyn EntityBase>, Arc<dyn Inventory>)> {
+    let boat = entity(world, &EntityType::OAK_CHEST_BOAT);
+    assert!(world.spawn_entity(boat.clone()));
+    let chest = boat.get_container_inventory()?;
+    chest.set_stack(0, diamonds(5));
+    Some((boat, chest))
+}
+
+/// A mod can hold the chest of a boat. The chest is closed while the data of the rider have its
+/// items: from the leave until the join has ended. The boat of a player that a mod cannot write stays
+/// in the world, with an open chest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_chest_of_a_ride_is_closed_while_the_player_data_have_it() -> TestResult {
+    for is_broken in [false, true] {
+        let (_folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        player.get_entity().set_pos(POS);
+        let (boat, chest) = chest_boat(&world).ok_or("no chest")?;
+        assert!(
+            boat.get_entity()
+                .add_passenger(boat.clone(), player.clone())
+        );
+        let uuid = boat.get_entity().entity_uuid;
+        fault_tests::break_entity(is_broken.then_some(player.get_entity().entity_uuid));
+        leave(&server, &player).await;
+        fault_tests::break_entity(None);
+        let taken = chest.remove_stack(0).item_count;
+        let live = live_copies(&world, uuid);
+        if is_broken {
+            server.shutdown().await;
+            assert_eq!(
+                (taken, live),
+                (5, 1),
+                "(taken, live boats), the mod is broken"
+            );
+            continue;
+        }
+
+        let handler = Arc::new(TakesOnMount(world.clone(), Mutex::new(None)));
+        server
+            .plugin_manager
+            .register_blocking::<EntityMountEvent, _>(handler.clone(), EventPriority::Normal, None);
+        let (client, profile) = (player.client.clone(), player.gameprofile.clone());
+        let (joined, _, online) = server
+            .add_player(client, profile, None)
+            .ok_or("the player did not join")?;
+        world.announce_player_join(&joined, &server).await;
+        let in_the_join = *handler.1.lock().unwrap();
+        let boat = joined.get_entity().get_vehicle().ok_or("no boat")?;
+        let chest = boat.get_container_inventory().ok_or("no chest")?;
+        let after_the_join = chest.remove_stack(0).item_count;
+        drop(online);
+        server.shutdown().await;
+        assert_eq!((taken, live), (0, 0), "(taken, live boats)");
+        assert_eq!((in_the_join, after_the_join), (Some(0), 5));
+    }
+    Ok(())
+}
+
+/// The same for a boat that unloads with its chunk. It stays when a mod cannot write it, and when
+/// something removes another entity in each try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_chest_of_an_unloaded_boat_is_closed() -> TestResult {
+    for (is_broken, is_disturbed) in [(false, false), (true, false), (false, true)] {
+        let (_folder, server, world) = started(&[HERE]).await?;
+        let (boat, chest) = chest_boat(&world).ok_or("no chest")?;
+        fault_tests::break_entity(is_broken.then_some(boat.get_entity().entity_uuid));
+        if is_disturbed {
+            let cows: Vec<_> = (0..3).map(|_| entity(&world, &EntityType::COW)).collect();
+            // The last entity of the list, so the records of the others are written.
+            let last = entity(&world, &EntityType::PIG);
+            for entity in cows.iter().chain([&last]) {
+                assert!(world.spawn_entity(entity.clone()));
+            }
+            let last = last.get_entity().entity_uuid;
+            let (mut cows, there) = (cows.into_iter(), world.clone());
+            fault_tests::on_write(Some(Box::new(move |entity| {
+                if entity.entity_uuid == last
+                    && let Some(cow) = cows.next()
+                {
+                    assert!(there.discard_entity(cow.as_ref()));
+                }
+            })));
+        }
+        let chunks = std::iter::once(HERE).collect();
+        server.saves.unload(&world, chunks).await;
+        fault_tests::break_entity(None);
+        fault_tests::on_write(None);
+        let taken = chest.remove_stack(0).item_count;
+        let live = live_copies(&world, boat.get_entity().entity_uuid);
+        server.shutdown().await;
+        let stays = is_broken || is_disturbed;
+        assert_eq!(
+            (taken, live),
+            if stays { (5, 1) } else { (0, 0) },
+            "(taken, live boats), broken: {is_broken}, disturbed: {is_disturbed}"
+        );
+    }
     Ok(())
 }

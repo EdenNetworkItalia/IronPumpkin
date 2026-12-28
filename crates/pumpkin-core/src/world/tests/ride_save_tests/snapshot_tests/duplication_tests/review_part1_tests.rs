@@ -533,3 +533,28 @@ async fn the_stop_writes_the_rest_after_a_panic() -> TestResult {
     }
     Ok(())
 }
+
+/// The unload of a world finds a player and stops. The entities that come in meanwhile are not lost:
+/// a stack that a player throws, or the ride of a player that joins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_world_that_does_not_close_refuses_no_entity() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Stays")?;
+    go_away(&player);
+    let spawns = tokio::task::spawn_blocking({
+        let (server, world) = (server.clone(), world.clone());
+        move || {
+            let _runtime = server.runtime.enter();
+            (0..2000).all(|_| world.spawn_entity(entity(&world, &EntityType::COW)))
+        }
+    });
+    let mut tries = 0;
+    while !spawns.is_finished() {
+        assert!(server.saves.close_world(&server, &world).await.is_err());
+        tries += 1;
+    }
+    let have_entered = spawns.await?;
+    server.shutdown().await;
+    assert!(have_entered, "an entity is lost, {tries} tries to close");
+    Ok(())
+}
