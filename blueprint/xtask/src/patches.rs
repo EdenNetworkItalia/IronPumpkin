@@ -160,7 +160,14 @@ fn touched_files(checkout: &Path, patch: &Path) -> Result<Vec<String>, String> {
 
 fn git_apply(checkout: &Path, patch: &Path) -> Result<(), String> {
     let output = Command::new("git")
-        .arg("apply")
+        // The git config of the user must not loosen the check.
+        .args([
+            "-c",
+            "apply.ignoreWhitespace=no",
+            "-c",
+            "apply.whitespace=nowarn",
+            "apply",
+        ])
         .arg(patch)
         .current_dir(checkout)
         // `conflict_message` parses the English messages of `git apply`.
@@ -318,6 +325,55 @@ mod tests {
     }
 
     #[test]
+    fn the_git_config_does_not_loosen_the_whitespace_check() {
+        let scratch = Scratch::new("whitespace");
+        fs::write(scratch.checkout().join("src/lib.rs"), "one\n two\nthree\n").unwrap();
+        let status = Command::new("git")
+            .args(["config", "apply.ignoreWhitespace", "change"])
+            .current_dir(scratch.checkout())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let patched = scratch.add_mod(
+            "a-mod",
+            COMMIT,
+            &[("edit", &line_two_patch("src/lib.rs", "TWO"), true)],
+        );
+        let error = apply_all(&scratch.checkout(), COMMIT, false, &[patched]).unwrap_err();
+        assert!(error.contains("does not apply to `src/lib.rs`"), "{error}");
+    }
+
+    #[test]
+    fn a_patch_without_a_commit_names_the_mod_and_the_patch() {
+        let scratch = Scratch::new("no-commit");
+        let mut patched = scratch.add_mod(
+            "a-mod",
+            COMMIT,
+            &[("edit", &line_two_patch("src/lib.rs", "TWO"), true)],
+        );
+        patched.commit = None;
+        let error = apply_all(&scratch.checkout(), COMMIT, true, &[patched]).unwrap_err();
+        for part in ["`a-mod`", "`patches/edit.patch`", "commit"] {
+            assert!(error.contains(part), "{part} missing: {error}");
+        }
+    }
+
+    #[test]
+    fn mods_apply_in_the_byte_order_of_their_names() {
+        let scratch = Scratch::new("byte-order");
+        let mods = ["hello_mod", "hello-mod"].map(|id| {
+            scratch.add_mod(
+                id,
+                COMMIT,
+                &[("edit", &line_two_patch("src/lib.rs", id), true)],
+            )
+        });
+        let error = apply_all(&scratch.checkout(), COMMIT, false, &mods).unwrap_err();
+        assert!(error.starts_with("mod `hello_mod`"), "{error}");
+        assert!(error.contains("mod `hello-mod` patches"), "{error}");
+    }
+
+    #[test]
     fn drift_fails_unless_allowed() {
         let scratch = Scratch::new("drift");
         let drifted = scratch.add_mod(
@@ -367,6 +423,9 @@ mod tests {
             );
             let error = apply_all(&scratch.checkout(), COMMIT, false, &[patched]).unwrap_err();
             assert!(error.contains(&format!("`{id}`")), "{error}");
+            assert!(error.contains("`patches/edit.patch`"), "{error}");
+            let file = if justified { path } else { "patches/edit.md" };
+            assert!(error.contains(&format!("`{file}`")), "{error}");
         }
     }
 
