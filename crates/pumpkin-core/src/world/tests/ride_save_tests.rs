@@ -1406,6 +1406,12 @@ async fn an_unreadable_entity_chunk_is_not_overwritten_by_an_empty_one() -> Test
 
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    // An animal of the generation in the chunk would replace the record, after its copy.
+    world.level_info.rcu(|info| {
+        let mut info = (**info).clone();
+        info.game_rules.spawn_mobs = false;
+        info
+    });
     load_test_chunks(&world, &[HERE]);
     world.level.wait_for_tasks().await;
     let live = live_copies(&world, uuid);
