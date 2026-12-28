@@ -143,7 +143,7 @@ impl ReadyFile {
         match second.and_then(|second| put_second(&path, replace, second)) {
             Ok(()) => Ok(Some(format!(
                 "Failed to write {}: {own}. Its content is in the folder {FOLDER} beside it, and is read \
-                 from there",
+                 from there. Delete that folder before you copy a backup over the world",
                 path.display()
             ))),
             Err(second) => Err(no_place(&path, own, second)),
