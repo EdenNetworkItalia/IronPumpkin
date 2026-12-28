@@ -1887,6 +1887,7 @@ fn activate_heart_chunk(world: &Arc<super::World>, chunk_pos: Vector2<i32>) {
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one scenario")]
 async fn reloaded_heart_retry_runs_without_another_neighbor_update()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support::load_entities;
