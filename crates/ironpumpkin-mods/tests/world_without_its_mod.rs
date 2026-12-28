@@ -638,11 +638,10 @@ fn verify_player(run: &Run) {
         player.get_stat(StatisticCategory::Used, i32::from(item(MACHINE).id)),
         2
     );
-    {
-        let scoreboard = run.server.scoreboard.lock().unwrap();
-        assert_eq!(scoreboard.get_score_value(KEEPER, "gems"), Some(7));
-        assert_eq!(scoreboard.get_score_value(KEEPER, "machines"), Some(3));
-    }
+    let scoreboard = run.server.scoreboard.lock().unwrap();
+    assert_eq!(scoreboard.get_score_value(KEEPER, "gems"), Some(7));
+    assert_eq!(scoreboard.get_score_value(KEEPER, "machines"), Some(3));
+    drop(scoreboard);
     let storage = run.server.command_storage.lock().unwrap();
     assert_eq!(
         storage
@@ -764,7 +763,7 @@ fn dump_region<R: RegionFile>(path: &Path, name: &str, dump: &mut NbtCompound) {
     let x: i32 = parts.nth(1).unwrap().parse().unwrap();
     let z: i32 = parts.next().unwrap().parse().unwrap();
     let region = R::open(path, Vector2::new(x, z)).unwrap();
-    for index in 0..1024_i32 {
+    for index in 0..1024i32 {
         let Some(raw) = region.read_chunk(usize::try_from(index).unwrap()).unwrap() else {
             continue;
         };
@@ -849,7 +848,7 @@ fn unpack(container: &NbtCompound, len: usize, min_bits: u32) -> NbtTag {
     if let [only] = palette.as_slice() {
         return NbtTag::String(only.as_str().into());
     }
-    let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(min_bits) as usize;
+    let bits = (palette.len() - 1).bit_width().max(min_bits) as usize;
     let data = container.get_long_array("data").unwrap();
     let values = (0..len)
         .map(|index| {
@@ -889,7 +888,7 @@ fn unpack_sections(chunk: &mut NbtCompound) {
 fn drop_equipment_mirror(player: &mut NbtCompound) {
     let equipment = player.get_compound("equipment").unwrap().clone();
     for (name, slot) in [
-        ("feet", 100_i8),
+        ("feet", 100i8),
         ("legs", 101),
         ("chest", 102),
         ("head", 103),
@@ -1183,7 +1182,9 @@ fn comparable(dump: &NbtCompound) -> BTreeMap<String, NbtTag> {
                 unpack_sections(chunk);
             }
         }
-        if file.ends_with(".json")
+        if Path::new(&file)
+            .extension()
+            .is_some_and(|extension| extension == "json")
             && let NbtTag::String(text) = &value
         {
             value = json_tag(&serde_json::from_str(text).unwrap());
@@ -1254,7 +1255,7 @@ fn file_key<'a>(files: &'a BTreeMap<String, NbtTag>, part: &str) -> &'a str {
 
 /// Takes the vanilla changes of the start without the mod out of `after`.
 fn undo_vanilla_changes(after: &mut BTreeMap<String, NbtTag>) {
-    for (chunk, x) in [(0, 10_usize), (1, 2)] {
+    for (chunk, x) in [(0, 10usize), (1, 2)] {
         let key = file_key(
             after,
             &format!("/region/r.0.0.{}#{chunk},0", extension(after)),
@@ -1337,7 +1338,6 @@ fn extension(files: &BTreeMap<String, NbtTag>) -> &'static str {
 
 /// Reruns `test` in a child process for one start, and returns the files of the world.
 fn child(test: &str, format: &str, phase: &str, root: &Path) -> NbtCompound {
-    let started = Instant::now();
     let output = Command::new(std::env::current_exe().unwrap())
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env(PHASE, phase)
@@ -1348,7 +1348,6 @@ fn child(test: &str, format: &str, phase: &str, root: &Path) -> NbtCompound {
     let log = String::from_utf8_lossy(&output.stdout).into_owned()
         + &String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{phase} start failed:\n{log}");
-    println!("{format} {phase}: {:?}", started.elapsed());
     read_nbt(&std::fs::read(root.join(phase)).unwrap())
 }
 
