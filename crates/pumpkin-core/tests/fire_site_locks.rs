@@ -13,7 +13,7 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -361,6 +361,61 @@ fn the_equip_sound_of_a_creative_slot_set_plays_after_the_screen_handler_lock() 
             .unwrap();
     });
 
+    assert_eq!(*read.lock().unwrap(), [true]);
+}
+
+/// The power select sound of a beacon plays after the screen handler lock. A handler of the sound
+/// takes the lock of the open menu.
+#[test]
+fn the_power_select_sound_of_a_beacon_plays_after_the_screen_handler_lock() {
+    use pumpkin_core::{block::entities::beacon::BeaconBlockEntity, net::ClientPlatform};
+    use pumpkin_data::effect::StatusEffect;
+    use pumpkin_inventory::{
+        beacon_screen_handler::create_beacon_handler, screen_handler::ScreenHandler,
+    };
+    use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SSetBeacon};
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_800;
+    let pos = BlockPos::new(x, 100, 0);
+    place(&world, pos, &Block::BEACON);
+    let beacon = Arc::new(BeaconBlockEntity::new(pos));
+    world.add_block_entity(beacon.clone());
+    // The first tick completes the scan of the beam. Without a beam there is no sound.
+    beacon.tick(&world);
+    beacon.levels.store(1, Ordering::Relaxed);
+    let player = support::player("BeaconPower");
+    player.get_entity().set_pos(pos.up().to_centered_f64());
+    let menu = create_beacon_handler(1, player.inventory(), beacon.clone());
+    menu.get_behaviour().slots[0].set_stack(ItemStack::new(1, &Item::EMERALD));
+    *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
+    let read: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (record, reader) = (read.clone(), player.clone());
+    on::<PlayLevelSoundEventAtPosition, _>(move |event| {
+        if event.position.x == f64::from(x) + 0.5 {
+            let menu = reader.current_screen_handler.lock().unwrap().clone();
+            record.lock().unwrap().push(menu.try_lock().is_ok());
+        }
+    });
+
+    within_timeout(move || {
+        let ClientPlatform::Java(client) = player.client.as_ref() else {
+            return;
+        };
+        client.handle_set_beacon(
+            &player,
+            &SSetBeacon {
+                primary_effect: Some(VarInt(i32::from(StatusEffect::SPEED.id))),
+                secondary_effect: None,
+            },
+        );
+    });
+
+    assert_eq!(
+        beacon.primary_effect.load(Ordering::Relaxed),
+        i32::from(StatusEffect::SPEED.id)
+    );
     assert_eq!(*read.lock().unwrap(), [true]);
 }
 
