@@ -1,4 +1,7 @@
-#![expect(clippy::unwrap_used, reason = "a test fails on the first missing value")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails on the first missing value"
+)]
 
 use std::{any::Any, sync::Mutex as StdMutex};
 

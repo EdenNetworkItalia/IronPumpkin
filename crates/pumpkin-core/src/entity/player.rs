@@ -10649,7 +10649,7 @@ impl EntityBase for Player {
             self.experience_points.store(points, Ordering::Relaxed);
         } else {
             let (level, points) = experience::total_to_level_and_points(total_exp);
-            let progress = experience::progress_in_level(level, points);
+            let progress = experience::progress_in_level(points, level);
             self.experience_level.store(level, Ordering::Relaxed);
             self.experience_progress.store(progress);
             self.experience_points.store(points, Ordering::Relaxed);
