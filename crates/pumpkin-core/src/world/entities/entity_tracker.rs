@@ -863,7 +863,7 @@ impl TrackedEntity {
         })
     }
 
-    pub fn update_player(&self, player: &Arc<Player>, _world: &World) {
+    pub fn update_player(self: &Arc<Self>, player: &Arc<Player>, _world: &World) {
         if player.get_entity().entity_id == self.entity_id {
             return;
         }
@@ -892,7 +892,7 @@ impl TrackedEntity {
 
     #[expect(clippy::too_many_arguments)]
     fn update_player_in_view(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         player_pos: Vector3<f64>,
         player_vd: i32,
@@ -941,7 +941,7 @@ impl TrackedEntity {
         self.remove_player(player);
     }
 
-    pub fn update_players(&self, players: &[Arc<Player>], _world: &World) {
+    pub fn update_players(self: &Arc<Self>, players: &[Arc<Player>], _world: &World) {
         if players.is_empty() {
             return;
         }
@@ -981,7 +981,7 @@ impl TrackedEntity {
     }
 
     fn update_players_from_snapshots(
-        &self,
+        self: &Arc<Self>,
         snapshots: &[PlayerViewSnapshot<'_>],
         chunk_changed: bool,
     ) {
@@ -1019,8 +1019,19 @@ impl TrackedEntity {
         }
     }
 
-    pub fn add_pairing(&self, player: &Arc<Player>) {
-        if let Some(viewer) = self.insert_viewer(player) {
+    /// A guest call that defers the packets of the viewer defers the whole pairing: the bundle has
+    /// the state from the time when it is queued.
+    pub fn add_pairing(self: &Arc<Self>, player: &Arc<Player>) {
+        let Some(viewer) = self.insert_viewer(player) else {
+            return;
+        };
+        if let Some(call) = player.client.java().and_then(JavaClient::deferring_call) {
+            let tracked = self.clone();
+            call.defer(
+                "entity pairing",
+                Box::new(move || tracked.send_pairing(&viewer)),
+            );
+        } else {
             self.send_pairing(&viewer);
         }
     }
@@ -3023,12 +3034,12 @@ mod tests {
             player.get_entity().set_pos(home);
             player.get_entity().on_ground.store(true, Relaxed);
             let kind = player.get_entity().entity_type;
-            let tracked = TrackedEntity::new(
+            let tracked = Arc::new(TrackedEntity::new(
                 player.clone(),
                 kind.client_tracking_range,
                 kind.update_interval,
                 kind.track_deltas,
-            );
+            ));
             tracked.add_pairing(viewer);
             tracked
         });
@@ -3046,7 +3057,7 @@ mod tests {
             );
             assert_eq!(outcome, ClientMoveOutcome::Applied);
         };
-        let update = |tracked: &TrackedEntity| {
+        let update = |tracked: &Arc<TrackedEntity>| {
             for _ in 0..2 {
                 tracked.send_changes(&world);
             }

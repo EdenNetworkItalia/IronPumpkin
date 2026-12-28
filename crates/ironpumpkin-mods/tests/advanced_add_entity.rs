@@ -197,7 +197,7 @@ fn an_entity_with_spawn_data_sends_it_to_a_neoforge_client_that_tracks_it() {
     let (viewer, peer) = support::player_with_peer("SpawnDataViewer", neoforge_client());
     let entity = golem(true);
     let id = entity.get_entity().entity_id;
-    let tracked = TrackedEntity::new(entity, 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(entity, 10, 3, true));
 
     tracked.add_pairing(&viewer);
 
@@ -211,7 +211,7 @@ fn an_entity_with_spawn_data_sends_it_to_a_neoforge_client_that_tracks_it() {
 fn an_entity_without_spawn_data_sends_nothing() {
     let _serial = support::serial();
     let (viewer, peer) = support::player_with_peer("SpawnDataNone", neoforge_client());
-    let tracked = TrackedEntity::new(golem(false), 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(golem(false), 10, 3, true));
 
     tracked.add_pairing(&viewer);
 
@@ -222,7 +222,7 @@ fn an_entity_without_spawn_data_sends_nothing() {
 fn a_vanilla_client_gets_no_spawn_data() {
     let _serial = support::serial();
     let (viewer, peer) = support::player_with_peer("SpawnDataVanilla", NegotiatedState::default());
-    let tracked = TrackedEntity::new(golem(true), 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(golem(true), 10, 3, true));
 
     tracked.add_pairing(&viewer);
 
@@ -241,7 +241,7 @@ fn the_spawn_data_comes_between_the_spawn_packet_and_the_entity_data_once_per_pa
         .get_entity()
         .flags
         .store(1, std::sync::atomic::Ordering::Relaxed);
-    let tracked = TrackedEntity::new(entity, 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(entity, 10, 3, true));
 
     tracked.add_pairing(&viewer);
 

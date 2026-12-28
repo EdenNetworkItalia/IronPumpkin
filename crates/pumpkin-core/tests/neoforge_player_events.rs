@@ -1588,7 +1588,7 @@ fn one_event_per_fire_site_tracking_events() {
         }
     });
     let target_entity: Arc<dyn EntityBase> = target.clone();
-    let tracked = TrackedEntity::new(target_entity, 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(target_entity, 10, 3, true));
     let id = target.living_entity.entity.entity_id;
 
     tracked.add_pairing(&viewer);
