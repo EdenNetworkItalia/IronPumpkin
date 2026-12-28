@@ -1322,6 +1322,9 @@ interface java-packets {
   record c-swing-arm {
     entity-id: s32,
     off-hand: bool,
+    /// The network id of the animation type of the held item.
+    animation-type: s32,
+    duration: s32,
   }
   enum animation {
     swing-main-arm,
