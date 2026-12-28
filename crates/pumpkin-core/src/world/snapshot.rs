@@ -532,7 +532,7 @@ impl Saves {
                 data.put_compound("RootVehicle", root_vehicle);
             }
             if player.dies_with_items() {
-                // The respawn of a dead player clears its inventory.
+                // The respawn of a dead player clears its inventory and its experience.
                 data.put("Health", NbtTag::Float(1.0));
             }
             let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));

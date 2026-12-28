@@ -6232,6 +6232,7 @@ impl World {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
         }
+        player.inventory.end_death();
 
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);

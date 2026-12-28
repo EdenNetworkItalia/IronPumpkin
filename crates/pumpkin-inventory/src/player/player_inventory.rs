@@ -45,6 +45,7 @@ pub struct PlayerInventory {
     pub unread_slots: crate::UnreadSlots,
     /// See [`Self::freeze`].
     is_frozen: AtomicBool,
+    has_dropped: AtomicBool,
 }
 
 impl PlayerInventory {
@@ -72,6 +73,7 @@ impl PlayerInventory {
             entity_equipment,
             unread_slots: crate::UnreadSlots::default(),
             is_frozen: AtomicBool::new(false),
+            has_dropped: AtomicBool::new(false),
         }
     }
 
@@ -108,9 +110,10 @@ impl PlayerInventory {
         (!self.is_frozen.load(Ordering::SeqCst)).then_some(equipment)
     }
 
-    /// Takes the stacks of all slots, `None` after [`Self::freeze`].
+    /// Takes the stacks of all slots for the drops of a death, `None` after [`Self::freeze`].
     pub fn take_all(&self) -> Option<Vec<ItemStack>> {
         let mut main = self.main_to_change()?;
+        self.has_dropped.store(true, Ordering::SeqCst);
         let mut equipment = self
             .entity_equipment
             .lock()
@@ -121,6 +124,15 @@ impl PlayerInventory {
             .collect();
         stacks.extend(equipment.equipment.drain().map(|(_, stack)| stack));
         Some(stacks)
+    }
+
+    /// Whether a death took the stacks and no respawn came since.
+    pub fn has_dropped(&self) -> bool {
+        self.has_dropped.load(Ordering::SeqCst)
+    }
+
+    pub fn end_death(&self) {
+        self.has_dropped.store(false, Ordering::SeqCst);
     }
 
     /// Fast non-blocking count of an item across all main inventory slots.

@@ -162,13 +162,17 @@ impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
     }
 }
 
-/// `/kill` of another player while the killed one leaves. Returns the diamonds of the file and of
-/// the ground, and the health in the file.
-async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f32)> {
+/// `/kill` of another player while the killed one, with `held` and 30 levels, leaves. Returns the
+/// diamonds of the file and of the ground, and the health and the levels in the file.
+async fn killed_beside_its_leave(
+    hold: Duration,
+    held: ItemStack,
+) -> Counted<([(i32, i32); 2], f32, i32)> {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Killed")?;
     player.get_entity().set_pos(POS);
-    player.inventory().set_stack(0, diamonds(5));
+    player.inventory().set_stack(0, held);
+    player.set_experience(30, 0.0, 0);
     server.save_all().await?;
     let (started, has_started) = oneshot::channel();
     server
@@ -191,17 +195,18 @@ async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f3
     let copies = file_and_ground(&folder, &server, &player).await?;
     let data = server
         .player_data_storage
-        .load_data(&player.gameprofile.id)?;
-    let health = data.and_then(|data| data.get_float("Health"));
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
     server.shutdown().await;
-    Ok((copies, health.ok_or("no health")?))
+    let health = data.get_float("Health").ok_or("no health")?;
+    Ok((copies, health, data.get_int("XpLevel").ok_or("no level")?))
 }
 
 /// In vanilla the server thread runs the command first and then the disconnect. A crash before the
 /// next save finds the items of the save before the hit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_ends_before_the_leave() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(Duration::from_secs(1)).await?;
+    let (copies, health, _) = killed_beside_its_leave(Duration::from_secs(1), diamonds(5)).await?;
     assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
     assert!(health <= 0.0, "{health}");
     Ok(())
@@ -211,9 +216,19 @@ async fn a_death_ends_before_the_leave() -> TestResult {
 /// player, so the player that kept its items is not dead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(DEADLINE).await?;
+    let (copies, health, _) = killed_beside_its_leave(DEADLINE, diamonds(5)).await?;
     assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
     assert!(health > 0.0, "{health}");
+    Ok(())
+}
+
+/// The respawn of a dead player clears its experience too, and the death gave none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_that_does_not_end_before_the_leave_keeps_the_experience() -> TestResult {
+    let nothing = ItemStack::EMPTY.clone();
+    let (_, health, levels) = killed_beside_its_leave(DEADLINE, nothing).await?;
+    assert!(health > 0.0, "{health}");
+    assert_eq!(levels, 30);
     Ok(())
 }
 
