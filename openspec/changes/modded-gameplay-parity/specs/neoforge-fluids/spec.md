@@ -130,15 +130,26 @@ A fluid MAY declare a bucket item and a cauldron link. A fluid MAY have neither.
 - **THEN** the freeze succeeds
 
 ### Requirement: Shared flow code
-The block registry SHALL answer for a fluid id that is not generated with the behaviour that the content registry holds for that id, as it does for a mod block. The replace rule SHALL ask the fluid in the target position, with the state of that fluid, the world, the position, the incoming fluid and the direction. Status: planned (task 6.17).
+The replace rule SHALL ask the fluid in the target position, with the state of that fluid, the world, the position, the incoming fluid and the direction. The server SHALL ask it before the spread. After a refusal downward, the fluid SHALL spread to the sides, as in vanilla. Status: planned (task 6.17).
 
 #### Scenario: A fluid that is not water
 - **WHEN** a flowing fluid that is not water reaches a position with another fluid
 - **THEN** the rule of the fluid in that position decides
 
+#### Scenario: A refusal downward
+- **WHEN** the fluid below refuses the downward flow
+- **THEN** the flowing fluid spreads to the sides
+
 #### Scenario: Water and lava
 - **WHEN** the water and lava flow tests run
 - **THEN** they give the vanilla results
+
+### Requirement: Behaviour lookup of a mod fluid
+The block registry SHALL answer for a fluid id that is not generated with the behaviour that the content registry holds for that id, as it does for a mod block. Status: planned (task 6.18).
+
+#### Scenario: A mod fluid
+- **WHEN** a mod registers a behaviour for `examplemod:brine`
+- **THEN** the lookup by the id of that fluid gives this behaviour, and the lookups of water and lava give the vanilla behaviours
 
 ### Requirement: Flow
 A mod fluid SHALL flow, spread and decay as vanilla `FlowingFluid` does with the parameters of its behaviour. The server SHALL fire `CreateFluidSourceEvent` for each neighbour source, with the answer of `can_convert_to_source` as the vanilla result. Status: planned (task 6.19).
@@ -291,10 +302,6 @@ A fluid resource SHALL be a fluid with a data component patch, as `FluidResource
 - **WHEN** a tank holds `examplemod:potion_fluid` with the potion component `minecraft:swiftness`, and a pipe inserts the same fluid with the component `minecraft:healing`
 - **THEN** the tank refuses the insertion
 
-#### Scenario: Save and load
-- **WHEN** a tank with a component on its fluid saves and loads
-- **THEN** the resource has the same fluid and the same component
-
 #### Scenario: A name from a component
 - **WHEN** the `description` of a behaviour reads the potion component of the resource
 - **THEN** two resources with different potions have different names
@@ -302,6 +309,21 @@ A fluid resource SHALL be a fluid with a data component patch, as `FluidResource
 #### Scenario: A plain fluid
 - **WHEN** a mod makes a resource from `minecraft:water`
 - **THEN** its component patch is empty, and it equals each other plain water resource
+
+### Requirement: Saved fluid stacks
+The save of a fluid handler SHALL hold the fluid id, the amount and the components of each stack. A stack with an unknown fluid id SHALL stay in its index as an inactive record, and the next save SHALL write it back unchanged. A component that does not read SHALL stay in the save too. Status: planned (task 6.47).
+
+#### Scenario: Save and load
+- **WHEN** a tank with a component on its fluid saves and loads
+- **THEN** the resource has the same fluid and the same component
+
+#### Scenario: A fluid of an absent mod
+- **WHEN** a tank with 500 of `examplemod:brine` loads in a modpack without `examplemod`
+- **THEN** the tank gives no fluid and accepts no other fluid in that index, and the next save holds the same stack
+
+#### Scenario: A component that does not read
+- **WHEN** a tank loads a stack with a component of an absent mod
+- **THEN** the next save holds that component with the same content
 
 ### Requirement: Entity fluid trackers
 The entity fluid scan SHALL keep one tracker for each fluid that the entity touches, as `EntityFluidInteraction` does. A tracker SHALL hold the height, the flag for the eyes, and the current. A mod fluid SHALL NOT count as water or lava. The scan SHALL push the entity with `flow_scale` of each fluid whose `can_push_entity` is true. An entity that touches only vanilla fluids SHALL allocate nothing for mod fluids. Status: planned (task 6.21).

@@ -28,6 +28,17 @@ This requirement replaces the requirement "Open a menu of a mod menu type" of th
 - **WHEN** a mod opens a menu of a mod menu type for a `Display` connection
 - **THEN** the call fails with the `MenuError` variant and the open menu of the player does not change
 
+### Requirement: A mod menu is not the player inventory
+A click in a menu of a mod menu type SHALL NOT take the path of the player inventory screen. `InventoryOpenEvent` SHALL fire before the open packet, with the mod menu type id and without a window type. A cancel SHALL open no menu. Status: planned (task 6.5).
+
+#### Scenario: A click on slot 5
+- **WHEN** a player clicks slot 5 of a menu of a mod menu type
+- **THEN** the other players receive no equipment change
+
+#### Scenario: A cancelled open
+- **WHEN** a handler cancels `InventoryOpenEvent` for a mod menu type
+- **THEN** the client receives no open packet, and the player has no open menu
+
 ### Requirement: No layout limit for mod menu types
 The vanilla layout check of M4 SHALL apply to vanilla menu types only. Status: planned (task 6.5).
 
@@ -36,7 +47,7 @@ The vanilla layout check of M4 SHALL apply to vanilla menu types only. Status: p
 - **THEN** the open call does not fail with a layout error
 
 ### Requirement: Extra data
-The menu logic SHALL write the extra data in the method `write_client_side_data`, as `IMenuProviderExtension.writeClientSideData` does. Its default SHALL write nothing. `open_menu` SHALL NOT take extra data. The server SHALL call the method once per open, after it creates the menu and before it sends the open packet. Status: planned (task 6.5).
+The menu logic SHALL write the extra data in the method `write_client_side_data`, as `IMenuProviderExtension.writeClientSideData` does. Its default SHALL write nothing. `open_menu` SHALL NOT take extra data. The server SHALL call the method once per open, after it creates the menu and after `InventoryOpenEvent`, and before it sends the open packet. Status: planned (task 6.5).
 
 #### Scenario: Data of the new menu
 - **WHEN** the menu logic writes the value of a data slot of the menu

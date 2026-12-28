@@ -32,7 +32,7 @@ A serializer SHALL register a JSON decoder and a stream encoder. The decoder SHA
 - **THEN** the bytes equal the output of the stream codec of the NeoForge client half
 
 ### Requirement: One recipe snapshot
-The server SHALL hold the data pack recipes and a per-type index of the mod recipes in one immutable snapshot. `set_recipes` SHALL swap the snapshot in one step. A query SHALL see the old snapshot or the new one. The public API of `RecipeManager` SHALL stay the same. Status: planned (task 6.10).
+The server SHALL hold the data pack recipes, the plugin recipes and a per-type index of the mod recipes under one lock. `set_recipes` SHALL replace the data pack recipes, the mod recipes and the lookup index in one step. The plugin recipes and the recipe ids SHALL stay. A query SHALL see the old recipes or the new ones. The public API of `RecipeManager` SHALL stay the same. Status: planned (task 6.10).
 
 #### Scenario: A reload
 - **WHEN** a reload runs while a block entity queries

@@ -172,7 +172,7 @@ The server SHALL run the phases in the order of `BiomeModifier.Phase`: `BEFORE_E
 - **THEN** the feature of `zmod:a_ores` comes first in the list of the biome
 
 ### Requirement: Structure template palette keeps mod properties
-A structure template SHALL keep the block properties of a mod block when it parses and when it saves. A template block of a mod SHALL place with its state. Status: planned (task 6.8).
+A structure template SHALL keep the block properties of a mod block when it parses and when it saves. A template block of a mod SHALL place with its state. A rotation SHALL leave a property without a vanilla property kind unchanged. Status: planned (task 6.8).
 
 #### Scenario: A mod block in a template
 - **WHEN** a template palette holds a mod block with a property that has no vanilla property kind
