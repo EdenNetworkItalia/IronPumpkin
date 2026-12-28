@@ -1489,6 +1489,8 @@ impl Player {
     }
 
     /// Sets the player's permission level.
+    /// Returns normally and keeps the level when a handler of the permissions changed event cancels
+    /// the change.
     #[api(blocking)]
     pub fn set_permission_level(
         &self,
@@ -1553,6 +1555,8 @@ impl Player {
     }
 
     /// Gets the player's custom tab list name.
+    /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+    /// handler does not get it.
     #[must_use]
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
         native_handlers_only(|| self.0.get_tab_list_name())
@@ -1888,6 +1892,8 @@ impl Player {
     }
 
     /// Forces the sign text editor to open for the player at the specified sign block position.
+    /// The editor opens after the guest call returns, so that a handler of `player-open-sign-event`
+    /// can run.
     pub fn open_sign_editor(&self, pos: BlockPos, is_front_text: bool) {
         let player = Arc::clone(&self.0);
         guest::defer("player open-sign-editor", move || {
@@ -1902,6 +1908,9 @@ impl Player {
     }
 
     /// Sets the player's velocity / motion vector.
+    /// The velocity applies after the guest call returns, so that a handler of
+    /// `player-velocity-event` can run. A read in the same guest call may see the old or the new
+    /// value: work that reaches no Wasm handler runs at once.
     pub fn set_velocity(&self, velocity: Position) {
         let player = Arc::clone(&self.0);
         guest::defer("player set-velocity", move || {
@@ -1910,6 +1919,9 @@ impl Player {
     }
 
     /// Applies directional knockback impulse to the player.
+    /// The knockback applies after the guest call returns, so that a handler of
+    /// `entity-knockback-event` can run. A read in the same guest call may see the old or the new
+    /// value: work that reaches no Wasm handler runs at once.
     pub fn apply_knockback(&self, strength: f64, x: f64, z: f64) {
         let player = Arc::clone(&self.0);
         guest::defer("player apply-knockback", move || {
@@ -1990,6 +2002,8 @@ impl Player {
     }
 
     /// Sends custom server links to the player (displayed in the client Esc pause menu in 1.21+).
+    /// The links go out after the guest call returns, so that a handler of
+    /// `player-links-send-event` can run.
     pub fn set_server_links(&self, links: Vec<ServerLink>) {
         let player = Arc::clone(&self.0);
         guest::defer("player set-server-links", move || {
@@ -2166,6 +2180,9 @@ impl Player {
     }
 
     /// Removes a status effect from the player.
+    /// The removal applies after the guest call returns, so that a handler of
+    /// `effect-particle-modification-event` can run. A read in the same guest call may see the old
+    /// or the new value: work that reaches no Wasm handler runs at once.
     pub fn remove_effect(&self, effect: StatusEffectType) {
         let effect = effect.effect();
         let player = Arc::clone(&self.0);
@@ -2175,6 +2192,9 @@ impl Player {
     }
 
     /// Clears all active status effects from the player.
+    /// The removal applies after the guest call returns, so that a handler of
+    /// `effect-particle-modification-event` can run. A read in the same guest call may see the old
+    /// or the new value: work that reaches no Wasm handler runs at once.
     pub fn clear_effects(&self) {
         let player = Arc::clone(&self.0);
         guest::defer("player clear-effects", move || {
@@ -2269,6 +2289,9 @@ impl Player {
     }
 
     /// Sets the value of a statistic for this player in the given category and ID.
+    /// The change applies after the guest call returns, so that a handler of
+    /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+    /// the new value: work that reaches no Wasm handler runs at once.
     pub fn set_statistic(&self, category: StatisticCategory, stat_id: i32, value: i32) {
         let player = Arc::clone(&self.0);
         guest::defer("player set-statistic", move || {
@@ -2277,6 +2300,9 @@ impl Player {
     }
 
     /// Increments the value of a statistic for this player in the given category and ID.
+    /// The change applies after the guest call returns, so that a handler of
+    /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+    /// the new value: work that reaches no Wasm handler runs at once.
     pub fn increment_statistic(&self, category: StatisticCategory, stat_id: i32, amount: i32) {
         let player = Arc::clone(&self.0);
         guest::defer("player increment-statistic", move || {
@@ -2291,6 +2317,9 @@ impl Player {
     }
 
     /// Sets the value of a custom statistic for this player.
+    /// The change applies after the guest call returns, so that a handler of
+    /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+    /// the new value: work that reaches no Wasm handler runs at once.
     pub fn set_custom_statistic(&self, stat: CustomStatistic, value: i32) {
         let player = Arc::clone(&self.0);
         guest::defer("player set-custom-statistic", move || {
@@ -2299,6 +2328,9 @@ impl Player {
     }
 
     /// Increments the value of a custom statistic for this player.
+    /// The change applies after the guest call returns, so that a handler of
+    /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+    /// the new value: work that reaches no Wasm handler runs at once.
     pub fn increment_custom_statistic(&self, stat: CustomStatistic, amount: i32) {
         let player = Arc::clone(&self.0);
         guest::defer("player increment-custom-statistic", move || {
@@ -2458,6 +2490,8 @@ impl Player {
     }
 
     /// Returns whether the player can harvest drops from the block at `pos` with their currently held item.
+    /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+    /// handler does not get it.
     #[must_use]
     pub fn can_harvest_block(&self, pos: BlockPos) -> bool {
         let pos = pos.into();
@@ -2466,6 +2500,8 @@ impl Player {
     }
 
     /// Returns the player's current mining speed against the block at `pos` (accounting for held tool, Efficiency, effects, and water/air state).
+    /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+    /// handler does not get it.
     #[must_use]
     pub fn get_mining_speed(&self, pos: BlockPos) -> f32 {
         let block = self.0.world().get_block(&pos.into());
@@ -3427,6 +3463,8 @@ impl JavaPlayer {
     }
 
     /// Sends an already-encoded clientbound packet directly to the player without re-observing it.
+    /// While a Wasm plugin handles `packet-sent-event`, the packet goes out after the guest call
+    /// returns, in call order with the other packets of the guest call.
     pub fn send_raw_packet(&self, packet_id: i32, payload: &[u8]) -> HostResult<()> {
         let client = self.0.client.java().ok_or("Not a java player")?;
         client.try_enqueue_raw_packet_direct(packet_id, payload);
@@ -3545,6 +3583,9 @@ impl JavaPlayer {
     }
 
     /// Kicks the Java player with the specified options.
+    /// While a Wasm plugin handles `packet-sent-event`, the disconnect packet and the close run
+    /// after the guest call returns. This call then returns before the write of the packet and
+    /// before the connection closes.
     pub async fn kick(&self, options: JavaKickOptions) {
         if options.log_to_console {
             tracing::info!(
@@ -3781,6 +3822,8 @@ impl BedrockPlayer {
     }
 
     /// Sends an already-encoded clientbound Bedrock game packet directly to the player.
+    /// While a Wasm plugin handles `packet-sent-event`, the packet goes out after the guest call
+    /// returns, in call order with the other packets of the guest call.
     pub fn send_raw_packet(&self, packet_id: u16, payload: &[u8]) {
         if let ClientPlatform::Bedrock(client) = self.0.client.as_ref() {
             client.try_enqueue_raw_packet_direct(packet_id, payload);

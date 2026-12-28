@@ -624,6 +624,8 @@ interface %world {
         get-scoreboard-tags: func() -> list<string>;
         /// Returns whether this entity carries the specified scoreboard tag.
         has-scoreboard-tag: func(tag: string) -> bool;
+        /// Removes this entity from its world at once. The `entity-leave-level-event` follows after the
+        /// guest call returns, so that a Wasm handler can run.
         remove: func();
         /// Performs a raycast from the entity's eye position in its looking direction.
         raycast: func(max-distance: f64, fluid-handling: bool) -> option<raycast-result>;
@@ -836,8 +838,10 @@ interface %world {
         get-block-entity: func(pos: block-pos) -> option<block-entity-type>;
         /// Returns the raw NBT bytes of the block entity at the given position, if any.
         get-block-entity-nbt: func(pos: block-pos) -> option<list<u8>>;
-        /// Restores a block entity from raw NBT bytes at the given position.
+        /// Restores a block entity from raw NBT bytes at the given position, at once.
         /// The NBT must contain a valid "id" field (e.g. "minecraft:chest").
+        /// When this guest call read the data at `pos` with `get-block-entity-nbt` before, and an
+        /// item moved since then, this returns an error and changes nothing: read them again.
         set-block-entity-nbt: func(pos: block-pos, nbt-data: list<u8>) -> result<_, string>;
         /// Returns the name of this world (e.g. `"world"`, `"world_nether"`, `"arena_1"`).
         get-name: func() -> string;
@@ -1147,6 +1151,8 @@ interface %world {
         get-mob-data: func() -> mob-data;
         /// Sets the specialized mob-specific data for this mob.
         /// Returns false if the provided data variant is incompatible with this mob.
+        /// The data change at once. The peek sound and game event of a shulker follow after the guest
+        /// call returns, so that a Wasm handler of them can run.
         set-mob-data: func(data: mob-data) -> bool;
         /// Sets the number of freeze ticks on this entity (0 to 140).
         set-freeze-ticks: func(ticks: s32);

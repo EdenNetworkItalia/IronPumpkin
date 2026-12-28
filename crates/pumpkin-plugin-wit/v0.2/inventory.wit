@@ -11,11 +11,15 @@ interface inventory {
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
         get-item: func(slot: u32) -> option<item-stack>;
-        /// Sets the item in the specified slot index.
+        /// Sets the item in the specified slot index at once. For the inventory of a jukebox, the
+        /// events follow after the guest call returns, as for `set-stack` of its container.
         set-item: async func(slot: u32, item: option<item-stack>);
-        /// Removes and returns the item in the specified slot index.
+        /// Removes and returns the item in the specified slot index, in one step: no hopper and no
+        /// player takes it too. Outside an event handler or a command, take an item with this
+        /// function: an item from `get-item` can be old when the plugin writes it back.
         remove-item: async func(slot: u32) -> option<item-stack>;
-        /// Clears all items from this inventory.
+        /// Clears all items from this inventory at once. For the inventory of a jukebox, the events
+        /// follow as for `set-item`.
         clear: async func();
         /// Returns all items in this inventory as a list of slots.
         get-all-items: func() -> list<option<item-stack>>;

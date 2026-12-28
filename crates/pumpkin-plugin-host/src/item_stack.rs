@@ -641,12 +641,17 @@ impl ItemStack {
     }
 
     /// Removes a data component from this item stack.
+    /// As `ItemStack#remove` in NeoForge, the stack then does not have the component, also when its
+    /// item has it by default.
     pub async fn remove_component(&self, component: DataComponent) {
         let mut stack = self.0.lock().await;
         stack.remove_data_component(component);
     }
 
     /// Serializes this item stack into an NBT compound tree, returning none if the stack is empty.
+    /// This is the saved form of the stack. It also carries the items and components of an absent
+    /// mod, which no other function shows. Store it unchanged and pass it to `from-nbt` to get them
+    /// back.
     pub async fn to_nbt(&self) -> Result<Option<NbtOutput>, String> {
         let stack = self.0.lock().await;
         if stack.is_empty() {
@@ -659,6 +664,8 @@ impl ItemStack {
     }
 
     /// Deserializes an item stack from an NBT compound tree.
+    /// A component that does not load stays in the stack without effect, and an unknown item is a
+    /// placeholder that keeps its data.
     #[must_use]
     pub fn from_nbt(nbt_data: NbtInput) -> Option<Self> {
         let Ok(NbtTag::Compound(compound)) = nbt_data else {
