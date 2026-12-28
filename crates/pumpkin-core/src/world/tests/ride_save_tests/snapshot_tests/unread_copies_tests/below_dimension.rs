@@ -232,6 +232,8 @@ async fn a_rider_below_the_dimension_joins_without_its_ride() -> TestResult {
     old.has_played_before.store(true, SeqCst);
     old.remove(true).await;
     old.save_on_disconnect(&server).await;
+    // Until this save the join takes the state from memory, and the edit of the file has no effect.
+    server.save_all().await?;
     let storage = &server.player_data_storage;
     let mut data = storage.load_data(&id)?.ok_or("no player file")?;
     data.put_list("Pos", [CART.x, CART.y, CART.z].map(NbtTag::Double).to_vec());
