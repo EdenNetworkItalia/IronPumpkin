@@ -1505,16 +1505,17 @@ mod tests {
     async fn a_region_that_does_not_write_keeps_its_error() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
-        let manager =
-            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
+        let manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
         let pos = Vector2::new(0, 0);
-        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
-        manager.entry(pos, path.clone()).open().await.unwrap();
-        std::fs::create_dir_all(&path).unwrap();
         let chunks = vec![(pos, Arc::new(entity_chunk(0)))];
-        assert!(manager.save_chunks(&folder, chunks).await.is_err());
-
+        manager.save_chunks(&folder, chunks).await.unwrap();
         let entry = manager.entries().remove(0);
+        let since = Instant::now().checked_sub(LinearV2File::FLUSH_DELAY);
+        entry.state().unwrap().write().unwrap().staged_since = since;
+        let path = folder.entities_folder.join(LinearV2File::file_name(pos));
+        let blocked = path.with_extension("tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+
         let logged = || entry.logged().region.clone();
         manager.flush_due().await;
         let first = logged();
@@ -1526,9 +1527,10 @@ mod tests {
             assert_eq!(logged(), first);
         }
 
-        std::fs::remove_dir(&path).unwrap();
+        std::fs::remove_dir(blocked).unwrap();
         manager.sync_regions(&[], true).await.unwrap();
         assert_eq!(logged(), None);
+        assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
     }
 
     #[tokio::test]
