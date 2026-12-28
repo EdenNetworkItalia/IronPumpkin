@@ -16,6 +16,9 @@ use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_
 /// writable fields with `#[event(writable)]`. Both include cancellation when supported.
 /// Field defaults apply during reconstruction. `#[event(hidden = "air")]`
 /// also omits the field from WIT, while `#[event(default = "none")]` keeps it.
+/// `#[event(native)]` omits a field from WIT, and a write from a plugin keeps its value.
+/// `#[event(accessor = "f32")]` publishes a field as this type: the event reads it with
+/// `field()` and writes it with `set_field()`.
 #[proc_macro_derive(Event, attributes(event))]
 pub fn event(item: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(item as DeriveInput);
@@ -42,6 +45,12 @@ pub fn event(item: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+/// An event outside the plugin API contract: the API compiler collects `Event` only.
+#[proc_macro_derive(NeoForgeEvent, attributes(event))]
+pub fn neoforge_event(item: TokenStream) -> TokenStream {
+    event(item)
 }
 
 /// Marks a struct as cancellable by adding a `cancelled: bool` field and

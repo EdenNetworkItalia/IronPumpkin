@@ -34,6 +34,12 @@ pub struct Event {
     pub cancellable: bool,
     pub writeback: Writeback,
     pub fields: Vec<Field>,
+    /// Fields that the payload reads with `name()` and writes with `set_name()`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accessors: Vec<String>,
+    /// The payload has fields that are not in the contract. A write from a guest keeps them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +243,37 @@ fn event_attr<'a>(attrs: &'a [Attribute], path: &str) -> Result<Option<&'a Attri
     Ok(first)
 }
 
+fn is_native(field: &syn::Field) -> bool {
+    field.attrs.iter().any(|attr| {
+        attr.path().is_ident("event")
+            && attr
+                .parse_args::<syn::Path>()
+                .is_ok_and(|key| key.is_ident("native"))
+    })
+}
+
+// The type that the methods of an accessor field use. The type of the field can differ.
+fn accessor(field: &syn::Field, path: &str) -> Result<Option<syn::Type>, String> {
+    let Some(attr) = event_attr(&field.attrs, path)? else {
+        return Ok(None);
+    };
+    match attr.parse_args::<syn::Meta>() {
+        Ok(syn::Meta::NameValue(syn::MetaNameValue {
+            path: key,
+            value:
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(ty),
+                    ..
+                }),
+            ..
+        })) if key.is_ident("accessor") => ty
+            .parse()
+            .map(Some)
+            .map_err(|e| format!("{path}: accessor type: {e}")),
+        _ => Ok(None),
+    }
+}
+
 fn writeback(
     item: &ItemStruct,
     path: &str,
@@ -265,7 +302,8 @@ fn writeback(
         },
     };
     let mut writable = Vec::new();
-    for (field, resolved) in item.fields.iter().zip(fields) {
+    let published = item.fields.iter().filter(|field| !is_native(field));
+    for (field, resolved) in published.zip(fields) {
         let location = format!("{path}.{}", resolved.name);
         let Some(marker) = event_attr(&field.attrs, &location)? else {
             continue;
@@ -277,6 +315,7 @@ fn writeback(
             syn::Meta::Path(key) if key.is_ident("writable") && selective => {
                 writable.push(resolved.name.clone())
             }
+            syn::Meta::NameValue(meta) if meta.path.is_ident("accessor") => {}
             syn::Meta::NameValue(meta) if meta.path.is_ident("extension") => {
                 let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(value),
@@ -311,7 +350,7 @@ fn writeback(
             }
             _ => {
                 return Err(format!(
-                    "{location}: expected a default, hidden value, extension or writable field on a selective event"
+                    "{location}: expected a native, accessor, default, hidden value, extension or writable field on a selective event"
                 ));
             }
         }
@@ -342,13 +381,23 @@ fn parse_event(item: &ItemStruct, path: String, names: &Names) -> Result<Event, 
         cancellable |= names.macro_is(attr.path(), "cancellable")?;
     }
     let mut result = Vec::new();
+    let mut accessors = Vec::new();
     for field in &fields.named {
         let name = field.ident.as_ref().expect("named field").to_string();
         if cancellable && name == "cancelled" {
             return Err(format!("{path}: #[cancellable] already adds cancelled"));
         }
+        // `writeback` checks the published fields only.
+        event_attr(&field.attrs, &format!("{path}.{name}"))?;
+        if is_native(field) {
+            continue;
+        }
+        let accessor = accessor(field, &format!("{path}.{name}"))?;
+        if accessor.is_some() {
+            accessors.push(name.clone());
+        }
         let ty = names
-            .lower(&field.ty)
+            .lower(accessor.as_ref().unwrap_or(&field.ty))
             .map_err(|e| format!("{path}.{name}: {e}"))?;
         result.push(Field {
             default: None,
@@ -376,6 +425,8 @@ fn parse_event(item: &ItemStruct, path: String, names: &Names) -> Result<Event, 
         docs: extract_doc_comments(&item.attrs),
         cancellable,
         fields: result,
+        accessors,
+        native: fields.named.iter().any(is_native),
     })
 }
 

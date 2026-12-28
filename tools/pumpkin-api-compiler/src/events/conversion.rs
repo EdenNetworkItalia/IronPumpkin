@@ -3,6 +3,7 @@ use super::{Conversion, FieldDefault, ResolvedEvent, WireField, Writeback};
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::{parse::Parser, punctuated::Punctuated};
 use wit_encoder::Type as Wit;
 
 fn needs_clone(ty: &Wit) -> bool {
@@ -226,6 +227,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     let mut encode = Vec::new();
     let mut decode = Vec::new();
     let mut assignments = Vec::new();
+    let mut written = Vec::new();
     let mut updates = Vec::new();
     let mut reconstruct = true;
     let mut allocations = Vec::new();
@@ -322,7 +324,12 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         };
         let core = format_ident!("{}", source);
         let wire = format_ident!("{}", field.name.to_snake_case());
-        let value = quote!(self.#core);
+        let accessor = event.core.accessors.iter().any(|name| name == source);
+        let value = if accessor {
+            quote!(self.#core())
+        } else {
+            quote!(self.#core)
+        };
         let input = quote!(data.#wire);
         if field.conversion == Conversion::PlayerWorldEntityId {
             // Creation needs a live target. During writeback a stale id leaves the target intact.
@@ -418,7 +425,9 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             }
         };
         encode.push(quote!(#wire: #outgoing));
-        if !event.defaults.contains_key(source) {
+        if accessor {
+            written.push((core.clone(), incoming.clone()));
+        } else if !event.defaults.contains_key(source) {
             decode.push(quote!(#core: #incoming));
         }
         if field.writable {
@@ -448,29 +457,27 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
     } else {
         quote!(_state)
     };
-    let from = if matches!(event.core.writeback, Writeback::Replace) && !event.extensions.is_empty()
-    {
+    let keeps_fields =
+        event.core.native || !event.core.accessors.is_empty() || !event.extensions.is_empty();
+    let from = if matches!(event.core.writeback, Writeback::Replace) && keeps_fields {
         if !reconstruct {
             return Err(format!("{} cannot reconstruct the event", event.record));
         }
-        // Handlers built against the original record must not reset the extension fields.
-        let kept = event
-            .extensions
-            .iter()
-            .flat_map(|e| &e.fields)
-            .map(|field| {
-                let core = format_ident!("{}", field.sources[0]);
-                if needs_clone(&field.ty) {
-                    quote!(#core: self.#core.clone())
-                } else {
-                    quote!(#core: self.#core)
-                }
-            });
+        // A handler built against the record must not reset the fields that the record lacks.
+        let decoded = Punctuated::<syn::FieldValue, syn::Token![,]>::parse_terminated
+            .parse2(quote!(#(#decode),*))
+            .map_err(|e| e.to_string())?;
+        let names = decoded.iter().map(|field| &field.member);
+        let values = decoded.iter().map(|field| &field.expr);
+        let (accessors, inputs): (Vec<_>, Vec<_>) = written.into_iter().unzip();
+        let setters = accessors.iter().map(|name| format_ident!("set_{name}"));
         quote! {
             fn apply_wasm_event(&mut self, data: Self::Wit, #state: &mut PluginHostState) -> wasmtime::Result<()> {
                 #(#takes)*
                 #lookup
-                *self = Self { #(#decode,)* #(#kept),* };
+                #(let #accessors = #inputs;)*
+                (#(self.#names,)*) = (#(#values,)*);
+                #(self.#setters(#accessors);)*
                 Ok(())
             }
         }

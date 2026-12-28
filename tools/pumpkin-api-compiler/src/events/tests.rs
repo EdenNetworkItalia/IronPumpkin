@@ -182,3 +182,64 @@ fn aliased_event_macros_preserve_cancellation() {
     visit(Path::new("."), "test", &file.items, &mut events).unwrap();
     assert_eq!(events["Tick"].fields[0].name, "cancelled");
 }
+
+fn conversion_of(source: &str) -> (Vec<(String, String)>, String) {
+    let item = syn::parse_str(source).unwrap();
+    let event = parse_event(&item, "test::TickEvent".into(), &Names::default()).unwrap();
+    let resolved = projection::resolve_event("TickEvent", &event).unwrap();
+    resolved.validate().unwrap();
+    let record = resolved
+        .fields
+        .iter()
+        .map(|field| (field.name.clone(), field.ty.to_string()))
+        .collect();
+    let conversion = conversion::generate(&resolved).unwrap();
+    (record, conversion.replace(' ', ""))
+}
+
+fn record(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|(name, ty)| ((*name).into(), (*ty).into()))
+        .collect()
+}
+
+#[test]
+fn native_fields_stay_out_of_the_record_and_survive_a_write() {
+    // `Unmapped` has no WIT form, so a native field must not reach the type mapping.
+    let (fields, conversion) = conversion_of(
+        "#[cancellable] struct TickEvent { first: i32, #[event(native)] kept: Unmapped, last: bool }",
+    );
+    assert_eq!(
+        fields,
+        record(&[("first", "s32"), ("last", "bool"), ("cancelled", "bool")])
+    );
+    assert!(
+        conversion.contains(
+            "(self.first,self.last,self.cancelled,)=(data.first,data.last,data.cancelled,);"
+        ),
+        "{conversion}"
+    );
+    assert!(!conversion.contains("kept"), "{conversion}");
+    assert!(!conversion.contains("*self="), "{conversion}");
+}
+
+#[test]
+fn accessor_fields_use_the_methods_of_the_event() {
+    let (fields, conversion) = conversion_of(
+        r#"struct TickEvent { first: i32, #[event(accessor = "f32")] damage: Container }"#,
+    );
+    assert_eq!(fields, record(&[("first", "s32"), ("damage", "f32")]));
+    assert!(conversion.contains("damage:self.damage()"), "{conversion}");
+    assert!(
+        conversion
+            .contains("letdamage=data.damage;(self.first,)=(data.first,);self.set_damage(damage);"),
+        "{conversion}"
+    );
+
+    let item =
+        syn::parse_str(r#"struct Tick { #[event(accessor = "not a type")] damage: Container }"#)
+            .unwrap();
+    let error = parse_event(&item, "test::Tick".into(), &Names::default()).unwrap_err();
+    assert!(error.contains("test::Tick.damage"), "{error}");
+}
