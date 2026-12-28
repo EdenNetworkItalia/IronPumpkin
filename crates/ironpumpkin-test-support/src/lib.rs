@@ -121,8 +121,12 @@ fn remove_ended_dirs(root: &Path, name: &str) {
 /// configuration sets it before the first call of [`server`].
 pub static CONFIGURE: OnceLock<fn(&mut AdvancedConfiguration)> = OnceLock::new();
 
+/// The directory of the server, in place of one per process. A test binary that keeps one world
+/// over several processes sets it before the first call of [`server`].
+pub static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
 static SERVER: LazyLock<Arc<Server>> = LazyLock::new(|| {
-    let dir = process_dir();
+    let dir = DIRECTORY.get().cloned().unwrap_or_else(process_dir);
     // `VanillaData::load` and the plugin data folders use the working directory.
     std::env::set_current_dir(&dir).unwrap();
 
