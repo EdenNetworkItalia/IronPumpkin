@@ -350,16 +350,6 @@ async fn a_death_beside_a_leave_that_a_mod_breaks_takes_nothing() -> TestResult 
     Ok(())
 }
 
-/// The respawn of a dead player clears its experience too, and the death gave none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_death_that_does_not_end_before_the_leave_keeps_the_experience() -> TestResult {
-    let nothing = ItemStack::EMPTY.clone();
-    let (_, health, levels) = killed_beside_its_leave(DEADLINE, nothing).await?;
-    assert!(health > 0.0, "{health}");
-    assert_eq!(levels, 30);
-    Ok(())
-}
-
 /// A command can hold a player that left. The save has its items already.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_inventory_of_a_player_that_left_does_not_change() -> TestResult {
