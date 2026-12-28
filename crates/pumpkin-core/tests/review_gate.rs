@@ -353,8 +353,9 @@ fn beside_the_hoppers_of_another_world(
     let count = || diamonds_in(from) + to.map_or(0, diamonds_in) + diamonds_on_ground();
     fill();
     let deadline = Instant::now() + support::SLOW_RUNNER;
-    let top = from.add(0, 1, 0);
-    while inventory_at(&top).unwrap().get_stack(0).is_empty() == (full == Full::Hoppers) {
+    // Nothing refills the highest full block. A lower one can fill and empty again in one tick.
+    let highest = from.add(0, SIZE_Y - if full == Full::Barrels { 1 } else { 2 }, 0);
+    while !inventory_at(&highest).unwrap().get_stack(0).is_empty() {
         assert!(Instant::now() < deadline, "the hoppers do not tick");
         support::server().tick();
         std::thread::sleep(Duration::from_millis(5));
