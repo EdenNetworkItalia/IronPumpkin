@@ -5,7 +5,6 @@ use crate::plugin::data_maps::builtin::block_transformer;
 use crate::server::Server;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::data_component_impl::BlockTransformerImpl;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::{Block, tag};
@@ -65,11 +64,7 @@ impl ItemBehaviour for ShovelItem {
                 world.sync_world_event(particle, location, 0);
             }
 
-            world.emit_game_event_by(
-                GameEvent::BlockChange.name(),
-                location.to_f64(),
-                &player.living_entity.entity,
-            );
+            world.block_change_event(Some(player), &location, result.new_state_id.to_state());
             damage = result.entry.item_damage_per_use;
             changed = true;
         }

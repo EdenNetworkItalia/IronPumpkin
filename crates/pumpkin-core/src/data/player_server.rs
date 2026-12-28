@@ -115,11 +115,12 @@ impl ServerPlayerData {
     /// for the next save.
     pub fn handle_player_leave(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
         server.saves.step(|| {
-            player
+            let items = player
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .on_closed(player.as_ref());
+            player.return_screen_items(items);
             player.on_handled_screen_closed();
         });
         if player.client.should_persist_player_data() && self.storage.is_save_enabled() {

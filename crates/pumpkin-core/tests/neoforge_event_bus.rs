@@ -97,10 +97,12 @@ use pumpkin_data::{
     statistic::{CustomStatistic, StatisticCategory},
 };
 use pumpkin_inventory::{
-    SimpleInventory, anvil::AnvilScreenHandler,
+    SimpleInventory,
+    anvil::AnvilScreenHandler,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
-    grindstone_screen_handler::GrindstoneScreenHandler, inventory::Inventory,
-    screen_handler::ScreenHandler,
+    grindstone_screen_handler::GrindstoneScreenHandler,
+    inventory::Inventory,
+    screen_handler::{ScreenHandler, offer_or_drop_stack},
 };
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
@@ -1537,7 +1539,10 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
                         let screen = event.player.current_screen_handler.lock().unwrap().clone();
                         let player = event.player.clone();
                         std::thread::spawn(move || {
-                            screen.lock().unwrap().on_closed(player.as_ref());
+                            let items = screen.lock().unwrap().on_closed(player.as_ref());
+                            for stack in items {
+                                offer_or_drop_stack(player.as_ref(), stack);
+                            }
                         })
                         .join()
                         .unwrap();

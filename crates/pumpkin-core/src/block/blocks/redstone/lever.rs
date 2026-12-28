@@ -38,11 +38,7 @@ pub struct LeverBlock;
 
 impl BlockBehaviour for LeverBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        Self::pull(
-            args.world,
-            args.position,
-            Some(&args.player.living_entity.entity),
-        );
+        Self::pull(args.world, args.position, Some(args.player.as_ref()));
         BlockActionResult::Success
     }
 
@@ -114,7 +110,7 @@ impl LeverBlock {
     pub(crate) fn pull(
         world: &Arc<World>,
         block_pos: &BlockPos,
-        source: Option<&crate::entity::Entity>,
+        source: Option<&dyn crate::entity::EntityBase>,
     ) {
         let (block, state) = world.get_block_and_state_id(block_pos);
         if block != &Block::LEVER {
@@ -144,7 +140,7 @@ impl LeverBlock {
         } else {
             GameEvent::BlockDeactivate
         };
-        world.emit_game_event_by(game_event.name(), block_pos.to_centered_f64(), source);
+        world.game_event(source, game_event, block_pos.to_centered_f64());
     }
 
     fn update_neighbors(

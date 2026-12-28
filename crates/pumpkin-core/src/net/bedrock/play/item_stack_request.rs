@@ -64,7 +64,7 @@ impl BedrockClient {
             // The client undoes a refused request, also the actions that the server did before.
             let mut is_out_of_sync = false;
             let is_usable = !player.is_leaving()
-                && !screen_handler.get_behaviour().closed
+                && !screen_handler.get_behaviour().is_closed()
                 && !player.is_spectator()
                 && screen_handler.can_use(player.as_ref());
 

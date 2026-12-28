@@ -291,10 +291,10 @@ impl ItemBehaviour for SpawnEggItem {
                 return;
             }
             player.resync_hand_slot(hand);
-            world.emit_game_event_by(
-                GameEvent::EntityPlace.name(),
-                pos,
-                &player.living_entity.entity,
+            world.game_event(
+                Some(player),
+                GameEvent::EntityPlace,
+                hit_pos.to_centered_f64(),
             );
             player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
         }
@@ -401,10 +401,10 @@ impl ItemBehaviour for SpawnEggItem {
                 world.get_player_by_uuid(player.gameprofile.id),
             ) {
                 item.decrement_unless_creative(player.gamemode.load(), 1);
-                world.emit_game_event_by(
-                    GameEvent::EntityPlace.name(),
-                    spawn_block_pos.to_f64(),
-                    &player.living_entity.entity,
+                world.game_event(
+                    Some(player),
+                    GameEvent::EntityPlace,
+                    spawn_block_pos.to_centered_f64(),
                 );
             }
             BlockActionResult::Success
@@ -452,11 +452,6 @@ impl ItemBehaviour for SpawnEggItem {
                 world.get_player_by_uuid(player.gameprofile.id),
             ) {
                 item.decrement_unless_creative(player.gamemode.load(), 1);
-                world.emit_game_event_by(
-                    GameEvent::EntityPlace.name(),
-                    pos,
-                    &player.living_entity.entity,
-                );
                 if let (Some(parent), Some(offspring)) = (entity.get_mob(), mob.get_mob()) {
                     parent.on_offspring_spawned_from_egg(player, offspring);
                 }

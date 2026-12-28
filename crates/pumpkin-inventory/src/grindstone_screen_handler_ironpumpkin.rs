@@ -47,7 +47,7 @@ impl GrindstoneScreenHandler {
         inputs: &GrindstoneInputs,
         place: GrindstonePlace,
     ) -> bool {
-        if self.get_behaviour().closed
+        if self.get_behaviour().is_closed()
             || !self
                 .inventory
                 .get_stack(Self::INPUT_SLOT)
@@ -111,7 +111,7 @@ impl GrindstoneScreenHandler {
         return_input(self, Self::ADDITIONAL_SLOT, bottom, player);
         let slots = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END);
         give_result(self, take.target, slots, take.output, player);
-        if !self.get_behaviour().closed {
+        if !self.get_behaviour().is_closed() {
             self.update_result();
             self.send_content_updates();
         }

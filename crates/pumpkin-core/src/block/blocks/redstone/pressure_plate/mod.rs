@@ -96,19 +96,11 @@ pub(crate) trait PressurePlate {
             if !is_pressed && was_pressed {
                 let (_, click_off) = self.click_sounds(block);
                 world.play_block_sound(click_off, SoundCategory::Blocks, *pos);
-                world.emit_game_event_with_context(
-                    GameEvent::BlockDeactivate.name(),
-                    pos.to_centered_f64(),
-                    &crate::world::game_event::GameEventContext::of_entity(source),
-                );
+                world.game_event(source, GameEvent::BlockDeactivate, pos.to_centered_f64());
             } else if is_pressed && !was_pressed {
                 let (click_on, _) = self.click_sounds(block);
                 world.play_block_sound(click_on, SoundCategory::Blocks, *pos);
-                world.emit_game_event_with_context(
-                    GameEvent::BlockActivate.name(),
-                    pos.to_centered_f64(),
-                    &crate::world::game_event::GameEventContext::of_entity(source),
-                );
+                world.game_event(source, GameEvent::BlockActivate, pos.to_centered_f64());
             }
         }
         if has_output {

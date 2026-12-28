@@ -782,6 +782,8 @@ impl DispenserBlock {
             return false;
         }
         item.decrement(1);
+        ctx.world
+            .game_event(None, GameEvent::EntityPlace, ctx.position.to_centered_f64());
         true
     }
 
@@ -1191,6 +1193,8 @@ impl DispenserBlock {
             }
         }
 
+        ctx.world
+            .game_event(None, GameEvent::Shear, target.to_centered_f64());
         true
     }
 
@@ -1256,7 +1260,7 @@ impl DispenserBlock {
         let target = Self::target_position(ctx);
         let (block, state_id) = ctx.world.get_block_and_state_id(&target);
 
-        if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
+        let filled = if block.has_tag(&tag::Block::MINECRAFT_BEEHIVES) {
             let mut props = BeeNestLikeProperties::from_state_id(state_id);
             if props.honey_level < FULL_HONEY_LEVEL {
                 return false;
@@ -1266,22 +1270,16 @@ impl DispenserBlock {
             if !Self::change_block(ctx, block, &target, state_id, props.to_state_id(block)) {
                 return false;
             }
-            Self::consume_with_remainder(
-                ctx,
-                dispenser,
-                item,
-                ItemStack::new(1, &Item::HONEY_BOTTLE),
-            );
-            return true;
-        }
-
-        let fluid = ctx.world.get_fluid(&target);
-        if fluid.matches_type(&Fluid::WATER) {
-            Self::consume_with_remainder(ctx, dispenser, item, water_bottle());
-            return true;
-        }
-
-        false
+            ItemStack::new(1, &Item::HONEY_BOTTLE)
+        } else if ctx.world.get_fluid(&target).matches_type(&Fluid::WATER) {
+            water_bottle()
+        } else {
+            return false;
+        };
+        Self::consume_with_remainder(ctx, dispenser, item, filled);
+        ctx.world
+            .game_event(None, GameEvent::FluidPickup, ctx.position.to_centered_f64());
+        true
     }
 
     fn play_fill_bottle_success(ctx: &DispenseContext<'_>) {
@@ -1404,9 +1402,9 @@ impl DispenserBlock {
         {
             return false;
         }
+        ctx.world
+            .game_event(None, GameEvent::BlockPlace, target.to_centered_f64());
         if block == &Block::WITHER_SKELETON_SKULL {
-            ctx.world
-                .emit_game_event(GameEvent::BlockPlace.name(), target.to_centered_f64());
             wither_skull::check_spawn(ctx.world, &target);
         }
         let _ = item.split(1);
@@ -1505,8 +1503,6 @@ impl DispenserBlock {
             drop(equipment);
 
             let pos = entity.get_entity().pos.load();
-            ctx.world
-                .emit_game_event_by(GameEvent::Equip.name(), pos, entity.get_entity());
             if let Some(mob) = entity.get_mob() {
                 let mob_entity = mob.get_mob_entity();
                 mob_entity.set_guaranteed_drop(slot);

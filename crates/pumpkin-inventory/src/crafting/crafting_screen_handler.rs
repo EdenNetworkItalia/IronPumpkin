@@ -1275,11 +1275,14 @@ impl ScreenHandler for CraftingTableScreenHandler {
     fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
         &mut self.behaviour
     }
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-        self.drop_inventory(player, self.crafting_inventory.clone());
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_close_items(
+            self.crafting_inventory.as_ref(),
+            self.crafting_inventory.size(),
+        );
         // The empty grid clears the result.
         self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
+        items
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         if slot_index == 0 {

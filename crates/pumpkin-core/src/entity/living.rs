@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{
-    AtomicBool, AtomicI32, AtomicU8,
+    AtomicBool, AtomicI32, AtomicU8, AtomicU16,
     Ordering::{Relaxed, SeqCst},
 };
 use uuid::Uuid;
@@ -47,12 +47,13 @@ use pumpkin_data::block_properties::{LadderLikeProperties, OakTrapdoorLikeProper
 use pumpkin_data::data_component_impl::Operation;
 use pumpkin_data::data_component_impl::food::{ConsumableImpl, ConsumeAnimation, ConsumeEffect};
 use pumpkin_data::data_component_impl::{
-    BlocksAttacksImpl, DeathProtectionImpl, EquipmentSlot, EquippableImpl, FoodImpl, GliderImpl,
-    UseRemainderImpl,
+    BlocksAttacksImpl, DeathProtectionImpl, EquipmentSlot, EquipmentType, EquippableImpl, FoodImpl,
+    GliderImpl, UseRemainderImpl,
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType};
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item_stack::{DamageResult, ItemStack};
 use pumpkin_data::sound::SoundCategory;
@@ -113,6 +114,9 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
+    experience_consumed: AtomicBool,
+    /// A bit per equipment slot index, see [`Self::note_equipment_mutation`].
+    mutated_equipment: AtomicU16,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
     pub(super) unread: std::sync::Mutex<super::unread::UnreadLivingData>,
     // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
@@ -484,6 +488,29 @@ impl LivingEntity {
                 .mob_drops
     }
 
+    pub(crate) fn consume_experience(&self) -> bool {
+        !self.experience_consumed.swap(true, Relaxed)
+    }
+
+    pub(crate) fn restore_experience(&self) {
+        self.experience_consumed.store(false, Relaxed);
+    }
+
+    pub(crate) fn award_it_spreads(&self) {
+        use crate::entity::player::advancement::trigger::AdvancementTrigger;
+        if let Some(attacker) = self.get_last_hurt_by_mob()
+            && let Some(player) = attacker.get_player()
+            && let Some(pending) = player.begin_kill_credit()
+        {
+            let trigger = AdvancementTrigger::KillMobNearSculkCatalyst;
+            if Arc::ptr_eq(&player.world(), &self.entity.world.load()) {
+                player.credit_kill(&pending, trigger);
+            } else {
+                pending.push(trigger);
+            }
+        }
+    }
+
     #[must_use]
     pub fn should_drop_experience(&self) -> bool {
         !self.is_baby()
@@ -574,6 +601,8 @@ impl LivingEntity {
             absorption: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
+            experience_consumed: AtomicBool::new(false),
+            mutated_equipment: AtomicU16::new(0),
             item_use_time: AtomicI32::new(0),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
@@ -789,6 +818,50 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             std::array::from_fn(|_| ItemStack::EMPTY.clone());
+        self.mutated_equipment.store(u16::MAX, Relaxed);
+    }
+
+    /// Notes that the stack in `slot` changes by wear, a break or a consumption. Vanilla changes
+    /// the stack in place there, so the change is no `LivingEntity.onEquipItem`.
+    pub(crate) fn note_equipment_mutation(&self, slot: &EquipmentSlot) {
+        self.mutated_equipment
+            .fetch_or(1 << slot.get_slot_index(), Relaxed);
+    }
+
+    /// The `equip` and `unequip` events of `LivingEntity.onEquipItem`, sent with the equipment
+    /// diff.
+    fn emit_equip_events(
+        &self,
+        caller: &dyn EntityBase,
+        changes: &[(EquipmentSlot, ItemStack, ItemStack)],
+        mutated: u16,
+    ) {
+        if self.entity.first_tick.load(Relaxed) || caller.is_spectator() {
+            return;
+        }
+        let is_player = caller.get_player().is_some();
+        for (slot, from, to) in changes {
+            // `Player.doesEmitEquipEvent`: only the armor of a player emits.
+            if mutated & (1 << slot.get_slot_index()) != 0
+                || is_player && slot.slot_type() != EquipmentType::HumanoidArmor
+            {
+                continue;
+            }
+            // The wear of the stack that stays is no equip.
+            let mut worn = to.clone();
+            if !to.is_empty() && to.item.id == from.item.id {
+                worn.set_damage(from.get_damage());
+            }
+            if worn.are_items_and_components_equal(from) {
+                continue;
+            }
+            let event = if to.get_data_component::<EquippableImpl>().is_some() {
+                GameEvent::Equip
+            } else {
+                GameEvent::Unequip
+            };
+            self.entity.emit_own_game_event(caller, event);
+        }
     }
 
     /// Vanilla `LivingEntity.detectEquipmentUpdates`, run by the living tick: compares what each
@@ -799,6 +872,7 @@ impl LivingEntity {
     /// A slot that something writes through the inventory, the equipment map or a command goes
     /// out with the next diff: nothing sends an equipment packet by itself.
     pub fn detect_equipment_updates(&self, caller: &dyn EntityBase) {
+        let mutated = self.mutated_equipment.swap(0, Relaxed);
         let changes = self.collect_equipment_changes(caller);
         if changes.is_empty() {
             return;
@@ -874,6 +948,8 @@ impl LivingEntity {
         for (slot, stack) in changed {
             last[slot.get_slot_index() as usize] = stack;
         }
+        drop(last);
+        self.emit_equip_events(caller, &changes, mutated);
     }
 
     /// The slots whose stack differs from the one that the last diff stored, as the slot, the
@@ -1347,15 +1423,14 @@ impl LivingEntity {
         stack: &ItemStack,
         event: pumpkin_data::game_event::GameEvent,
     ) {
-        if stack
-            .get_data_component::<pumpkin_data::data_component_impl::UseEffectsImpl>()
-            .is_none_or(|u| u.interact_vibrations)
+        if !stack.is_empty()
+            && stack
+                .get_data_component::<pumpkin_data::data_component_impl::UseEffectsImpl>()
+                .is_some_and(|u| u.interact_vibrations)
         {
-            self.entity.world.load().emit_game_event_by(
-                event.name(),
-                self.entity.pos.load(),
-                &self.entity,
-            );
+            let world = self.entity.world.load();
+            let source = world.get_entity_by_id(self.entity.entity_id);
+            world.game_event(source.as_deref(), event, self.entity.pos.load());
         }
     }
 
@@ -1525,7 +1600,7 @@ impl LivingEntity {
             return;
         };
         let Some(player) = caller.get_player() else {
-            self.finish_consumable(caller, &item);
+            self.consume_food_and_effects(caller, &item);
             self.clear_active_hand();
             return;
         };
@@ -1553,7 +1628,7 @@ impl LivingEntity {
             }
         }
 
-        self.finish_consumable(caller, &item);
+        self.consume_food_and_effects(caller, &item);
         // `Consumable.onConsume` awards `Stats.ITEM_USED` with the trigger.
         if item.get_data_component::<ConsumableImpl>().is_some() {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
@@ -1566,23 +1641,6 @@ impl LivingEntity {
         );
         player.apply_use_cooldown(&item);
         self.clear_active_hand();
-    }
-
-    /// The effects of a consumable, then the game event of `Consumable.onConsume`.
-    fn finish_consumable(&self, caller: &dyn EntityBase, item: &ItemStack) {
-        self.consume_food_and_effects(caller, item);
-        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
-            self.entity.world.load().emit_game_event_by(
-                if consumable.animation == ConsumeAnimation::Drink {
-                    pumpkin_data::game_event::GameEvent::Drink
-                } else {
-                    pumpkin_data::game_event::GameEvent::Eat
-                }
-                .name(),
-                self.entity.pos.load(),
-                &self.entity,
-            );
-        }
     }
 
     pub fn was_recently_stabbed(&self, target_id: i32, now: i32, allowed_ticks: i32) -> bool {
@@ -3602,13 +3660,6 @@ impl LivingEntity {
             if perished && !is_player {
                 emit_die();
             }
-            // A mob that sends the death status after its loot, as vanilla `die` does.
-            let emit_death_game_event = dyn_self
-                .get_mob()
-                .is_some_and(Mob::emits_entity_die_game_event);
-            if !emit_death_game_event {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-            }
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
                 if let Some(player) = cause_ent
@@ -3688,6 +3739,9 @@ impl LivingEntity {
                 && has_player_kill
                 && world.level_info.load().game_rules.mob_drops
                 && dyn_self.should_drop_experience()
+                // Takes the experience before the orbs appear. Under a `FireDeferral` the death
+                // event reaches a sculk catalyst only later, and it must find none then.
+                && self.consume_experience()
             {
                 let amount = dyn_self.get_experience_reward(killer);
                 let amount = crate::plugin::living_events::experience_drop(
@@ -3698,9 +3752,6 @@ impl LivingEntity {
                 if amount > 0 {
                     ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
                 }
-            }
-            if !emit_death_game_event {
-                self.entity.pose.store(EntityPose::Dying);
             }
 
             // Players drop every inventory slot in `Player::handle_killed`.
@@ -3742,10 +3793,8 @@ impl LivingEntity {
             }
             // A kill that `killedEntity` refused keeps the drops of `on_die`, which ran before it.
             world.spawn_item_drops(held_drops);
-            if emit_death_game_event {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-                self.entity.pose.store(EntityPose::Dying);
-            }
+            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+            self.entity.pose.store(EntityPose::Dying);
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
@@ -4002,7 +4051,6 @@ impl LivingEntity {
                     direct_entity_type: source
                         .map(|entity| entity.get_entity().entity_type.resource_name),
                 });
-                credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
         }
     }
@@ -4211,6 +4259,7 @@ impl LivingEntity {
                 held.decrement(1);
                 equipment.put(&slot, held);
                 drop(equipment);
+                self.note_equipment_mutation(&slot);
                 self.set_health(1.0);
             }
 
@@ -4407,6 +4456,7 @@ impl LivingEntity {
                             crate::entity::equipment_break_status(&slot),
                             ActorEventID::None,
                         );
+                        self.note_equipment_mutation(&slot);
                         stack.clear();
                     }
                     if result != DamageResult::Untouched {
@@ -4523,6 +4573,7 @@ impl LivingEntity {
                 super::equipment_break_status(slot),
                 ActorEventID::None,
             );
+            self.note_equipment_mutation(slot);
         }
         true
     }
@@ -4566,6 +4617,7 @@ impl LivingEntity {
                 super::equipment_break_status(slot),
                 ActorEventID::None,
             );
+            self.note_equipment_mutation(slot);
         }
         *expected = updated;
         result != DamageResult::Broken && !expected.is_empty()
@@ -4797,6 +4849,7 @@ impl LivingEntity {
                 .store(false, Ordering::Relaxed);
         }
 
+        self.experience_consumed.store(false, Relaxed);
         self.dead.store(false, Relaxed);
     }
 
@@ -5744,6 +5797,10 @@ impl LivingEntity {
                 );
             }
         }
+        if dmg_to_health > 0.0 {
+            self.entity
+                .emit_own_game_event(caller, GameEvent::EntityDamage);
+        }
     }
 
     pub fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
@@ -6181,6 +6238,14 @@ impl LivingEntity {
                 }
             }
         }
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            let event = if consumable.animation == ConsumeAnimation::Drink {
+                GameEvent::Drink
+            } else {
+                GameEvent::Eat
+            };
+            self.entity.emit_own_game_event(caller, event);
+        }
     }
 
     pub(crate) fn apply_use_remainder(
@@ -6321,7 +6386,7 @@ impl LivingEntity {
                     if let Some(vehicle) = caller.get_entity().get_vehicle() {
                         vehicle
                             .get_entity()
-                            .remove_passenger_sync(caller.get_entity().entity_id);
+                            .remove_passenger_before_teleport(caller.get_entity().entity_id);
                         if caller.get_entity().has_vehicle() {
                             continue;
                         }
@@ -6351,7 +6416,7 @@ impl LivingEntity {
                             EntityStatus::Teleport,
                             ActorEventID::None,
                         );
-                        world.emit_game_event_by("teleport", center, &self.entity);
+                        world.game_event(Some(caller), GameEvent::Teleport, center);
                         // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
                         if !self.entity.is_silent() {
                             let (sound, category) =
