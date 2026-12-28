@@ -887,6 +887,8 @@ pub struct Player {
     packet_guard: Mutex<()>,
     /// A leave waits here for the action that runs.
     action_gate: action_gate::ActionGate,
+    /// A death since [`Self::freeze`], or one that ran beside it, never drops the items.
+    keeps_items: AtomicBool,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1245,6 +1247,7 @@ impl Player {
             inbound_packets: SegQueue::new(),
             packet_guard: Mutex::new(()),
             action_gate: action_gate::ActionGate::default(),
+            keeps_items: AtomicBool::new(false),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -7773,9 +7776,23 @@ impl Player {
         (!self.is_leaving()).then_some(action)
     }
 
+    /// Ends the changes of what the player holds, before the first copy of the state that its leave
+    /// keeps. A mod can break this copy, and a later one still has the same items.
+    pub(crate) fn freeze(&self) {
+        // Read first: a death that finds the items frozen ends without a drop.
+        let has_died = self.living_entity.health.load() <= 0.0 && !self.action_gate.is_running();
+        self.inventory.freeze();
+        self.ender_chest_inventory.freeze();
+        self.freeze_shoulders();
+        if !has_died {
+            self.keeps_items.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Whether the leave goes on beside a death that has not dropped the items.
     pub(crate) fn dies_with_items(&self) -> bool {
-        self.action_gate.is_running()
+        let gate = &self.action_gate;
+        (self.keeps_items.load(Ordering::SeqCst) || gate.has_left() && gate.is_running())
             && self.living_entity.health.load() <= 0.0
             && !self.inventory.is_empty()
     }

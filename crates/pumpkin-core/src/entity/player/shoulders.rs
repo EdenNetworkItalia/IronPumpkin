@@ -75,9 +75,9 @@ impl Player {
         true
     }
 
-    /// Before the last copy of a player that leaves. A command can still change its game mode, which
-    /// releases the entities.
-    pub(crate) fn freeze_shoulders(&self) {
+    /// A part of [`Self::freeze`]. A command can still change the game mode of a player that left,
+    /// which releases the entities.
+    pub(super) fn freeze_shoulders(&self) {
         self.shoulders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

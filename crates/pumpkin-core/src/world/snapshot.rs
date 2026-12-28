@@ -607,9 +607,7 @@ impl Saves {
         if !server.player_data_storage.is_parting(player) {
             return Ok(());
         }
-        player.inventory().freeze();
-        player.ender_chest_inventory().freeze();
-        player.freeze_shoulders();
+        player.freeze();
         let storage = server_storage(server);
         let PlayerPart {
             data,
@@ -623,10 +621,6 @@ impl Saves {
         let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
         if let Some(root_vehicle) = root_vehicle {
             data.put_compound("RootVehicle", root_vehicle);
-        }
-        if player.dies_with_items() {
-            // The respawn of a dead player clears its inventory.
-            data.put("Health", NbtTag::Float(1.0));
         }
         let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
         server.player_data_storage.park(left);
@@ -1647,7 +1641,13 @@ impl Forest {
         let uuid = player.gameprofile.id;
         let node = self.players.get(&player_key(player));
         let node = node.map(|(node, _)| &self.nodes[*node]);
-        let data = node.and_then(|node| self.write(node));
+        let mut data = node.and_then(|node| self.write(node));
+        if let Some(data) = &mut data
+            && player.dies_with_items()
+        {
+            // The respawn of a dead player clears its inventory.
+            data.put("Health", NbtTag::Float(1.0));
+        }
         let mut fallback = None;
         let vehicle = node.and_then(|node| node.parent);
         let root_vehicle = match (vehicle, self.saved.data.get(&uuid)) {
