@@ -15,7 +15,23 @@ use super::{
     BlockBreakEvent, BlockMultiPlaceEvent, BlockPlaceEvent, ChunkLoadEvent, EVENT_HANDLERS,
     ErasedEventHandler, Event, EventAccessError, EventPriority, EventRef, PlayerInteractEvent,
 };
-use crate::{Context, Server, host::neoforge_events, registry::LocalBoxFuture};
+use crate::{Context, Entity, ItemStack, Server, host::neoforge_events, registry::LocalBoxFuture};
+
+impl Entity {
+    /// Removes this item entity from its world and returns the stack that it has at that moment, in
+    /// one step
+    ///
+    /// Use it to pick up an item. With a read of the stack and [`Entity::remove`], a player or a
+    /// hopper can take the item between the two calls, and then it exists twice. After a partial
+    /// pickup, this returns the rest
+    ///
+    /// Returns `None`, and changes nothing, when this is no item entity or when somebody took or
+    /// removed it before
+    #[must_use]
+    pub fn take_item_entity(&self) -> Option<ItemStack> {
+        neoforge_events::take_item_entity(self)
+    }
+}
 
 /// An event of `neoforge-events`, implemented by the WIT record of its data
 pub trait NeoForgeEventKind: Sized {

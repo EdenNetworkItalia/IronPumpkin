@@ -1,5 +1,6 @@
 /// The events that IronPumpkin fires with the names, fields, cancel and result rules of
-/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events.
+/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events. The
+/// other functions that only IronPumpkin has are here too.
 ///
 /// A handler registers by name, and `handle-event` receives the event. The host compares each
 /// type of this interface with the one of the guest, so a published record or enum never changes,
@@ -32,6 +33,15 @@ interface neoforge-events {
     ///
     /// Returns an error for a name that the server does not know.
     register-event: func(context: borrow<context>, handler-id: u32, name: string, event-priority: event-priority, blocking: bool) -> result<_, string>;
+
+    /// Removes an item entity from its world and returns the stack that it has at that moment, in
+    /// one step: a player, a mob, a hopper or a merge with another item entity gets none of it.
+    /// After a partial pickup, this returns the rest. The `entity-leave-level-event` and the
+    /// removal for the clients follow after the guest call returns.
+    ///
+    /// Returns none, and changes nothing, when the entity is no item entity or when somebody took or
+    /// removed it before.
+    take-item-entity: func(entity: borrow<entity>) -> option<item-stack>;
 
     /// NeoForge `TriState`: allow, let vanilla decide, or refuse.
     enum tri-state {
