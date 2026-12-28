@@ -1,4 +1,3 @@
-use crate::Block;
 use crate::Enchantment;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;

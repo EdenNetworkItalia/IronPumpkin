@@ -15,7 +15,6 @@ use crossbeam::channel::Receiver;
 use dashmap::DashMap;
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::item::{BedrockItem, BedrockItemVersion};
-use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_protocol::bedrock::client::item_registry::{CItemRegistry, ItemData};
@@ -25,8 +24,6 @@ use pumpkin_protocol::bedrock::client::{
     block_actor_data::CBlockActorData,
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
-use pumpkin_protocol::codec::data_component::data_to_proto_sound;
-use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::generation::structure::start::StructureStart;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
@@ -89,10 +86,9 @@ mod unread_blocks;
 pub use unread_blocks::UnreadBlock;
 pub(crate) use unread_blocks::is_placeholder_at;
 
+use crate::block::BlockEvent;
 use crate::block::RandomTickArgs;
 use crate::plugin::level_events::TickEventHandlers;
-use crate::world::chunker::is_within_chebyshev_distance;
-use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
     block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
@@ -102,7 +98,11 @@ use crate::{
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
-    net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
+    net::{
+        ClientPlatform,
+        bedrock::BedrockClient,
+        java::{JavaClient, JoinEventState},
+    },
     plugin::{
         block::block_break::BlockBreakEvent,
         player::{
@@ -121,27 +121,19 @@ pub use explosion::{
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
 use pumpkin_config::BasicConfiguration;
-use pumpkin_data::block_properties::{blocks_movement, is_air};
+use pumpkin_data::block_properties::is_air;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::dynamic_registries;
 use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::noise_settings::NoiseSettings;
 use pumpkin_data::{
-    Block, BlockStateId,
-    entity::{EntityStatus, EntityType},
-    fluid::Fluid,
-    item_stack::ItemStack,
-    particle::Particle,
-    sound::{Sound, SoundCategory},
-    world::{RAW, WorldEvent},
+    Block, BlockStateId, entity::EntityType, fluid::Fluid, item_stack::ItemStack, world::WorldEvent,
 };
-use pumpkin_data::{BlockDirection, BlockId, BlockState, HorizontalFacingExt, translation};
+use pumpkin_data::{BlockId, BlockState, translation};
+use pumpkin_inventory::Clearable;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::EncodingKey;
 use pumpkin_protocol::bedrock::client::set_actor_data::{
@@ -151,49 +143,37 @@ use pumpkin_protocol::bedrock::client::start_game::{
     BlockProperty, CStartGame, ServerTelemetryData,
 };
 use pumpkin_protocol::java::client::play::{
-    CBlockUpdate, CDisguisedChatMessage, CExplosion, CRespawn, CSetBlockDestroyStage, CWorldEvent,
-    PlayerSpawnData,
+    CBlockUpdate, CRespawn, CSetBlockDestroyStage, CWorldEvent, PlayerSpawnData,
 };
 use pumpkin_protocol::java::client::play::{
     CPlayerSpawnPosition, CRecipeBookSettings, CSystemChatMessage,
 };
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_protocol::{
-    BClientPacket, ClientPacket, IdOr, SoundEvent,
-    bedrock::{
-        client::{
-            block_event::CBlockEvent as CBedrockBlockEvent,
-            creative_content::{
-                CCreativeContent, CreativeCategory, CreativeGroupInfoPayload,
-                CreativeItemEntryPayload,
-            },
-            level_sound_event::CLevelSoundEvent,
-            player_list::CPlayerList,
-            remove_actor::CRemoveActor,
-            start_game::{Experiments, GamePublishSetting, LevelSettings},
-            update_attributes::{AttributeData, CUpdateAttributes},
+    ClientPacket,
+    bedrock::client::{
+        block_event::CBlockEvent as CBedrockBlockEvent,
+        creative_content::{
+            CCreativeContent, CreativeCategory, CreativeGroupInfoPayload, CreativeItemEntryPayload,
         },
-        server::{
-            actor_event::{ActorEventID, SActorEvent},
-            text::SText,
-        },
+        player_list::CPlayerList,
+        remove_actor::CRemoveActor,
+        start_game::{Experiments, GamePublishSetting, LevelSettings},
+        update_attributes::{AttributeData, CUpdateAttributes},
     },
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
     java::{
         self,
         client::play::{
-            CBlockEntityData, CDamageEvent, CEntityStatus, CGameEvent, CLogin, CMultiBlockUpdate,
-            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, GameEvent,
-            InitChat, PlayerAction, PlayerInfoFlags,
+            CBlockEntityData, CGameEvent, CLogin, CMultiBlockUpdate, CPlayerInfoUpdate,
+            CRemoveEntities, CRemovePlayerInfo, CSetSelectedSlot, GameEvent, InitChat,
+            PlayerAction, PlayerInfoFlags,
         },
-        server::play::SChatMessage,
     },
 };
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{
-        CBlockEvent, CParticle, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect,
-    },
+    java::client::play::{CBlockEvent, CSetEquipment},
 };
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -204,7 +184,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
+    random::{get_seed, legacy_rand::LegacyRand},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -221,8 +201,8 @@ use pumpkin_world::{
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
+use rand::rng;
 use rand::seq::{IndexedRandom, SliceRandom};
-use rand::{RngExt, rng};
 use scoreboard::Scoreboard;
 use time::LevelTime;
 
@@ -242,12 +222,9 @@ pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, wea
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use pumpkin_config::lighting::LightingEngineConfig;
-use pumpkin_data::effect::StatusEffect;
-use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
+use pumpkin_world::chunk::ChunkHeightmapType::{self};
 use uuid::Uuid;
 use weather::Weather;
 
@@ -8274,8 +8251,6 @@ impl WorldPortalExt for WorldPortal {
         }
     }
 }
-
-impl CubicCurve {}
 
 /// Vanilla `Entity.hasExactlyOnePlayerPassenger` for the root of a ride that is no player itself.
 pub(crate) fn has_exactly_one_player_passenger(root: &Arc<dyn EntityBase>) -> bool {

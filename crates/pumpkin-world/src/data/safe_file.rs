@@ -814,7 +814,11 @@ mod tests {
         let path = dir.path().join("a.dat");
         let mut compound = NbtCompound::new();
         compound.put_int("v", 1);
-        fs::write(&path, Nbt::new(String::new(), compound).write().unwrap()).expect("write");
+        fs::write(
+            &path,
+            Nbt::new(String::new(), compound).try_write().unwrap(),
+        )
+        .expect("write");
 
         assert_eq!(value_of(&path, "v"), Some(1));
     }

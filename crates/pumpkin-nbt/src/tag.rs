@@ -807,7 +807,7 @@ mod depth_tests {
     /// Whether each reader of the server accepts `root`: the disk readers of chunks and player
     /// files, and the network readers of a tag, of a compound payload and of a skipped tag.
     fn readers(root: &NbtCompound) -> [(&'static str, bool); 5] {
-        let named = Nbt::new(String::new(), root.clone()).write().unwrap();
+        let named = Nbt::new(String::new(), root.clone()).try_write().unwrap();
         // A named root: the compound id and an empty name, then the payload.
         let payload = &named[3..];
         let mut gzip = Vec::new();
@@ -955,12 +955,12 @@ mod depth_tests {
             .spawn(|| {
                 for (_, list_at) in SHAPES {
                     let bytes = Nbt::new(String::new(), nested(MAX_NBT_DEPTH, list_at))
-                        .write()
+                        .try_write()
                         .unwrap();
                     let read = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(&bytes[..])))
                         .unwrap()
                         .root_tag;
-                    assert_eq!(Nbt::new(String::new(), read).write().unwrap(), bytes);
+                    assert_eq!(Nbt::new(String::new(), read).try_write().unwrap(), bytes);
                 }
             })
             .unwrap()

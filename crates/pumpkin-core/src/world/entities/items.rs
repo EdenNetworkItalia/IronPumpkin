@@ -2,7 +2,7 @@
 
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
-use crate::world::World;
+use crate::world::{World, hold_back_item_drop};
 use pumpkin_data::BlockDirection;
 use pumpkin_data::{entity::EntityType, item_stack::ItemStack};
 use pumpkin_inventory::Inventory;
@@ -39,7 +39,7 @@ impl World {
         if stack.is_empty() {
             return;
         }
-        let Some(stack) = ironpumpkin::hold_back_item_drop(spawn_pos, stack, false) else {
+        let Some(stack) = hold_back_item_drop(spawn_pos, stack, false) else {
             return;
         };
         let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);

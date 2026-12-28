@@ -11,8 +11,9 @@ use crate::{
 use bytes::BufMut;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
-use pumpkin_protocol::{BClientPacket, ClientPacket};
+use pumpkin_protocol::{BClientPacket, ClientPacket, EncodingKey};
 use pumpkin_util::math::vector2::Vector2;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::error;
 

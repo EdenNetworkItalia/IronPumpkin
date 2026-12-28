@@ -5,7 +5,7 @@
 //! one step under the lock of the inventory, before its result appears, and a copy goes back only
 //! over the stack it was made from.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLockWriteGuard};
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;

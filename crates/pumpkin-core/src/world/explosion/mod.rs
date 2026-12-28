@@ -20,7 +20,7 @@ use crate::{
     world::loot::LootContextParameters,
 };
 
-use super::{BlockFlags, World};
+use super::{BlockChange, BlockFlags, World};
 use crate::plugin::level_events;
 
 mod block_cache;

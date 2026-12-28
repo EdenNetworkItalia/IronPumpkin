@@ -7,11 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use pumpkin_data::Block;
-use pumpkin_data::entity::EntityType;
-use pumpkin_data::item::Item;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
-use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
     bedrock::client::{
@@ -1417,15 +1413,6 @@ pub enum NameTagVisibility {
 }
 
 impl NameTagVisibility {
-    pub(crate) fn from_name(name: &str) -> Self {
-        match name {
-            "never" => Self::Never,
-            "hideForOtherTeams" => Self::HideForOtherTeams,
-            "hideForOwnTeam" => Self::HideForOwnTeam,
-            _ => Self::Always,
-        }
-    }
-
     pub(crate) fn display_name(self) -> TextComponent {
         TextComponent::translate(format!("team.visibility.{}", self.to_str()), [])
     }

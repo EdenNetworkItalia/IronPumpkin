@@ -11,6 +11,7 @@ use pumpkin_world::world::BlockAccessor;
 use pumpkin_world::world::BlockFlags;
 use rand::{RngExt, rng};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 // Weather timing constants
 const RAIN_DELAY_MIN: i32 = 12_000;
@@ -339,7 +340,7 @@ impl World {
             && crate::block::blocks::snow::can_place_at(self, pos)
     }
 
-    fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
+    pub(in crate::world) fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
         if !(self.is_raining() && self.is_thundering()) {
             return;
         }

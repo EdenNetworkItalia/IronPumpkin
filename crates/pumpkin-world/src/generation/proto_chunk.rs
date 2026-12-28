@@ -38,6 +38,7 @@ use crate::biome::BiomeSupplier;
 use crate::chunk::below::ChunkPart;
 use crate::chunk::format::LightContainer;
 use crate::chunk::palette::{BiomePalette, BlockPalette, SectionBiomePalette};
+use crate::chunk::post_processing::PostProcessing;
 use crate::chunk::unread::{PaletteLayer, UnreadPalettes};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};

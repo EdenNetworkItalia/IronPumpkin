@@ -662,7 +662,8 @@ fn take_chunk_status(root_tag: &mut NbtCompound) -> ChunkStatus {
         Some(NbtTag::Compound(retrogen)) => Some(retrogen),
         _ => None,
     };
-    let below_zero = !root_tag.has("Status") && retrogen.as_ref().is_some_and(is_below_zero_retrogen);
+    let below_zero =
+        !root_tag.has("Status") && retrogen.as_ref().is_some_and(is_below_zero_retrogen);
     let old = root_tag
         .get_string("Status")
         .map_or(ChunkStatus::Empty, parse_chunk_status);
@@ -2910,7 +2911,7 @@ mod tests {
 
         // The datafixer writes Y as an int, so the test must too.
         let bytes = test_chunk(vec![test_section(-4, "minecraft:stone", true)])
-            .write()
+            .try_write()
             .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk without yPos parses");
@@ -2929,7 +2930,7 @@ mod tests {
             test_section(-4, "minecraft:stone", true),
             test_section(0, "minecraft:dirt", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("int Y chunk parses");
         assert_eq!(
@@ -2958,7 +2959,7 @@ mod tests {
             test_section(0, "minecraft:stone", true),
             test_section(4, "minecraft:dirt", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("mixed Y chunk parses");
@@ -2990,7 +2991,7 @@ mod tests {
             light_section,
             test_section(0, "minecraft:stone", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("light section ignored");
@@ -3007,7 +3008,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         let bytes = test_chunk(vec![test_section(1, "minecraft:stone", true)])
-            .write()
+            .try_write()
             .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("caps at zero");
         // The only section sits at Y=1, so the cap has to bring the chunk down
@@ -3035,7 +3036,7 @@ mod tests {
             NbtTag::ByteArray(vec![0x0Fi8; 2048].into_boxed_slice()),
         );
 
-        let bytes = test_chunk(vec![light_section]).write().unwrap();
+        let bytes = test_chunk(vec![light_section]).try_write().unwrap();
         let Err(error) = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)) else {
             panic!("chunk without yPos and without biomes must fail");
         };
@@ -3233,13 +3234,8 @@ mod tests {
         chunk.set_custom_data("plugin", "text", NbtTag::String("x".repeat(65_536).into()));
         let mut entity = NbtCompound::new();
         entity.put_string("text", "x".repeat(65_536));
-        let entities = ChunkEntityData {
-            x: 0,
-            z: 0,
-            data: vec![entity].into(),
-            live: false.into(),
-            dirty: true.into(),
-        };
+        let entities = ChunkEntityData::new(Vector2::new(0, 0), vec![entity]);
+        entities.mark_dirty(true);
         for result in [chunk.to_bytes(), chunk.to_pump_bytes(), entities.to_bytes()] {
             assert!(matches!(
                 result,
@@ -3421,8 +3417,8 @@ mod tests {
         nbt.root_tag.put_long("LastUpdate", 1_287_805);
 
         let written = nbt.root_tag.clone();
-        let chunk =
-            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk = ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0))
+            .expect("chunk parses");
         let saved = chunk.to_bytes().expect("chunk serializes");
 
         let mut cursor = std::io::Cursor::new(saved.as_ref());
@@ -3448,8 +3444,8 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
-        let chunk =
-            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk = ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0))
+            .expect("chunk parses");
         chunk
             .preserved_tags
             .lock()
@@ -3477,7 +3473,7 @@ mod tests {
             .root_tag
             .put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         assert!(matches!(
-            ChunkData::from_bytes(&old_anvil.write().unwrap(), Vector2::new(0, 0)),
+            ChunkData::from_bytes(&old_anvil.try_write().unwrap(), Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(
                 ChunkParsingError::UnsupportedDataVersion(_)
             ))
@@ -3485,7 +3481,7 @@ mod tests {
 
         let valid = ChunkData::from_bytes(
             &test_chunk(vec![test_section(-4, "minecraft:stone", true)])
-                .write()
+                .try_write()
                 .unwrap(),
             Vector2::new(0, 0),
         )
@@ -3503,7 +3499,7 @@ mod tests {
         old_entity.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         old_entity.put("Position", NbtTag::IntArray(vec![0, 0]));
         let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity)
-            .write()
+            .try_write()
             .unwrap();
         assert!(matches!(
             ChunkEntityData::from_bytes(&old_entity_bytes, Vector2::new(0, 0)),

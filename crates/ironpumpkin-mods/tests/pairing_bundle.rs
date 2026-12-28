@@ -188,7 +188,7 @@ impl Scene {
             .unwrap()
             .push(golem.clone());
         let vehicle_base: Arc<dyn EntityBase> = vehicle.clone();
-        *base.vehicle.lock().unwrap() = Some(Arc::downgrade(&vehicle_base));
+        base.set_vehicle(Some(Arc::downgrade(&vehicle_base)));
         let holder_base: Arc<dyn EntityBase> = holder.clone();
         *base.leashed_to.lock().unwrap() = Some(Arc::downgrade(&holder_base));
         base.set_data(*MANA.get().unwrap(), 5);
@@ -523,7 +523,7 @@ fn a_bundle_that_does_not_fit_is_dropped_as_a_whole() {
 fn a_teleport_during_the_pairing_gives_an_absolute_place_after_it() {
     let _serial = support::serial();
     let scene = Scene::new("BundleTeleport");
-    scene.golem.get_entity().vehicle.lock().unwrap().take();
+    scene.golem.get_entity().set_vehicle(None);
     let golem = scene.golem.clone();
     scene.during_spawn_data(move || {
         let place = Vector3::new(9.0, 121.0, 9.0);

@@ -58,8 +58,6 @@ pub fn build() -> TokenStream {
                 custom_stat_from_name_arms.push(quote! { #name => Some(Self::#stat_ident) });
                 custom_stat_variants.push(quote! { #stat_ident = #stat_id });
                 custom_stat_from_id_arms.push(quote! { #stat_id => Some(Self::#stat_ident) });
-                let stripped = stat_name.replace("minecraft:", "");
-                custom_stat_from_name_arms.push(quote! { #stripped => Some(Self::#stat_ident) });
             }
         }
     }
@@ -138,15 +136,6 @@ pub fn build() -> TokenStream {
             pub const fn from_i32(id: i32) -> Option<Self> {
                 match id {
                     #(#custom_stat_from_id_arms,)*
-                    _ => None,
-                }
-            }
-
-            #[must_use]
-            pub fn from_registry_key(name: &str) -> Option<Self> {
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                match name {
-                    #(#custom_stat_from_name_arms,)*
                     _ => None,
                 }
             }

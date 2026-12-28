@@ -231,11 +231,13 @@ async fn the_scoreboard_is_saved() -> TestResult {
     {
         // The server has no command for these values.
         let mut scoreboard = server.scoreboard.lock().unwrap();
-        let kills = scoreboard
-            .get_objective_mut("kills")
-            .ok_or("no objective")?;
+        let mut kills = scoreboard
+            .get_objective("kills")
+            .ok_or("no objective")?
+            .clone();
         kills.render_type = RenderType::Hearts;
         kills.number_format = Some(NumberFormat::Blank);
+        scoreboard.update_objective(&NoTarget, kills);
         let mut score = scoreboard
             .get_score("alice", "kills")
             .ok_or("no score")?
@@ -1337,10 +1339,7 @@ fn a_criterion_is_read_as_vanilla_reads_it() {
             "{name}"
         );
     }
-    assert_eq!(
-        canonical("teamkill.red").as_deref(),
-        Some("teamkill.red")
-    );
+    assert_eq!(canonical("teamkill.red").as_deref(), Some("teamkill.red"));
     for name in [
         "minecraft.custom:minecraft.nothing",
         "mymod.mined:stone",

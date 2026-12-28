@@ -1,6 +1,6 @@
 //! Block and entity collision queries on `World` (vanilla `CollisionGetter`).
 
-use super::World;
+use super::{World, collision_context};
 use crate::entity::{Entity, EntityBase};
 use pumpkin_data::block_properties::blocks_movement;
 use pumpkin_data::fluid::FluidState;

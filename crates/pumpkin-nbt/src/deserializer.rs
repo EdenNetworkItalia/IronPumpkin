@@ -712,7 +712,7 @@ mod tests {
             root.put("large", tag);
             root.put_int("after", 7);
             let document = Nbt::new(String::new(), root);
-            let bytes = document.clone().write().unwrap();
+            let bytes = document.clone().try_write().unwrap();
             let read = [
                 Nbt::read(&mut NbtReadHelperJava::from_file(Cursor::new(&bytes[..]))),
                 Nbt::read(&mut NbtReadHelperJava::from_file(Cursor::new(

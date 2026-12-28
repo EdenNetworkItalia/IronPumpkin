@@ -111,7 +111,7 @@ fn signs_read_from_data_older_than_5002_get_the_op_flag() {
         nbt.root_tag
             .put_list("block_entities", vec![NbtTag::Compound(sign)]);
 
-        let chunk = ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).unwrap();
+        let chunk = ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0)).unwrap();
         let block_entities = chunk.pending_block_entities.lock().unwrap();
         block_entities[&pos].get_bool("allow_op_features")
     };
@@ -175,7 +175,7 @@ fn chunk_with_a_missing_section_loads_plains() {
         test_section(-4, "minecraft:stone", true),
         test_section(-2, "minecraft:stone", true),
     ])
-    .write()
+    .try_write()
     .unwrap();
 
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
@@ -232,7 +232,7 @@ fn chunk_with_a_26_3_bare_name_palette_keeps_its_blocks() {
     block_states.put("data", NbtTag::LongArray(vec![1; 256]));
     let mut section = test_section(-4, "minecraft:dirt", true);
     section.put("block_states", NbtTag::Compound(block_states));
-    let bytes = test_chunk(vec![section]).write().unwrap();
+    let bytes = test_chunk(vec![section]).try_write().unwrap();
 
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
     assert_eq!(
@@ -383,7 +383,7 @@ fn chunk_with_an_unknown_biome_loads_plains() {
         );
         section.put("biomes", NbtTag::Compound(biomes));
         ChunkData::from_bytes(
-            &test_chunk(vec![section]).write().unwrap(),
+            &test_chunk(vec![section]).try_write().unwrap(),
             Vector2::new(0, 0),
         )
     };
@@ -479,7 +479,7 @@ fn vanilla_structures_tag_feeds_the_lookup_and_survives_a_save() {
     use pumpkin_data::structures::StructureKeys;
     use pumpkin_util::math::{block_box::BlockBox, position::BlockPos, vector2::Vector2};
 
-    let bytes = vanilla_chunk_with_structures().write().unwrap();
+    let bytes = vanilla_chunk_with_structures().try_write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(-2, 1))
         .expect("chunk with a structures tag parses");
 
@@ -564,7 +564,7 @@ fn saved_biome_palette_prefixes_vanilla_names() {
     use crate::chunk::ChunkData;
     use pumpkin_util::math::vector2::Vector2;
 
-    let bytes = chunk_with_biome_palette().write().unwrap();
+    let bytes = chunk_with_biome_palette().try_write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
     let bytes = chunk.to_bytes().unwrap();
     let mut cursor = std::io::Cursor::new(&bytes[..]);
@@ -839,7 +839,7 @@ fn saved_tick(x: i32, delay: i32, priority: i32, block: &str) -> NbtTag {
 fn chunk_with_block_ticks(block_ticks: Vec<NbtTag>) -> ChunkData {
     let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
     nbt.root_tag.put("block_ticks", NbtTag::List(block_ticks));
-    ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses")
+    ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0)).expect("chunk parses")
 }
 
 /// Vanilla `SavedTick.unpack` triggers a saved tick at `gameTime + delay`, and the delay of an
@@ -1225,7 +1225,9 @@ mod pump_chunks_of_26_3 {
         let pos = Vector2::new(0, 0);
         assert!(matches!(
             ChunkData::upgrade_pump_chunk_bytes(&pump_chunk_with_26_3_ids(), pos),
-            Err(ChunkParsingError::UnregisteredBlock(_))
+            Err(ChunkConversionError::Read(ChunkReadingError::ParsingError(
+                ChunkParsingError::UnregisteredBlock(_)
+            )))
         ));
         assert!(matches!(
             ChunkData::from_bytes_to_rewrite(&pump_chunk_with_26_3_ids(), pos),
@@ -1366,7 +1368,9 @@ mod layout_26_4 {
     }
 
     fn parse(root: NbtCompound) -> ChunkData {
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root)
+            .try_write()
+            .unwrap();
         ChunkData::internal_from_bytes(&bytes, POS).unwrap()
     }
 

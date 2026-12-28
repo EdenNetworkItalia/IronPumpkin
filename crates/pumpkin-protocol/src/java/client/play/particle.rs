@@ -523,7 +523,9 @@ mod tests {
             (JavaMinecraftVersion::V_1_21_4, true),
         ] {
             let mut bytes = Vec::new();
-            packet.write_packet_data(&mut bytes, &version).unwrap();
+            packet
+                .write_packet_data(&mut bytes, &version.into())
+                .unwrap();
             if force_spawn {
                 assert_eq!(&bytes[..2], &[0, 1]);
             }

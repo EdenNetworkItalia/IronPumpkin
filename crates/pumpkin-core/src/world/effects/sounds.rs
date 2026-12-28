@@ -1,7 +1,7 @@
 //! Sound packets sent from `World` to nearby players.
 
-use crate::world::World;
 use crate::world::chunker::is_within_chebyshev_distance;
+use crate::world::{World, sound};
 use crate::{
     entity::{EntityBase, player::Player},
     net::ClientPlatform,
@@ -10,7 +10,6 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_protocol::{
     IdOr, bedrock::client::level_sound_event::CLevelSoundEvent, codec::var_int::VarInt,
-    java::client::play::CSoundEffect,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::random::RandomImpl;

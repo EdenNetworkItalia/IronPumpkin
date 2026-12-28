@@ -140,15 +140,7 @@ async fn interrupt_first_join(server: &Arc<Server>) -> Result<uuid::Uuid, String
         return Err("First chunk stalled before the player's view was installed".into());
     }
     let id = player.gameprofile.id;
-    server
-        .player_data_storage
-        .save_all_players(server)
-        .map_err(|e| e.to_string())?;
-    server
-        .advancement_manager
-        .save_all_players(&server.get_all_players())
-        .await
-        .map_err(|e| e.to_string())?;
+    server.save_all().await?;
     drop(join);
     timeout(Duration::from_secs(10), connection)
         .await
@@ -160,7 +152,7 @@ async fn interrupt_first_join(server: &Arc<Server>) -> Result<uuid::Uuid, String
             .any(|pos| world.level.is_chunk_watched(&pos))
         || tickets().get(&center) != before.get(&center)
         || player
-            .held_chunk_tickets
+            .held_chunk_ticket
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()

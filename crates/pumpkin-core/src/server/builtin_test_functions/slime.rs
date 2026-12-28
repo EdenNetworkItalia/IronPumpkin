@@ -11,7 +11,7 @@ use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
-    text::TextComponent,
+    text::{TextComponent, color::NamedColor},
 };
 
 use super::TestEventHandlers;

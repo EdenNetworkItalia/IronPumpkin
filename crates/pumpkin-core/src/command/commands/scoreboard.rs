@@ -1729,7 +1729,7 @@ mod tests {
         fn send_je<J: pumpkin_protocol::ClientPacket + Sync>(&self, packet: &J) {
             let mut bytes = Vec::new();
             packet
-                .write_packet_data(&mut bytes, &pumpkin_data::packet::CURRENT_MC_VERSION)
+                .write_packet_data(&mut bytes, &pumpkin_data::packet::CURRENT_MC_VERSION.into())
                 .unwrap();
             self.0.lock().unwrap().push(bytes);
         }

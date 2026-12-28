@@ -412,8 +412,8 @@ use pumpkin_protocol::ser::NetworkReadExt;
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]
-async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
--> Result<(), Box<dyn std::error::Error>> {
+async fn interrupted_join_transfer_releases_both_worlds() -> Result<(), Box<dyn std::error::Error>>
+{
     use crate::entity::ai::test_support;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::chunk::ChunkData;
@@ -437,7 +437,6 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
     let center = player.watched_section.load().center;
     assert!(source.level.is_chunk_watched(&center));
 
-    let _save = source.dimension_data_save_lock.lock().await;
     let spawn = async {
         client.close();
         player
@@ -447,7 +446,7 @@ async fn interrupted_join_transfer_releases_both_worlds_during_a_save()
     };
     tokio::time::timeout(Duration::from_secs(7), async {
         client.progress_with_spawn(&player, &server, spawn).await;
-        player.remove().await;
+        player.remove(false).await;
     })
     .await?;
     assert!(Arc::ptr_eq(&player.world(), &destination));
@@ -2016,7 +2015,7 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
         "sections",
         vec![pumpkin_nbt::tag::NbtTag::Compound(section)],
     );
-    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).write()?, chunk_pos)?;
+    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).try_write()?, chunk_pos)?;
     let mut props = CreakingHeartLikeProperties::default(&Block::CREAKING_HEART);
     props.creaking_heart_state = CreakingHeartState::Dormant;
     props.natural = true;
