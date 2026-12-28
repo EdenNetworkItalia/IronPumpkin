@@ -22,13 +22,12 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use crate::{
     block::{
         blocks::{anvil::AnvilBlock, falling::FallingBlock, speleothem},
-        entities::block_entity_from_nbt,
         placement::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
     plugin::api::events::entity::entity_change_block::EntityChangeBlockEvent,
     server::Server,
-    world::World,
+    world::{ContentMoved, World},
 };
 
 /// Vanilla `Entity.getAirDrag`.
@@ -146,19 +145,26 @@ impl FallingEntity {
         let Some(data) = block_data.as_ref() else {
             return;
         };
-        let Some(block_entity) = world.get_block_entity(&pos) else {
-            return;
-        };
-        let mut merged = NbtCompound::new();
-        block_entity.write_internal(&mut merged);
-        for (key, value) in &data.child_tags {
-            // Position and id stay those of the landed block entity.
-            if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
-                merged.child_tags.insert(key.clone(), value.clone());
+        // A hopper can fill the landed block before its data arrive.
+        for _ in 0..ContentMoved::MAX_TRIES {
+            let Some(block_entity) = world.get_block_entity(&pos) else {
+                return;
+            };
+            let mut read = NbtCompound::new();
+            block_entity.write_internal(&mut read);
+            let mut merged = read.clone();
+            for (key, value) in &data.child_tags {
+                // Position and id stay those of the landed block entity.
+                if !matches!(key.as_ref(), "x" | "y" | "z" | "id") {
+                    merged.child_tags.insert(key.clone(), value.clone());
+                }
             }
-        }
-        if let Some(reloaded) = block_entity_from_nbt(&merged) {
-            world.add_block_entity_from_nbt(reloaded, &merged);
+            if world
+                .load_changed_block_entity_nbt(pos, &merged, Some(&read))
+                .is_ok()
+            {
+                return;
+            }
         }
     }
 

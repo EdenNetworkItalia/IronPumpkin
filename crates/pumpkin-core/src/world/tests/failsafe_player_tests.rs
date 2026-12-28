@@ -386,9 +386,12 @@ async fn an_entity_keeps_effects_of_an_absent_mod() -> TestResult {
     assert!(fixture.world.spawn_entity(cow.clone()));
 
     let accessor = EntityDataAccessor::new(cow);
-    let mut merged = accessor.get_data().map_err(|_| "no data")?;
+    let read = accessor.get_data().map_err(|_| "no data")?;
+    let mut merged = read.clone();
     merged.put_bool("Silent", true);
-    accessor.set_data(&merged).map_err(|_| "not merged")?;
+    accessor
+        .set_data(&merged, &read)
+        .map_err(|_| "not merged")?;
 
     let records = fixture.records().await?;
     let record = records

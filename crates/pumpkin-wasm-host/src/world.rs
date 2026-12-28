@@ -1563,10 +1563,12 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
 
             // A loaded block entity never reads the pending NBT again, so swap in
             // a new one like `/clone` does, which also sends it to clients.
-            if current.is_some() {
+            if let Some(current) = world_ref.get_block_entity(&internal_pos) {
                 // Open screens hold the old block entity's inventory, and clicks
                 // there would no longer reach the block.
                 world_ref.close_container_screens_at(&internal_pos);
+                // A hopper can still hold it: the data of the guest replace its content.
+                pumpkin_core::block::entities::take_data(&current);
                 world_ref.add_block_entity_from_nbt(block_entity, &nbt);
                 // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
                 world_ref.update_neighbour_for_output_signal(
