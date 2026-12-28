@@ -1204,6 +1204,8 @@ fn a_player_who_leaves_drops_its_queued_tasks() {
     handle_play(&player, &play_payload(WORK_NETWORK, &[HOLD_PLAYER]));
     assert!(Arc::strong_count(&player) > 1);
     RUNTIME.block_on(player.remove(false));
+    // The saves keep the player until its leave ends.
+    server().remove_player(&player);
     assert_eq!(Arc::strong_count(&player), 1);
     let (_, work) = {
         let mut works = WORKS.lock().unwrap();
