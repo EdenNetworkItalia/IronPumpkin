@@ -1,18 +1,10 @@
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
-use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::item::Item;
-use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_macros::pumpkin_block;
-use pumpkin_util::Hand;
-use pumpkin_world::world::BlockFlags;
 
 use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{BlockBehaviour, OnPlaceArgs, UseWithItemArgs};
-use crate::entity::EntityBase;
-use crate::world::loot::{LootContextParameters, player_luck, roll_loot};
 
 #[pumpkin_block("minecraft:vault")]
 pub struct VaultBlock;
@@ -35,7 +27,7 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
         let state_id = args.world.get_block_state_id(args.position);
-        let mut props = VaultLikeProperties::from_state_id(state_id);
+        let props = VaultLikeProperties::from_state_id(state_id);
         if props.vault_state != VaultState::Active {
             return BlockActionResult::PassToDefaultBlockAction;
         }
@@ -47,114 +39,7 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
 
-        let item_id = args.item_stack.item.id;
-        let is_valid_key = if props.ominous {
-            item_id == Item::OMINOUS_TRIAL_KEY.id
-        } else {
-            item_id == Item::TRIAL_KEY.id
-        };
-
-        if !is_valid_key {
-            args.world.play_sound(
-                Sound::BlockVaultInsertItemFail,
-                SoundCategory::Blocks,
-                &args.position.to_f64(),
-            );
-            return BlockActionResult::SuccessServer;
-        }
-
-        let player_uuid = args.player.gameprofile.id;
-
-        if vault_entity.has_rewarded(&player_uuid) {
-            args.world.play_sound(
-                Sound::BlockVaultRejectRewardedPlayer,
-                SoundCategory::Blocks,
-                &args.position.to_f64(),
-            );
-            return BlockActionResult::SuccessServer;
-        }
-
-        props.vault_state = VaultState::Ejecting;
-        let ejecting = props.to_state_id(args.block);
-        if !args.change_block(state_id, ejecting, BlockFlags::NOTIFY_ALL) {
-            return BlockActionResult::Consume;
-        }
-        props.vault_state = VaultState::Active;
-        let active = props.to_state_id(args.block);
-        let close = || {
-            args.world
-                .set_block_state_if(args.position, active, BlockFlags::NOTIFY_ALL, |id| {
-                    id == ejecting
-                });
-        };
-
-        // `resolveItemsToEject` rolls with the key stack before it consumes the key.
-        let key_stack = args.item_stack.clone();
-        // The key leaves the hand before the loot appears. A handler can have moved it.
-        let hand = if *args.equipment_slot == EquipmentSlot::OFF_HAND {
-            Hand::Left
-        } else {
-            Hand::Right
-        };
-        if !args.player.use_item_for(hand, &key_stack, || true) {
-            close();
-            return BlockActionResult::Consume;
-        }
-        vault_entity.mark_rewarded(player_uuid);
-        args.player
-            .increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
-
-        args.world.play_sound(
-            Sound::BlockVaultInsertItem,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-        args.world.play_sound(
-            Sound::BlockVaultOpenShutter,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-
-        args.world.play_sound(
-            Sound::BlockVaultEjectItem,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
-
-        let custom_loot_table = vault_entity
-            .config
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(|cfg| cfg.get_string("loot_table").map(str::to_owned));
-        let default_loot_table = if props.ominous {
-            "minecraft:chests/trial_chambers/reward_ominous"
-        } else {
-            "minecraft:chests/trial_chambers/reward"
-        };
-        let loot_table_key = custom_loot_table.as_deref().unwrap_or(default_loot_table);
-        let loot_stacks = args
-            .world
-            .get_loot_table(loot_table_key)
-            .map(|handle| {
-                let params = LootContextParameters {
-                    world: Some(args.world),
-                    position: Some(args.position.to_centered_f64()),
-                    this_entity: Some(args.player.as_ref() as &dyn EntityBase),
-                    luck: player_luck(args.player),
-                    tool: Some(key_stack),
-                    ..Default::default()
-                };
-                roll_loot(&handle, 0, &params)
-            })
-            .unwrap_or_default();
-
-        for stack in loot_stacks {
-            args.world.drop_stack(args.position, stack);
-        }
-
-        close();
-
+        vault_entity.try_insert_key(args, props);
         BlockActionResult::SuccessServer
     }
 }

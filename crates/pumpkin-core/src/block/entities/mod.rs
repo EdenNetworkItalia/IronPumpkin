@@ -1058,6 +1058,7 @@ mod test {
             "jukebox",
             "mob_spawner",
             "trial_spawner",
+            "vault",
             "potent_sulfur",
             "sculk_sensor",
             "calibrated_sculk_sensor",
