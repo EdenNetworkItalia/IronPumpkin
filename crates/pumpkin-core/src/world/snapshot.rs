@@ -516,6 +516,7 @@ impl Saves {
         self.between_passes(|| {
             player.inventory().freeze();
             player.ender_chest_inventory().freeze();
+            player.freeze_shoulders();
             let storage = server_storage(server);
             let PlayerPart {
                 data,

@@ -261,6 +261,37 @@ async fn the_inventory_of_a_player_that_left_does_not_change() -> TestResult {
     Ok(())
 }
 
+/// A command that changes the game mode of a player releases its parrots. The save of a player that
+/// left has them already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parrot_of_a_player_that_left_stays_in_its_file() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let (here, _peer) = test_support::java_sound_recipient(&server, &world, "Here")?;
+    let (left, _peer) = test_support::java_sound_recipient(&server, &world, "Left")?;
+    let mut parrot = NbtCompound::new();
+    parrot.put_string("id", "minecraft:parrot".to_string());
+    for player in [&here, &left] {
+        player.get_entity().set_pos(POS);
+        player.get_entity().on_ground.store(true, Ordering::Relaxed);
+        assert!(player.accept_shoulder_parrot(parrot.clone()));
+    }
+    world.level_time.lock().unwrap().world_age += 100;
+    leave(&server, &left).await;
+    let released = [&left, &here].map(|player| {
+        player.release_shoulders();
+        world.entities.load().len()
+    });
+    let data = server
+        .player_data_storage
+        .load_data(&left.gameprofile.id)?
+        .ok_or("no file")?;
+    let is_taken = left.accept_shoulder_parrot(parrot);
+    server.shutdown().await;
+    assert_eq!((released, is_taken), ([0, 1], false));
+    assert!(data.has("ShoulderEntityLeft"));
+    Ok(())
+}
+
 /// The first save of a stop runs after the last tick, while the tasks of the plugins still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_save_without_a_ticker_waits_for_the_call_between_two_ticks() -> TestResult {

@@ -15,11 +15,13 @@ const SHOULDER_RELEASE_DELAY: i64 = 20;
 pub(super) struct Shoulders {
     entities: [Option<NbtCompound>; 2],
     mounted_at: i64,
+    /// The saved data of a player that left have the entities.
+    is_frozen: bool,
 }
 
 impl Shoulders {
     fn take_for_release(&mut self, now: i64) -> [Option<NbtCompound>; 2] {
-        if self.mounted_at + SHOULDER_RELEASE_DELAY >= now {
+        if self.is_frozen || self.mounted_at + SHOULDER_RELEASE_DELAY >= now {
             return [None, None];
         }
         // A cancelled spawn keeps its NBT and waits another release delay before retrying.
@@ -54,6 +56,9 @@ impl Player {
             .shoulders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shoulders.is_frozen {
+            return false;
+        }
         let Some(side) = (0..shoulders.entities.len())
             .find(|side| shoulders.entities[*side].is_none() && !self.is_shoulder_taken(*side))
         else {
@@ -68,6 +73,15 @@ impl Player {
             .world_age;
         self.sync_shoulder(side, shoulders.entities[side].as_ref());
         true
+    }
+
+    /// Before the last copy of a player that leaves. A command can still change its game mode, which
+    /// releases the entities.
+    pub(crate) fn freeze_shoulders(&self) {
+        self.shoulders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_frozen = true;
     }
 
     pub(crate) fn release_shoulders(&self) {
@@ -198,6 +212,7 @@ mod tests {
         let mut shoulders = Shoulders {
             entities: [Some(parrot), None],
             mounted_at: 10,
+            is_frozen: false,
         };
         assert!(shoulders.take_for_release(30).iter().all(Option::is_none));
         let saved = shoulders.take_for_release(31);
