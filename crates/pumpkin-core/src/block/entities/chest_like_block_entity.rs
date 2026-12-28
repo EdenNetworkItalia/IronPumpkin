@@ -24,12 +24,13 @@ macro_rules! impl_block_entity_for_chest {
 
                 let mut chest = Self {
                     position,
+                    closed: pumpkin_inventory::Closed::default(),
                     items: std::sync::RwLock::new(std::array::from_fn(|_| {
                         ItemStack::EMPTY.clone()
                     })),
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
-                    viewers: $crate::block::viewer::ViewerCountTracker::new(),
+                    viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
@@ -79,6 +80,9 @@ macro_rules! impl_block_entity_for_chest {
                 self.metadata.write_nbt(nbt);
             }
 
+            fn viewer_tracker(&self) -> Option<&$crate::block::viewer::ViewerCountTracker> {
+                Some(&self.viewers)
+            }
             fn is_ticking(&self) -> bool {
                 true
             }
@@ -283,24 +287,24 @@ macro_rules! impl_inventory_for_chest {
                 self.mark_dirty();
             }
 
+            fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+                Some(&self.closed)
+            }
+
             fn update_stack(
                 &self,
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
-                pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+                self.closed.update(&self.items, slot, update)
             }
 
-            fn on_open(&self) {
-                self.viewers.open_container();
-            }
-
-            fn on_close(&self) {
-                self.viewers.close_container();
-            }
-
-            fn on_close_by(&self, closer: Option<i32>) {
-                self.viewers.close_container_by(closer);
+            fn change_viewers(
+                &self,
+                opening: bool,
+                notify: &mut dyn FnMut(&$crate::block::viewer::ViewerCountTracker),
+            ) {
+                self.viewers.change(opening, notify);
             }
 
             fn mark_dirty(&self) {
@@ -410,10 +414,11 @@ macro_rules! impl_chest_helper_methods {
 
                 Self {
                     position,
+                    closed: pumpkin_inventory::Closed::default(),
                     items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
-                    viewers: $crate::block::viewer::ViewerCountTracker::new(),
+                    viewers: $crate::block::viewer::ViewerCountTracker::at(position),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,
                     metadata: $crate::block::entities::ContainerMetadata::default(),

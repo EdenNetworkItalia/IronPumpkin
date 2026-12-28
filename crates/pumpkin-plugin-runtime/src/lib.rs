@@ -5,7 +5,8 @@ mod policy;
 mod spawn;
 
 pub use chain::{
-    ROOT_CAUSE_DEPTH, WAITING_HANDLER, current_cause_depth, current_handler, current_packet_writer,
+    ROOT_CAUSE_DEPTH, ReentryContext, WAITING_HANDLER, current_cause_depth, current_handler,
+    current_packet_writer,
 };
 pub use executor::{
     LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,

@@ -43,7 +43,9 @@ fn config_custom_payload_appends_only_guest_responses() {
         data: b"s".to_vec(),
     });
 
-    event.apply_wasm_event(returned, &mut state).expect("write the event");
+    event
+        .apply_wasm_event(returned, &mut state)
+        .expect("write the event");
 
     assert_eq!(event.player_name, "Probe");
     assert_eq!(event.connection_type, ConnectionType::NeoForge);

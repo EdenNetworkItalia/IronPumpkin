@@ -72,7 +72,7 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
     }
 }
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::{any::Any, collections::HashMap, sync::Arc};
 use tracing::warn;
 
@@ -457,36 +457,34 @@ pub trait ScreenHandler: Send + Sync {
         }
     }
 
-    /// Called when the container is closed by the player.
-    ///
-    /// Default implementation drops the cursor item.
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    /// Returns items to offer or drop after releasing the handler lock.
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        self.take_cursor_items()
     }
 
-    /// Default close behavior - drops the cursor item. The screen takes no click any more.
-    fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
-        let behaviour = self.get_behaviour_mut();
-        behaviour.closed = true;
-        behaviour.drag_slots.clear();
+    /// Takes the stack of the cursor. The screen takes no click any more.
+    fn take_cursor_items(&self) -> Vec<ItemStack> {
+        let behaviour = self.get_behaviour();
+        behaviour.closed.store(true, Ordering::Relaxed);
+        let mut cursor = behaviour
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cursor.is_empty() {
+            Vec::new()
+        } else {
+            vec![std::mem::replace(&mut *cursor, ItemStack::EMPTY.clone())]
+        }
+    }
 
-        let carried = std::mem::replace(
-            &mut *behaviour
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ItemStack::EMPTY.clone(),
+    fn take_close_items(&self, inventory: &dyn Inventory, slots: usize) -> Vec<ItemStack> {
+        let mut items = self.take_cursor_items();
+        items.extend(
+            (0..slots)
+                .map(|i| inventory.remove_stack(i))
+                .filter(|s| !s.is_empty()),
         );
-        if !carried.is_empty() {
-            offer_or_drop_stack(player, carried);
-        }
-    }
-
-    /// Drops all items from an inventory into the world.
-    fn drop_inventory(&self, player: &dyn InventoryPlayer, inventory: Arc<dyn Inventory>) {
-        for i in 0..inventory.size() {
-            offer_or_drop_stack(player, inventory.remove_stack(i));
-        }
+        items
     }
 
     /// Copies tracked slot state from another screen handler.
@@ -888,7 +886,7 @@ pub trait ScreenHandler: Send + Sync {
         let Some(slot) = usize::try_from(slot_index)
             .ok()
             .and_then(|index| behaviour.slots.get(index))
-            .filter(|_| !behaviour.closed)
+            .filter(|_| !behaviour.is_closed())
         else {
             return;
         };
@@ -948,7 +946,7 @@ pub trait ScreenHandler: Send + Sync {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
-        if self.get_behaviour().closed {
+        if self.get_behaviour().is_closed() {
             return;
         }
         // A drag over one slot ends in a pickup click through a recursive call: the flag waits
@@ -1553,6 +1551,8 @@ pub trait ScreenHandlerFactory: Send + Sync {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler>;
+    /// Called after the open event is accepted and before viewer registration.
+    fn on_opened(&self) {}
     fn get_display_name(&self) -> TextComponent;
 }
 
@@ -1599,7 +1599,7 @@ pub struct ScreenHandlerBehaviour {
     pub validity_check: Option<ContainerValidityCheck>,
     /// The screen gave its items back. A click that waited for the lock of the screen during the
     /// close changes nothing.
-    pub closed: bool,
+    pub closed: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1639,7 +1639,7 @@ impl ScreenHandlerBehaviour {
             container_slots: 0,
             skip_item_click_overrides: false,
             validity_check: None,
-            closed: false,
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -1653,6 +1653,11 @@ impl ScreenHandlerBehaviour {
     #[must_use]
     pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
+    }
+
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     pub fn next_revision(&self) -> u32 {

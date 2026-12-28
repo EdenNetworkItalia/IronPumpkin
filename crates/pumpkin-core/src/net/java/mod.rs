@@ -119,8 +119,8 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 /// Vanilla `BundlerInfo.BUNDLE_SIZE_LIMIT`: the packets between the two delimiters.
 const BUNDLE_SIZE_LIMIT: usize = 4096;
 
-/// Whether a plugin's extra packets can stand inside a bundle. Only the ids of the current version
-/// are known.
+/// Whether the extra packets of a plugin or the packets of a mod entity can stand inside a bundle.
+/// Only the ids of the current version are known.
 fn can_bundle_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> bool {
     use pumpkin_data::packet::clientbound::play::{
         BUNDLE_DELIMITER, DISCONNECT, START_CONFIGURATION, TRANSFER,
@@ -922,6 +922,9 @@ impl JavaClient {
                     };
                 }
                 bundle &= (1..=BUNDLE_SIZE_LIMIT).contains(&bundle_end);
+                if version == CURRENT_MC_VERSION {
+                    bundle &= can_bundle_extras(version, &sent[..bundle_end]);
+                }
                 if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
                     sent.insert(0, delimiter.clone());
                     sent.insert(bundle_end + 1, delimiter);
@@ -964,6 +967,11 @@ impl JavaClient {
             .plugin_manager
             .has_wasm_handlers::<PacketSentEvent>()
             .then_some((call, outgoing.player))
+    }
+
+    /// The guest call that defers a send of this connection which fires `PacketSentEvent`.
+    pub(crate) fn deferring_call(&self) -> Option<Arc<dyn GuestCall>> {
+        self.deferring_guest_call(true).map(|(call, _)| call)
     }
 
     /// Moves the send to the deferred queue of the guest call that runs on this thread, and

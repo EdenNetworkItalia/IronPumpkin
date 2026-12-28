@@ -7,7 +7,7 @@ use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::CookingRecipeKind;
-use pumpkin_inventory::{UnreadSlots, inventory::read_slot_list, recipe_index};
+use pumpkin_inventory::{Closed, UnreadSlots, inventory::read_slot_list, recipe_index};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 pub struct CampfireBlockEntity {
     pub position: BlockPos,
     pub items: [Arc<Mutex<ItemStack>>; Self::SLOT_COUNT],
+    closed: Closed,
     pub cooking_times: [Mutex<i32>; Self::SLOT_COUNT],
     pub cooking_total_times: [Mutex<i32>; Self::SLOT_COUNT],
     /// The recipe hint of vanilla `CampfireBlock` `quickCheck`, one per block entity.
@@ -171,6 +172,7 @@ impl BlockEntity for CampfireBlockEntity {
             *self.cooking_total_times[slot]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+            world.block_change_event(None, &self.position, state_id.to_state());
             completed = true;
         }
 
@@ -215,6 +217,10 @@ impl BlockEntity for CampfireBlockEntity {
                 .clone()
         });
         super::collect_container_items_from_slice(&items, stack);
+    }
+
+    fn close(self: Arc<Self>) {
+        self.closed.close();
     }
 
     fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
@@ -329,10 +335,17 @@ impl CampfireBlockEntity {
         Some(total)
     }
 
+    /// Whether it left its block. Call this under the lock of a slot.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_closed()
+    }
+
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: Closed::default(),
             items: std::array::from_fn(|_| Arc::new(Mutex::new(ItemStack::EMPTY.clone()))),
             cooking_times: std::array::from_fn(|_| Mutex::new(0)),
             cooking_total_times: std::array::from_fn(|_| Mutex::new(0)),

@@ -7,8 +7,7 @@ use pumpkin_core::entity::{
 };
 use pumpkin_core::plugin::guest_call;
 use pumpkin_data::{
-    data_component_impl::EquipmentSlot as InternalEquipmentSlot, effect::StatusEffect,
-    entity::EntityPose, status_effect::EffectType,
+    data_component_impl::EquipmentSlot as InternalEquipmentSlot, entity::EntityPose,
 };
 use pumpkin_macros::api;
 use ref_cast::RefCast;
@@ -275,12 +274,8 @@ impl LivingEntityHandle {
     /// Gives a status effect to this living entity.
     #[api(blocking)]
     pub fn add_effect(&self, effect: StatusEffectInstance) {
-        let effect_type: EffectType = effect.effect_type.into();
-        let Some(status_effect) = StatusEffect::from_name(effect_type.to_name()) else {
-            return;
-        };
         let effect = pumpkin_data::potion::Effect {
-            effect_type: status_effect,
+            effect_type: effect.effect_type.effect(),
             duration: effect.duration as i32,
             amplifier: effect.amplifier,
             ambient: effect.ambient,
@@ -298,36 +293,26 @@ impl LivingEntityHandle {
     /// Wasm handler does not get it.
     #[must_use]
     pub fn remove_effect(&self, effect: StatusEffectType) -> bool {
-        let effect_type: EffectType = effect.into();
-        let Some(status_effect) = StatusEffect::from_name(effect_type.to_name()) else {
-            return false;
-        };
         guest_call::native_handlers_only(|| {
             self.0
                 .get_living_entity()
-                .is_some_and(|living| living.remove_effect(status_effect))
+                .is_some_and(|living| living.remove_effect(effect.effect()))
         })
     }
 
     /// Checks if this living entity currently has the specified status effect.
     #[must_use]
     pub fn has_effect(&self, effect: StatusEffectType) -> bool {
-        let effect_type: EffectType = effect.into();
-        let Some(status_effect) = StatusEffect::from_name(effect_type.to_name()) else {
-            return false;
-        };
         self.0
             .get_living_entity()
-            .is_some_and(|living| living.has_effect(status_effect))
+            .is_some_and(|living| living.has_effect(effect.effect()))
     }
 
     /// Gets the active instance of the specified status effect on this living entity, if present.
     #[must_use]
     pub fn get_effect(&self, effect: StatusEffectType) -> Option<StatusEffectInstance> {
-        let effect_type: EffectType = effect.into();
-        let status_effect = StatusEffect::from_name(effect_type.to_name())?;
         let living = self.0.get_living_entity()?;
-        let eff = living.get_effect(status_effect)?;
+        let eff = living.get_effect(effect.effect())?;
         StatusEffectInstance::try_from(&eff).ok()
     }
 

@@ -204,14 +204,12 @@ impl ItemBehaviour for BoneMealItem {
         let world = player.world();
         let original = (player.gamemode.load() == GameMode::Creative).then(|| item.clone());
         if Self::grow_crop(item, &world, &location) {
+            player
+                .living_entity
+                .cause_use_vibration(item, GameEvent::ItemInteractFinish);
             if let Some(original) = original {
                 *item = original;
             }
-            world.emit_game_event_by(
-                GameEvent::ItemInteractFinish.name(),
-                player.position(),
-                &player.living_entity.entity,
-            );
             world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, location, 15);
             return BlockActionResult::SuccessServer;
         }
@@ -221,14 +219,12 @@ impl ItemBehaviour for BoneMealItem {
         if clicked_state.is_side_solid(face)
             && Self::grow_water_plant(item, &world, &relative, Some(face))
         {
+            player
+                .living_entity
+                .cause_use_vibration(item, GameEvent::ItemInteractFinish);
             if let Some(original) = original {
                 *item = original;
             }
-            world.emit_game_event_by(
-                GameEvent::ItemInteractFinish.name(),
-                player.position(),
-                &player.living_entity.entity,
-            );
             world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, relative, 15);
             BlockActionResult::Success
         } else {

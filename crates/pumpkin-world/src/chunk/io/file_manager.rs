@@ -53,9 +53,29 @@ struct RegionState<R> {
 
 /// A chunk that waits for its write.
 struct Queued<D> {
-    chunk: Arc<D>,
+    content: Content<D>,
     /// It belongs to a save that writes other files first, see [`ChunkFileManager::queue_held`].
     held: bool,
+}
+
+enum Content<D> {
+    Chunk(Arc<D>),
+    Deleted,
+}
+
+impl<D> Clone for Content<D> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Chunk(chunk) => Self::Chunk(chunk.clone()),
+            Self::Deleted => Self::Deleted,
+        }
+    }
+}
+
+impl<D> Content<D> {
+    fn is(&self, copy: &Arc<D>) -> bool {
+        matches!(self, Self::Chunk(chunk) if Arc::ptr_eq(chunk, copy))
+    }
 }
 
 struct RegionEntry<R, D> {
@@ -443,6 +463,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         &self,
         chunks: &mut Vec<Vector2<i32>>,
     ) -> Vec<LoadedData<Arc<D>, ChunkReadingError>> {
+        let mut deleted = Vec::new();
         let pending_chunks = {
             let pending = self
                 .pending
@@ -451,20 +472,22 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             let mut pending_chunks = Vec::new();
             chunks.retain(|pos| {
                 let waiting = pending.get(&region_chunk_index(*pos));
-                waiting
-                    .and_then(|waiting| waiting.last())
-                    .is_none_or(|newest| {
-                        pending_chunks.push((*pos, newest.chunk.clone()));
-                        false
-                    })
+                let Some(newest) = waiting.and_then(|waiting| waiting.last()) else {
+                    return true;
+                };
+                match &newest.content {
+                    Content::Chunk(chunk) => pending_chunks.push((*pos, chunk.clone())),
+                    Content::Deleted => deleted.push(LoadedData::Missing(*pos)),
+                }
+                false
             });
             pending_chunks
         };
         if pending_chunks.is_empty() {
-            return Vec::new();
+            return deleted;
         }
         let positions: Vec<_> = pending_chunks.iter().map(|(pos, _)| *pos).collect();
-        run_cpu(move || {
+        let loaded: Vec<_> = run_cpu(move || {
             pending_chunks
                 .into_par_iter()
                 .map(|(pos, chunk)| {
@@ -497,28 +520,62 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     ))
                 })
                 .collect()
-        })
+        });
+        deleted.extend(loaded);
+        deleted
+    }
+
+    /// Whether the chunk exists after the writes that wait. `None` when nothing waits for it.
+    fn waits_as_generated(&self, index: usize) -> Option<bool> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let newest = pending.get(&index)?.last()?;
+        Some(matches!(newest.content, Content::Chunk(_)))
+    }
+
+    /// Takes the oldest copy of each chunk out of the queue, if no save holds it.
+    fn take_free(&self) -> FxHashMap<usize, Content<D>> {
+        let mut contents = FxHashMap::default();
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|index, waiting| {
+                if !waiting[0].held {
+                    contents.insert(*index, waiting.remove(0).content);
+                }
+                !waiting.is_empty()
+            });
+        contents
     }
 
     /// Queues the chunks again after a write that failed.
-    fn finish_save(&self, chunks: FxHashMap<usize, Arc<D>>, written: bool) {
-        if written {
-            for chunk in chunks.values() {
-                chunk.write_finished(true);
+    fn finish_save(&self, chunks: FxHashMap<usize, Content<D>>, written: bool) {
+        for content in chunks.values() {
+            if let Content::Chunk(chunk) = content {
+                if !written {
+                    chunk.mark_dirty(true);
+                }
+                chunk.write_finished(written);
             }
+        }
+        if written {
             return;
         }
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (index, chunk) in chunks {
-            chunk.mark_dirty(true);
-            chunk.write_finished(false);
+        for (index, content) in chunks {
             // A later save may already have queued a newer chunk that is free.
             let waiting = pending.entry(index).or_default();
             if waiting.iter().all(|queued| queued.held) {
-                waiting.insert(0, Queued { chunk, held: false });
+                let queued = Queued {
+                    content,
+                    held: false,
+                };
+                waiting.insert(0, queued);
             }
         }
     }
@@ -542,12 +599,27 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         if !held {
             waiting.clear();
         }
-        waiting.push(Queued { chunk, held });
+        waiting.push(Queued {
+            content: Content::Chunk(chunk),
+            held,
+        });
+    }
+
+    /// Queues the deletion of a chunk instead of the copies that wait. Not while a save owns one.
+    fn queue_deletion(&self, pos: Vector2<i32>) {
+        let deletion = Queued {
+            content: Content::Deleted,
+            held: true,
+        };
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(region_chunk_index(pos), vec![deletion]);
     }
 
     /// Lets the next write take this copy, and drops the older ones. A copy that a newer one replaced
     /// is not there.
-    fn release(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+    fn release(&self, pos: Vector2<i32>, is_released: impl Fn(&Content<D>) -> bool) {
         let mut pending = self
             .pending
             .lock()
@@ -555,22 +627,21 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         if let Some(waiting) = pending.get_mut(&region_chunk_index(pos))
             && let Some(index) = waiting
                 .iter()
-                .position(|queued| Arc::ptr_eq(&queued.chunk, copy))
+                .position(|queued| is_released(&queued.content))
         {
             waiting.drain(..index);
             waiting[0].held = false;
         }
     }
 
-    /// Lets the next write take the newest copy of each chunk.
-    fn release_all(&self) {
+    /// Drops a held copy that a newer one replaced.
+    fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
         let mut pending = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for waiting in pending.values_mut() {
-            waiting.drain(..waiting.len() - 1);
-            waiting[0].held = false;
+        if let Some(waiting) = pending.get_mut(&region_chunk_index(pos)) {
+            waiting.retain(|queued| !queued.content.is(copy));
         }
     }
 
@@ -649,17 +720,15 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         if !self.has_pending() {
             return Ok(());
         }
-        let mut chunks = FxHashMap::default();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|index, waiting| {
-                if !waiting[0].held {
-                    chunks.insert(*index, waiting.remove(0).chunk);
-                }
-                !waiting.is_empty()
-            });
-        let retry = chunks.clone();
+        let contents = self.take_free();
+        let retry = contents.clone();
+        let (mut chunks, mut deleted) = (Vec::new(), Vec::new());
+        for (index, content) in contents {
+            match content {
+                Content::Chunk(chunk) => chunks.push((index, chunk)),
+                Content::Deleted => deleted.push(index),
+            }
+        }
         let entry = self.clone();
         let encoded = run_cpu(move || {
             chunks
@@ -690,6 +759,14 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut error = None;
+                    for index in deleted {
+                        entry.hashes[index].store(0, Ordering::Relaxed);
+                        let result = state.file.delete_chunk(index);
+                        state.needs_sync |= !matches!(result, Ok(false));
+                        if let Err(err) = result {
+                            error.get_or_insert(ChunkWritingError::IoError(err));
+                        }
+                    }
                     for chunk in encoded {
                         match chunk {
                             Ok(Some((index, hash, chunk))) => {
@@ -819,7 +896,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 
     /// Queues copies of chunks. A load finds them at once, and no write takes them before their
-    /// [`Self::release`], or [`FileIO::flush_all`].
+    /// [`Self::release`].
     fn queue_held(&self, folder: &LevelFolder, chunks: &[(Vector2<i32>, Arc<D>)])
     where
         D: PathFromLevelFolder,
@@ -831,20 +908,48 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
+    /// The region of a chunk with a copy that waits: such a region does not close.
+    fn waiting_entry(&self, pos: Vector2<i32>) -> Option<Arc<RegionEntry<R, D>>> {
+        let regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        regions.get(&region_of(pos)).cloned()
+    }
+
     /// Lets the next write take the copies that [`Self::queue_held`] queued.
     fn release(&self, chunks: &[(Vector2<i32>, Arc<D>)]) {
         for (pos, chunk) in chunks {
-            let entry = {
-                let regions = self
-                    .regions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A region with a copy that waits does not close.
-                regions.get(&region_of(*pos)).cloned()
-            };
-            if let Some(entry) = entry {
-                entry.release(*pos, chunk);
+            if let Some(entry) = self.waiting_entry(*pos) {
+                entry.release(*pos, |content| content.is(chunk));
             }
+        }
+    }
+
+    /// Queues the deletion of a chunk, as [`Self::queue_held`] queues a copy. No save may own a copy
+    /// of the chunk.
+    fn queue_deletion(&self, folder: &LevelFolder, pos: Vector2<i32>)
+    where
+        D: PathFromLevelFolder,
+    {
+        let region = region_of(pos);
+        let path = D::file_path(folder, &R::file_name(region));
+        self.entry(region, path).queue_deletion(pos);
+    }
+
+    /// Lets the next write take the deletions. One that a newer copy replaced is not there.
+    fn release_deletions(&self, positions: &[Vector2<i32>]) {
+        for pos in positions {
+            if let Some(entry) = self.waiting_entry(*pos) {
+                entry.release(*pos, |content| matches!(content, Content::Deleted));
+            }
+        }
+    }
+
+    /// Drops a copy that [`Self::queue_held`] queued, after a newer one of the same chunk.
+    fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+        if let Some(entry) = self.waiting_entry(pos) {
+            entry.drop_held(pos, copy);
         }
     }
 
@@ -858,20 +963,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
         let mut entries = self.entries();
         entries.retain(|entry| all || regions.contains(&entry.region));
+        // The first error stays the same while the same files do not write.
+        entries.sort_unstable_by_key(|entry| (entry.region.x, entry.region.y));
         let saves = entries
             .iter()
             .map(|entry| entry.save_pending(self.config.clone()));
-        let saved = join_all(saves).await.into_iter().find(Result::is_err);
-        let flushed = run_io(move || {
+        let saved = join_all(saves).await;
+        run_io(move || {
             // Each entry flushes, also after an error.
-            let flushes = entries.iter().map(|entry| entry.flush(true, false));
-            flushes.fold(Ok(()), std::io::Result::and)
+            let flushes = entries.iter().zip(&saved).map(|(entry, saved)| {
+                let flushed = entry.flush(true, false);
+                if saved.is_ok() && flushed.is_ok() {
+                    entry.logged().region = None;
+                }
+                flushed
+            });
+            let flushed = flushes.fold(Ok(()), std::io::Result::and);
+            let saved = saved.into_iter().find(Result::is_err);
+            saved
+                .unwrap_or(Ok(()))
+                .and(flushed.map_err(ChunkWritingError::IoError))
         })
         .await
-        .unwrap_or_else(|err| Err(std::io::Error::other(err)));
-        saved
-            .unwrap_or(Ok(()))
-            .and(flushed.map_err(ChunkWritingError::IoError))
+        .unwrap_or_else(|err| Err(ChunkWritingError::IoError(std::io::Error::other(err))))
     }
 
     async fn flush_entries(
@@ -882,18 +996,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         if entries.is_empty() {
             return entries;
         }
-        join_all(entries.iter().map(|entry| async {
-            match entry.save_pending(self.config.clone()).await {
-                Ok(()) => entry.logged().region = None,
-                Err(err) => entry.log_region_error(format!("its chunks wait for a save: {err}")),
-            }
-        }))
-        .await;
         run_io(move || {
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
                 Err(err) => {
-                    error!("Failed writing region file: {err}");
+                    entry.log_region_error(format!("its changes are not on the disk: {err}"));
                     false
                 }
             });
@@ -1046,6 +1153,8 @@ where
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
+    /// Writes the bytes that a save encoded. A chunk that waits for its save keeps its place: its
+    /// state can be newer than the other files of that save.
     async fn flush_due(&self) {
         self.flush_entries(self.entries(), false).await;
         let flushed = self.flush_entries(self.eviction_candidates(), true).await;
@@ -1054,9 +1163,6 @@ where
 
     async fn flush_all(&self) {
         let entries = self.entries();
-        for entry in &entries {
-            entry.release_all();
-        }
         for state in entries.iter().filter_map(|entry| entry.state()) {
             state
                 .read()
@@ -1065,6 +1171,13 @@ where
                 .guard()
                 .retry_now();
         }
+        join_all(entries.iter().map(|entry| async {
+            match entry.save_pending(self.config.clone()).await {
+                Ok(()) => entry.logged().region = None,
+                Err(err) => entry.log_region_error(format!("its chunks wait for a save: {err}")),
+            }
+        }))
+        .await;
         let flushed = self.flush_entries(entries, true).await;
         self.close_flushed(flushed);
     }
@@ -1082,13 +1195,8 @@ where
             .cloned();
 
         let entry = if let Some(entry) = cached {
-            if entry
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&index)
-            {
-                return true;
+            if let Some(is_generated) = entry.waits_as_generated(index) {
+                return is_generated;
             }
             if entry.state().is_none() && !path.exists() {
                 return false;
@@ -1102,13 +1210,8 @@ where
         };
 
         let _save = entry.save_lock.lock().await;
-        if entry
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&index)
-        {
-            return true;
+        if let Some(is_generated) = entry.waits_as_generated(index) {
+            return is_generated;
         }
         if entry.open().await.is_err() {
             return false;
@@ -1120,79 +1223,6 @@ where
                 .file
                 .has_chunk(index)
         })
-    }
-
-    async fn delete_chunk(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
-        let region = region_of(coord);
-        let index = region_chunk_index(coord);
-        let path = D::file_path(folder, &R::file_name(region));
-
-        let cached = self
-            .regions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&region)
-            .cloned();
-
-        let entry = if let Some(entry) = cached {
-            entry
-        } else {
-            if !path.exists() {
-                return false;
-            }
-            self.entry(region, path.clone())
-        };
-
-        if (entry.state().is_some() || path.exists())
-            && let Err(err) = entry.open_for_write().await
-        {
-            entry.log_region_error(format!("a chunk is not deleted: {err}"));
-            return false;
-        }
-        let _save = entry.save_lock.lock().await;
-        let removed_pending = entry
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&index)
-            .is_some();
-        entry.hashes[index].store(0, Ordering::Relaxed);
-
-        if entry.state().is_none() && !path.exists() {
-            return removed_pending;
-        }
-        if let Err(err) = entry.open().await {
-            entry.log_region_error(format!("it does not open: {err}"));
-            return removed_pending;
-        }
-
-        let delete_entry = entry.clone();
-        let deleted_from_file = run_io(move || {
-            let Some(state) = delete_entry.state() else {
-                return false;
-            };
-            let mut state = state
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let result = state.file.delete_chunk(index);
-            state.needs_sync |= !matches!(result, Ok(false));
-            match result {
-                Ok(deleted) => {
-                    if deleted && state.file.has_staged() {
-                        state.staged_since.get_or_insert_with(Instant::now);
-                    }
-                    deleted
-                }
-                Err(err) => {
-                    error!("Failed deleting chunk at index {index}: {err}");
-                    false
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-
-        removed_pending || deleted_from_file
     }
 }
 
@@ -1219,6 +1249,33 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
             Self::Linear(io) => io.release(chunks),
             Self::Anvil(io) => io.release(chunks),
             Self::Pump(io) => io.release(chunks),
+        }
+    }
+
+    pub(crate) fn queue_deletion(&self, folder: &LevelFolder, pos: Vector2<i32>)
+    where
+        D: PathFromLevelFolder,
+    {
+        match self {
+            Self::Linear(io) => io.queue_deletion(folder, pos),
+            Self::Anvil(io) => io.queue_deletion(folder, pos),
+            Self::Pump(io) => io.queue_deletion(folder, pos),
+        }
+    }
+
+    pub(crate) fn release_deletions(&self, positions: &[Vector2<i32>]) {
+        match self {
+            Self::Linear(io) => io.release_deletions(positions),
+            Self::Anvil(io) => io.release_deletions(positions),
+            Self::Pump(io) => io.release_deletions(positions),
+        }
+    }
+
+    pub(crate) fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+        match self {
+            Self::Linear(io) => io.drop_held(pos, copy),
+            Self::Anvil(io) => io.drop_held(pos, copy),
+            Self::Pump(io) => io.drop_held(pos, copy),
         }
     }
 
@@ -1287,14 +1344,6 @@ where
             Self::Linear(io) => io.is_chunk_generated(folder, coord).await,
             Self::Anvil(io) => io.is_chunk_generated(folder, coord).await,
             Self::Pump(io) => io.is_chunk_generated(folder, coord).await,
-        }
-    }
-
-    async fn delete_chunk(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
-        match self {
-            Self::Linear(io) => io.delete_chunk(folder, coord).await,
-            Self::Anvil(io) => io.delete_chunk(folder, coord).await,
-            Self::Pump(io) => io.delete_chunk(folder, coord).await,
         }
     }
 }
@@ -1409,7 +1458,9 @@ mod tests {
         assert_eq!(manager.entries().len(), 1);
 
         let flushed = manager.flush_entries(manager.entries(), true).await;
-        assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
+        let deleted = Vector2::new(1, 0);
+        manager.queue_deletion(&folder, deleted);
+        manager.release_deletions(&[deleted]);
         manager.close_flushed(flushed);
         assert_eq!(manager.entries().len(), 1);
 
@@ -1445,6 +1496,40 @@ mod tests {
         std::fs::remove_dir(blocked).unwrap();
         manager.flush_due().await;
         assert!(manager.entries().is_empty());
+        assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
+    }
+
+    /// The flush of each second finds a region that does not write again and again. The region
+    /// remembers its error until a save has written it, so the log has it once.
+    #[tokio::test]
+    async fn a_region_that_does_not_write_keeps_its_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
+        let pos = Vector2::new(0, 0);
+        let chunks = vec![(pos, Arc::new(entity_chunk(0)))];
+        manager.save_chunks(&folder, chunks).await.unwrap();
+        let entry = manager.entries().remove(0);
+        let since = Instant::now().checked_sub(LinearV2File::FLUSH_DELAY);
+        entry.state().unwrap().write().unwrap().staged_since = since;
+        let path = folder.entities_folder.join(LinearV2File::file_name(pos));
+        let blocked = path.with_extension("tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+
+        let logged = || entry.logged().region.clone();
+        manager.flush_due().await;
+        let first = logged();
+        assert!(first.is_some());
+        for _ in 0..2 {
+            assert!(manager.sync_regions(&[], true).await.is_err());
+            assert_eq!(logged(), first);
+            manager.flush_due().await;
+            assert_eq!(logged(), first);
+        }
+
+        std::fs::remove_dir(blocked).unwrap();
+        manager.sync_regions(&[], true).await.unwrap();
+        assert_eq!(logged(), None);
         assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
     }
 
@@ -1662,7 +1747,6 @@ mod tests {
 
         assert!(!manager.is_chunk_generated(&folder, pos).await);
         assert!(!folder.entities_folder.join("r.0.0.mca").exists());
-        assert!(!manager.delete_chunk(&folder, pos).await);
 
         let chunk = Arc::new(ChunkEntityData::new(pos, Vec::new()));
         chunk.mark_dirty(true);
@@ -1674,15 +1758,23 @@ mod tests {
         assert!(manager.is_chunk_generated(&folder, pos).await);
         assert!(!manager.is_chunk_generated(&folder, other_pos).await);
 
-        assert!(manager.delete_chunk(&folder, pos).await);
+        let is_in_file = || {
+            let path = folder.entities_folder.join("r.0.0.mca");
+            let reopened = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
+            reopened.has_chunk(region_chunk_index(pos))
+        };
+        // The deletion waits for the save that it belongs to.
+        manager.queue_deletion(&folder, pos);
+        manager.sync_regions(&[pos], true).await.unwrap();
         assert!(!manager.is_chunk_generated(&folder, pos).await);
-        assert!(!manager.delete_chunk(&folder, pos).await);
+        assert!(is_in_file());
+        let (answers, mut loaded) = mpsc::channel(1);
+        manager.fetch_chunks(&folder, &[pos], answers).await;
+        assert!(matches!(loaded.recv().await, Some(LoadedData::Missing(_))));
 
-        let reopened = AnvilRegion::open(
-            &folder.entities_folder.join("r.0.0.mca"),
-            Vector2::new(0, 0),
-        )
-        .unwrap();
-        assert!(!reopened.has_chunk(region_chunk_index(pos)));
+        manager.release_deletions(&[pos]);
+        manager.sync_regions(&[pos], true).await.unwrap();
+        assert!(!manager.is_chunk_generated(&folder, pos).await);
+        assert!(!is_in_file());
     }
 }

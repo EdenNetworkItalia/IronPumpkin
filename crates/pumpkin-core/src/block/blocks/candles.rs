@@ -57,10 +57,10 @@ impl BlockBehaviour for CandleBlock {
                 SoundCategory::Blocks,
                 &args.position.to_centered_f64(),
             );
-            args.world.emit_game_event_by(
-                GameEvent::BlockChange.name(),
+            args.world.game_event(
+                Some(args.player.as_ref()),
+                GameEvent::BlockChange,
                 args.position.to_centered_f64(),
-                &args.player.living_entity.entity,
             );
             return BlockActionResult::Success;
         }

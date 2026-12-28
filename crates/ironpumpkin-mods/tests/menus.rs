@@ -980,8 +980,8 @@ fn a_second_close_runs_nothing() {
     open_menu(&player, definition, Arc::new(Removals(log.clone()))).unwrap();
     let handler = player.current_screen_handler.lock().unwrap().clone();
     let mut handler = handler.lock().unwrap();
-    handler.on_closed(player.as_ref());
-    handler.on_closed(player.as_ref());
+    assert!(handler.on_closed(player.as_ref()).is_empty());
+    assert!(handler.on_closed(player.as_ref()).is_empty());
     assert_eq!(entries(&log), ["removed"]);
 }
 

@@ -34,12 +34,15 @@ impl BlockEntity for EnderChestBlockEntity {
     {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
 
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
     fn is_ticking(&self) -> bool {
         true
     }
@@ -92,7 +95,7 @@ impl EnderChestBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
-            viewers: Arc::new(ViewerCountTracker::new()),
+            viewers: Arc::new(ViewerCountTracker::at(position)),
         }
     }
 

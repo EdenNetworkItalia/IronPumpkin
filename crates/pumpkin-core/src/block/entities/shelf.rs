@@ -2,7 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::world::{World, game_event::GameEventContext};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 pub struct ShelfBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub align_items_to_bottom: AtomicBool,
     pub dirty: AtomicBool,
     pub unread_slots: UnreadSlots,
@@ -63,6 +64,12 @@ impl BlockEntity for ShelfBlockEntity {
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         Some(self)
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            super::move_stacks(&self.items, &to.items);
+        }
     }
 
     fn set_changed(&self, _world: &Arc<World>) {
@@ -136,6 +143,7 @@ impl ShelfBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
@@ -235,9 +243,13 @@ impl Inventory for ShelfBlockEntity {
         })
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         let mut was_empty = false;
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, &mut |stack| {
+        let changed = self.closed.update(&self.items, slot, &mut |stack| {
             was_empty = stack.is_empty();
             if !update(stack) {
                 return false;

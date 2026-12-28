@@ -473,42 +473,50 @@ async fn a_hopper_that_took_a_thrown_stack_makes_no_copy() -> TestResult {
     Ok(())
 }
 
-/// The file of a player does not write once. As in vanilla the other files of the save are written,
-/// and the next save, which another player starts, has this player again.
+/// The file of a player does not write once. Its state goes to the second place, and the rest of the
+/// save is written. When the second place does not write either, the save changes no file. The next
+/// save, which another player starts, writes everything in both cases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_file_goes_into_the_next_save() -> TestResult {
-    let (folder, server, world) = started(&[HERE]).await?;
-    let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
-    let (second, _peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
-    let chest = chest_at(&world, AT);
-    first.inventory().set_stack(0, diamonds(5));
-    server.save_all().await?;
-    chest.set_stack(0, first.inventory().remove_stack(0));
-    chest.mark_dirty();
-    let data = server.player_data_storage.data_path().to_path_buf();
-    let id = first.gameprofile.id;
-    let (file, aside) = (data.join(format!("{id}.dat")), data.join("aside"));
-    let old = data.join(format!("{id}.dat_old"));
-    let old_aside = data.join("old_aside");
-    // A full folder in the place of the file and of its older copy.
-    for (path, aside) in [(&file, &aside), (&old, &old_aside)] {
-        let _ = std::fs::rename(path, aside);
-        std::fs::create_dir_all(path.join("blocked"))?;
+    for has_second_place in [true, false] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
+        let (second, _peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
+        let chest = chest_at(&world, AT);
+        first.inventory().set_stack(0, diamonds(5));
+        server.save_all().await?;
+        chest.set_stack(0, first.inventory().remove_stack(0));
+        chest.mark_dirty();
+        let id = first.gameprofile.id;
+        let count = async |server: Arc<Server>, world: Arc<World>| {
+            Ok((in_file(&server, id)?, in_terrain(&world).await))
+        };
+        let unblock = full_snapshot_tests::block_file(&server, id)?;
+        // A file where the folder has to be.
+        let folder_of_second = server.player_data_storage.data_path().join("unwritten");
+        if !has_second_place {
+            std::fs::write(&folder_of_second, b"")?;
+        }
+        let failed = server.save_all().await;
+        unblock()?;
+        if !has_second_place {
+            std::fs::remove_file(&folder_of_second)?;
+        }
+        let after_failure = crashed(&folder, count).await?;
+        leave(&server, &second).await;
+        asked_save(&server).await;
+        let after_next = crashed(&folder, count).await?;
+        let second_files = std::fs::read_dir(&folder_of_second).map_or(0, Iterator::count);
+        server.shutdown().await;
+        assert!(failed.is_err());
+        let one_moment = if has_second_place { (0, 5) } else { (5, 0) };
+        assert_eq!(
+            [after_failure, after_next],
+            [one_moment, (0, 5)],
+            "(player file, chest), second place: {has_second_place}"
+        );
+        assert_eq!(second_files, 0, "the own file is newer now");
     }
-    let failed = server.save_all().await;
-    for (path, aside) in [(&file, &aside), (&old, &old_aside)] {
-        std::fs::remove_dir_all(path)?;
-        let _ = std::fs::rename(aside, path);
-    }
-    leave(&server, &second).await;
-    asked_save(&server).await;
-    let counts = crashed(&folder, async |server: Arc<Server>, world: Arc<World>| {
-        Ok((in_file(&server, id)?, in_terrain(&world).await))
-    })
-    .await?;
-    server.shutdown().await;
-    assert!(failed.is_err());
-    assert_eq!(counts, (0, 5), "(player file, chest)");
     Ok(())
 }
 

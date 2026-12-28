@@ -152,7 +152,7 @@ pub struct LivingDamageEventPost {
 /// `ModInit::register_parent_event` to get [`LivingEntityUseItemEventStart`],
 /// [`LivingEntityUseItemEventTick`] and [`LivingEntityUseItemEventStop`].
 /// `LivingEntityUseItemEvent.Finish` is `PlayerItemConsumeEvent`, which does not reach a parent
-/// handler.
+/// handler and fires before the item finishes.
 #[derive(NeoForgeEvent, Clone)]
 pub struct LivingEntityUseItemEvent;
 
@@ -410,7 +410,8 @@ pub struct ItemDrop {
 /// `ItemSpawnEvent` and `EntityJoinLevelEvent` fire for each drop that joins the level, after this
 /// event. `recently_hit` is `lastHurtByPlayerMemoryTime > 0`.
 ///
-/// Gap: a handler cannot change the pickup delay of a drop.
+/// Gap: a handler cannot change the pickup delay of a drop. It is 40 ticks for a drop of a player
+/// death, else 10.
 #[cancellable]
 #[derive(NeoForgeEvent, Clone)]
 pub struct LivingDropsEvent {

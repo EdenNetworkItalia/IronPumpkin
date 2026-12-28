@@ -4,7 +4,8 @@ use pumpkin_data::block_properties::CrafterLikeProperties;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::crafting::recipes::RecipeInputInventory;
 use pumpkin_inventory::{
-    Clearable, Inventory, PropertyDelegate, sync_read_items_from_nbt, sync_write_items_to_nbt,
+    Clearable, Closed, Inventory, PropertyDelegate, sync_read_items_from_nbt,
+    sync_write_items_to_nbt,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 pub struct CrafterBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub disabled_slots: RwLock<[bool; Self::INVENTORY_SIZE]>,
     pub crafting_ticks_remaining: AtomicI32,
     pub triggered: AtomicBool,
@@ -62,6 +64,7 @@ impl BlockEntity for CrafterBlockEntity {
     {
         let mut crafter = Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             disabled_slots: RwLock::new([false; Self::INVENTORY_SIZE]),
             crafting_ticks_remaining: AtomicI32::new(
@@ -217,6 +220,7 @@ impl CrafterBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             disabled_slots: RwLock::new([false; Self::INVENTORY_SIZE]),
             crafting_ticks_remaining: AtomicI32::new(0),
@@ -358,8 +362,12 @@ impl Inventory for CrafterBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
+        let changed = self.closed.update(&self.items, slot, update);
         // Like `set_stack`, a write re-enables the slot.
         if changed && self.is_slot_disabled(slot) {
             // `set_slot_state` refuses a filled slot, and the update already filled it.

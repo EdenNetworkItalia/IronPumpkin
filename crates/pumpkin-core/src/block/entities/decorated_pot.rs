@@ -8,7 +8,7 @@ use pumpkin_data::data_component_impl::{
     BlockEntityDataImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
 use pumpkin_data::item_stack::{ItemStack, client_item_name};
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -20,6 +20,7 @@ pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
     world: OnceLock<Weak<World>>,
+    closed: Closed,
     items: RwLock<[ItemStack; 1]>,
     pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
@@ -57,6 +58,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         };
         Self {
             decorations: Mutex::new(decorations),
+            closed: Closed::new(),
             items: RwLock::new([item.unwrap_or_else(|| ItemStack::EMPTY.clone())]),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
@@ -192,19 +194,26 @@ impl BlockEntity for DecoratedPotBlockEntity {
         let Some(to) = to.as_any().downcast_ref::<Self>() else {
             return;
         };
-        let table = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let (table, seed) = {
+            let mut table = self
+                .loot_table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.rolling_loot.load(Ordering::Relaxed) {
+                // The roll that runs drops its loot, see `unpack_loot_table`.
+                (None, 0)
+            } else {
+                (
+                    table.take(),
+                    self.loot_table_seed.swap(0, Ordering::Relaxed),
+                )
+            }
+        };
         let stack = std::mem::replace(
             &mut self.items.write().unwrap_or_else(PoisonError::into_inner)[0],
             ItemStack::EMPTY.clone(),
         );
-        to.loot_table_seed.store(
-            self.loot_table_seed.swap(0, Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        to.loot_table_seed.store(seed, Ordering::Relaxed);
         *to.loot_table.lock().unwrap_or_else(PoisonError::into_inner) = table;
         to.items.write().unwrap_or_else(PoisonError::into_inner)[0] = stack;
         self.mark_dirty();
@@ -244,6 +253,7 @@ impl DecoratedPotBlockEntity {
         Self {
             position,
             decorations: Mutex::new(PotDecorationsImpl::EMPTY),
+            closed: Closed::new(),
             items: RwLock::new([ItemStack::EMPTY.clone()]),
             world: OnceLock::new(),
             last_wobble: Mutex::new(None),
@@ -332,15 +342,11 @@ impl DecoratedPotBlockEntity {
         {
             // The table ends and its loot appears under one lock, so a save has one of both.
             let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
-            let table = self
+            *self
                 .loot_table
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if table.is_none() {
-                // `move_content` took the table during the roll, so the other pot has the loot.
-                rolled = ItemStack::EMPTY.clone();
-            } else if items[0].is_empty() {
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            if items[0].is_empty() {
                 items[0] = std::mem::replace(&mut rolled, ItemStack::EMPTY.clone());
             }
         }
@@ -425,6 +431,10 @@ impl Inventory for DecoratedPotBlockEntity {
         }
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot != 0 {
             return false;
@@ -432,17 +442,10 @@ impl Inventory for DecoratedPotBlockEntity {
         self.unpack_loot_table();
         // A hopper may still hold this inventory after a loot handler replaced the pot.
         let world = self.world.get().and_then(Weak::upgrade);
-        if world.as_ref().is_some_and(|world| !self.is_live(world)) {
+        if world.is_some_and(|world| !self.is_live(&world)) {
             return false;
         }
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
-        // The pot can break between the check and the update, after it scattered its content.
-        if changed
-            && let Some(world) = world
-            && !self.is_live(&world)
-        {
-            self.scatter_contents(&world);
-        }
+        let changed = self.closed.update(&self.items, slot, update);
         changed
     }
 

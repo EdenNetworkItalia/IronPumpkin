@@ -136,7 +136,7 @@ impl JavaClient {
                             if !interacted {
                                 interacted = server
                                     .item_registry
-                                    .use_on_entity(&mut stack, player, event.target.clone());
+                                    .use_on_entity(&mut stack, player, &event.target);
                             }
                             if interacted || !stack.are_equal(&before) {
                                 player.trigger_interacted_with_entity(
@@ -144,22 +144,22 @@ impl JavaClient {
                                     &before,
                                 );
                             }
-                            if native_interaction.is_none() && !stack.are_equal(&before) {
-                                player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
-                                if before.is_damageable() && stack.is_empty() {
-                                    player.increment_stat(
-                                        StatisticCategory::Broken,
-                                        item_id as i32,
-                                        1,
-                                    );
-                                    player.world().send_entity_status(
-                                        player.get_entity(),
-                                        crate::entity::equipment_break_status(
-                                            &crate::entity::hand_equipment_slot(hand),
-                                        ),
-                                        ActorEventID::None,
-                                    );
-                                }
+                            if native_interaction.is_none()
+                                && before.is_damageable()
+                                && stack.is_empty()
+                            {
+                                player.increment_stat(
+                                    StatisticCategory::Broken,
+                                    item_id as i32,
+                                    1,
+                                );
+                                player.world().send_entity_status(
+                                    player.get_entity(),
+                                    crate::entity::equipment_break_status(
+                                        &crate::entity::hand_equipment_slot(hand),
+                                    ),
+                                    ActorEventID::None,
+                                );
                             }
                             player.commit_used_slot(slot, &before, &stack);
                         }

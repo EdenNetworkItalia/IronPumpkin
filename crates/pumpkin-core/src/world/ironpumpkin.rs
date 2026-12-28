@@ -341,16 +341,20 @@ impl World {
 
     /// The end of the join of a player with a saved ride that is live now. The player data stops
     /// to hold the ride in the same step. A player that left meanwhile keeps it in the data, and
-    /// the live ride goes.
+    /// the live ride goes. `joined` are the entities that [`Self::load_ride`] made live.
     pub(crate) fn finish_ride_join(
         &self,
         player: &Arc<Player>,
         root: Option<&Arc<dyn EntityBase>>,
+        joined: &[Arc<dyn EntityBase>],
     ) {
         let saves = self.saves();
         let ride = saves.between_passes(|| {
             saves.ride_joined(player);
             if player.drop_kept_ride() {
+                for entity in joined {
+                    entity.open_container();
+                }
                 return Vec::new();
             }
             let mut ride = Vec::new();
@@ -533,6 +537,8 @@ impl World {
         if self.spawn_cancelled(entity.as_ref(), false) {
             return LoadedRide::Refused;
         }
+        // The player data hold the items until `finish_ride_join`.
+        entity.close_container();
         if !self.add_restored_entity(&entity) {
             return LoadedRide::InWorld;
         }
@@ -902,10 +908,30 @@ pub fn hold_back_item_drop(
 }
 
 impl World {
+    /// Deletes an unloaded chunk and its entities. A load finds them missing at once, and the files
+    /// change with the next save: a stack that came out of the chunk is saved in the same moment.
+    /// `false` when the chunk is loaded or does not exist.
+    pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
+        if !self.level.is_chunk_stored(pos).await {
+            return false;
+        }
+        let saves = self.saves();
+        saves.between_saves(|| self.level.delete_chunk(pos)).await
+    }
+
     /// Spawns the item entities of `drops`, which a capture held back: for each drop
     /// `ItemSpawnEvent`, then the item entity with the velocity of the drop, which fires
     /// `EntityJoinLevelEvent`. An empty stack spawns nothing.
     pub fn spawn_item_drops(self: &Arc<Self>, drops: Vec<ItemDrop>) {
+        self.spawn_item_drops_with_delay(drops, ItemEntity::DEFAULT_PICKUP_DELAY);
+    }
+
+    /// [`Self::spawn_item_drops`] with `pickup_delay` for each item entity.
+    pub(crate) fn spawn_item_drops_with_delay(
+        self: &Arc<Self>,
+        drops: Vec<ItemDrop>,
+        pickup_delay: u8,
+    ) {
         for drop in drops {
             if drop.stack.is_empty() {
                 continue;
@@ -914,12 +940,8 @@ impl World {
             if self.item_spawn_cancelled(&entity, &drop.stack) {
                 continue;
             }
-            let item_entity = ItemEntity::new_with_velocity(
-                entity,
-                drop.stack,
-                drop.velocity,
-                ItemEntity::DEFAULT_PICKUP_DELAY,
-            );
+            let item_entity =
+                ItemEntity::new_with_velocity(entity, drop.stack, drop.velocity, pickup_delay);
             if drop.extended_lifetime {
                 item_entity.set_extended_lifetime();
             }

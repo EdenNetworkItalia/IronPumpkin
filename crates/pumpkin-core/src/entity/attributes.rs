@@ -1,6 +1,9 @@
 use crate::entity::living::{LivingEntity, attributes_by_id};
+use crate::world::World;
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::entity::EntityType;
+use pumpkin_inventory::screen_handler::InventoryPlayer;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -265,6 +268,13 @@ pub(crate) fn syncable_properties(attributes: &FxHashMap<u8, AttributeInstance>)
     properties
 }
 
+/// Whether a client sees the type as a living entity. A mod type without its registry entry on the
+/// client has its display type there, and the client ends the connection at the attributes of an
+/// entity that is not living. Every living vanilla type has default attributes.
+pub(crate) fn is_living_for(entity_type: &'static EntityType, content_ids: ContentIds) -> bool {
+    content_ids == ContentIds::Real || !entity_type.display_type().attributes.is_empty()
+}
+
 /// Send updates for multiple attributes in a single packet for the given living entity.
 pub fn send_attribute_updates_for_living(
     living: &crate::entity::living::LivingEntity,
@@ -334,31 +344,21 @@ pub fn send_attribute_updates_for_living(
     {
         player.send_abilities_update();
     }
-    match (!je_properties.is_empty(), !be_attributes.is_empty()) {
-        (false, false) => {}
-        (true, false) => {
-            let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
-            world.broadcast_packet_all(&je_packet);
-        }
-        (false, true) => {
-            let runtime_id = living.entity.entity_id as u64;
-            let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
-                attribute_list: be_attributes,
-                tick: VarULong(0),
-            };
-            world.broadcast_bedrock_all(&be_packet);
-        }
-        (true, true) => {
-            let je_packet = JePacket::new(living.entity.entity_id.into(), je_properties);
-            let runtime_id = living.entity.entity_id as u64;
-            let be_packet = BePacket {
-                target_runtime_id: VarULong(runtime_id),
-                attribute_list: be_attributes,
-                tick: VarULong(0),
-            };
-            world.broadcast_editioned(&je_packet, &be_packet);
-        }
+    let entity = &living.entity;
+    if !je_properties.is_empty() {
+        let players = world.players.load();
+        let see_it = players
+            .iter()
+            .filter(|player| is_living_for(entity.entity_type, player.content_ids()));
+        let packet = JePacket::new(entity.entity_id.into(), je_properties);
+        World::broadcast_java_players(&packet, see_it);
+    }
+    if !be_attributes.is_empty() {
+        world.broadcast_bedrock_all(&BePacket {
+            target_runtime_id: VarULong(entity.entity_id as u64),
+            attribute_list: be_attributes,
+            tick: VarULong(0),
+        });
     }
 }
 

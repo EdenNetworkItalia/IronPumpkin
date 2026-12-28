@@ -101,6 +101,20 @@ fn wait_until_ticking(chunks: &[Vector2<i32>]) {
     world().update_active_chunks();
 }
 
+/// Waits until `chunk` and the `entity` in it are out of the memory. The records of the entities stay
+/// there until a save has written them.
+fn wait_until_unloaded(chunk: Vector2<i32>, entity: uuid::Uuid) {
+    let saved = world();
+    wait_until("the chunk of the pig did not unload", |world| {
+        if world.level.is_chunk_loaded(&chunk) || world.get_entity_by_uuid(entity).is_some() {
+            return false;
+        }
+        support::RUNTIME.block_on(saved.save()).unwrap();
+        world.level.clean_entity_chunks([chunk]);
+        world.level.get_entity_chunk_sync(&chunk).is_none()
+    });
+}
+
 /// Moves `player` to the center of chunk `chunk` and updates its chunk tickets.
 fn teleport(player: &Arc<Player>, chunk: Vector2<i32>) {
     let entity = player.get_entity();
@@ -312,11 +326,7 @@ fn a_saved_mob_past_the_client_view_distance_loads_and_ticks() {
     let uuid = pig.get_entity().entity_uuid;
     assert!(world.spawn_entity(pig));
     world.set_chunk_forced(chunk, false);
-    wait_until("the chunk of the pig did not unload", |world| {
-        !world.level.is_chunk_loaded(&chunk)
-            && world.get_entity_by_uuid(uuid).is_none()
-            && world.level.get_entity_chunk_sync(&chunk).is_none()
-    });
+    wait_until_unloaded(chunk, uuid);
 
     let player = player("FarSight", 2);
     teleport(&player, chunk.add_raw(-9, 0));
@@ -477,11 +487,7 @@ fn save_pig(world: &Arc<World>, chunk: Vector2<i32>) -> uuid::Uuid {
     let uuid = pig.get_entity().entity_uuid;
     assert!(world.spawn_entity(pig));
     world.set_chunk_forced(chunk, false);
-    wait_until("the chunk of the pig did not unload", |world| {
-        !world.level.is_chunk_loaded(&chunk)
-            && world.get_entity_by_uuid(uuid).is_none()
-            && world.level.get_entity_chunk_sync(&chunk).is_none()
-    });
+    wait_until_unloaded(chunk, uuid);
     uuid
 }
 

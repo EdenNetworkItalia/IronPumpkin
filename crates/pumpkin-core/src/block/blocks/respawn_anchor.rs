@@ -38,13 +38,10 @@ impl BlockBehaviour for RespawnAnchorBlock {
         if !args.change_block(state_id, new_state, BlockFlags::NOTIFY_ALL) {
             return BlockActionResult::Consume;
         }
-        args.world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::of_entity_state(
-                Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
-                new_state,
-            ),
+        args.world.block_change_event(
+            Some(args.player.as_ref()),
+            args.position,
+            new_state.to_state(),
         );
 
         args.item_stack

@@ -558,6 +558,27 @@ mod tests {
     }
 
     #[test]
+    fn vault_chunk_only_exposes_shared_data() {
+        let pos = BlockPos::new(1, 64, 1);
+        let mut nbt = saved("minecraft:vault", pos);
+        nbt.put_compound("config", NbtCompound::new());
+        nbt.put_compound("server_data", NbtCompound::new());
+        let mut shared = NbtCompound::new();
+        shared.put_double("connected_particles_range", 7.0);
+        nbt.put_compound("shared_data", shared);
+        let chunk = chunk_with(vec![nbt]);
+        let packet = packet_of(&chunk, &[]);
+        let tag = &entry(&packet, pos).tag;
+        assert_eq!(
+            tag.get_compound("shared_data")
+                .and_then(|shared| shared.get_double("connected_particles_range")),
+            Some(7.0)
+        );
+        assert!(tag.get("server_data").is_none());
+        assert!(tag.get("config").is_none());
+    }
+
+    #[test]
     fn trial_spawner_chunk_only_exposes_display_data_and_active_timer() {
         use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
         let pos = BlockPos::new(1, 64, 1);

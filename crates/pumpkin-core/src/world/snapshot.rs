@@ -8,9 +8,11 @@
 //! A leave and an unload change only the memory: the state of the player and the records of the
 //! chunk wait there for the next save, and a join or a load takes them.
 
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, Location, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -20,6 +22,7 @@ use futures::FutureExt;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::chunk::{entity_record, entity_record_uuids};
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+use pumpkin_world::data::second_place::{NoPlace, ReadyFile, check_folder};
 use pumpkin_world::level::QueuedTerrain;
 use rayon::prelude::*;
 use tokio::sync::oneshot;
@@ -94,6 +97,9 @@ pub enum Wait {
     Short,
     /// The caller has its own task.
     ForTick,
+    /// As [`Self::ForTick`], for a save that the ticks start: `/save-off` also stops it when it has
+    /// started and waits for the end of the tick.
+    Background,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -130,7 +136,6 @@ impl Drop for InsideMark {
 struct Ticker {
     thread: std::thread::ThreadId,
     pool: Arc<rayon::ThreadPool>,
-    served: Instant,
 }
 
 impl Ticker {
@@ -146,12 +151,25 @@ struct Jobs {
     waiting: Vec<Slot>,
 }
 
+/// The time of a tick, see [`Saves::tick`].
+pub struct TickMark<'a>(&'a Saves);
+
+impl Drop for TickMark<'_> {
+    fn drop(&mut self) {
+        self.0.ticks.store(false, Ordering::Release);
+    }
+}
+
 /// The snapshots of a server: when they run, and the order of their writes. A world without a
 /// server has its own.
 #[derive(Default)]
 pub struct Saves {
     pub(crate) gate: Arc<TickGate>,
     jobs: Mutex<Jobs>,
+    /// Whether a tick runs. A command that holds the gate is no tick.
+    ticks: AtomicBool,
+    /// Whether the log says that this tick makes a leave or an unload wait.
+    late: AtomicBool,
     /// Held by each pass, so no pass sees another one half done.
     pass: Mutex<()>,
     /// Held while an entity is in the lists of two worlds or of none.
@@ -199,6 +217,10 @@ impl Drop for ServesJobs {
             jobs.ticker = None;
             std::mem::take(&mut jobs.waiting)
         };
+        if waiting.is_empty() {
+            return;
+        }
+        let _between = self.0.gate.turn_of_save_blocking(STUCK_TICK);
         for job in &waiting {
             self.0.run(job, false, true);
         }
@@ -211,7 +233,6 @@ impl Saves {
         lock(&self.jobs).ticker = Some(Ticker {
             thread: std::thread::current().id(),
             pool,
-            served: Instant::now(),
         });
         ServesJobs(self.clone())
     }
@@ -220,13 +241,13 @@ impl Saves {
     pub(crate) fn serve(&self) {
         let (mut waiting, parallel) = {
             let mut jobs = lock(&self.jobs);
-            let Some(ticker) = &mut jobs.ticker else {
+            let Some(ticker) = &jobs.ticker else {
                 return;
             };
-            ticker.served = Instant::now();
             let parallel = ticker.pool.current_thread_index().is_some();
             (std::mem::take(&mut jobs.waiting), parallel)
         };
+        self.late.store(false, Ordering::Release);
         // A handler inside a step can wait for the end of this tick, so the tick does not wait for the
         // step.
         waiting.retain(|job| !self.run(job, parallel, false));
@@ -243,10 +264,18 @@ impl Saves {
             || ticker(&lock(&self.jobs))
     }
 
-    /// Runs `job` at the end of the tick, and at once when no ticker runs or when a command or a
-    /// handler inside the tick calls it. A tick that does not end delays the job for
-    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job fires
-    /// no event, waits for nothing, and changes only the memory.
+    /// Marks the time of a tick: no pass runs in the middle of it.
+    pub(crate) fn tick(&self) -> TickMark<'_> {
+        self.ticks.store(true, Ordering::Release);
+        TickMark(self)
+    }
+
+    /// Runs `job` at the end of the tick, however long the tick takes, and at once when a command calls
+    /// it. When no ticker runs, it waits for the call of a plugin that runs, as a save does. In the
+    /// middle of a tick or of a call, a stack can be on its way between two places, or change after
+    /// the job read it. `Err` when the caller is a part of the tick: the
+    /// tick would wait for it, so the job does not run. The argument tells whether the job may use
+    /// the simulation pool. The job fires no event, waits for nothing, and changes only the memory.
     pub(super) async fn at_tick_point<R: Send + 'static>(
         &self,
         job: impl FnOnce(bool) -> R + Send + 'static,
@@ -255,7 +284,7 @@ impl Saves {
         let (job, mut result) = slot(false, job);
         let failed = |_| "The snapshot failed".to_owned();
         let mut inside = None;
-        if let Some(deadline) = self.wait_for_tick(&job) {
+        if self.queue_job(&job) {
             // A handler that a Wasm guest runs calls from another thread than the one that waits
             // for it.
             let of_handler = async {
@@ -264,11 +293,20 @@ impl Saves {
                     None => std::future::pending().await,
                 }
             };
-            let stuck = async {
-                if let Some(guest) = guest_call::current() {
-                    guest.give_way();
+            // The tick can need a handler of the guest that waits here.
+            if !self.gate.waits_for_guest()
+                && let Some(guest) = guest_call::current()
+            {
+                guest.give_way();
+            }
+            let late = async {
+                tokio::time::sleep(STUCK_TICK).await;
+                if !self.late.swap(true, Ordering::AcqRel) {
+                    warn!(
+                        "The tick has not ended for {STUCK_TICK:?}. The leaves and unloads wait for its end"
+                    );
                 }
-                tokio::time::sleep_until(deadline.into()).await;
+                std::future::pending::<std::convert::Infallible>().await
             };
             tokio::select! {
                 biased;
@@ -280,26 +318,44 @@ impl Saves {
                         return Err(error.to_string());
                     },
                 },
-                () = stuck => {
-                    warn!("The tick has not ended for {STUCK_TICK:?}, a leave or an unload runs beside it");
-                }
+                never = late => match never {},
             }
         }
+        if self.is_in_tick() {
+            return if lock(&job.job).take().is_some() {
+                Err(IN_TICK.to_owned())
+            } else {
+                result.await.map_err(failed)
+            };
+        }
+        let goes_on = inside.is_some() || self.is_inside();
+        let turn = if goes_on || lock(&self.jobs).ticker.is_some() {
+            None
+        } else {
+            self.gate.turn_of_save(STUCK_TICK).await
+        };
         self.run(&job, false, true);
-        drop(inside);
+        drop((turn, inside));
         result.await.map_err(failed)
     }
 
-    /// Queues the job for the ticker. `None` when it cannot wait for the ticker.
-    fn wait_for_tick(&self, job: &Slot) -> Option<Instant> {
+    /// Queues the job for the ticker. `false` when no ticker runs, or when the caller is a part of a
+    /// tick or of a command.
+    fn queue_job(&self, job: &Slot) -> bool {
         let mut jobs = lock(&self.jobs);
-        let ticker = jobs.ticker.as_ref()?;
-        let deadline = ticker.served + STUCK_TICK;
-        if self.gate.is_inside() || ticker.is_current() || deadline <= Instant::now() {
-            return None;
+        let waits = jobs
+            .ticker
+            .as_ref()
+            .is_some_and(|ticker| !self.gate.is_inside() && !ticker.is_current());
+        if waits {
+            jobs.waiting.push(job.clone());
         }
-        jobs.waiting.push(job.clone());
-        Some(deadline)
+        waits
+    }
+
+    /// Whether a ticker runs, and it is in the middle of a tick.
+    fn is_in_tick(&self) -> bool {
+        self.ticks.load(Ordering::Acquire) && lock(&self.jobs).ticker.is_some()
     }
 
     /// Runs the snapshot of a save at the end of the tick, and at once when no ticker runs: in the
@@ -331,21 +387,26 @@ impl Saves {
             guest.give_way();
         }
         let start = Instant::now();
-        // The step can wait for this caller, as at the end of the tick.
-        while !queued && !self.run(slot, false, false) {
-            if wait == Wait::Short && start.elapsed() > STUCK_TICK {
-                return Err(SaveError::Failed);
+        if !queued {
+            loop {
+                // A step can wait for this caller or for the gate, as at the end of the tick.
+                let between = self.gate.turn_of_save(STUCK_TICK).await;
+                if self.run(slot, false, false) {
+                    break;
+                }
+                drop(between);
+                if wait == Wait::Short && start.elapsed() > STUCK_TICK {
+                    return Err(SaveError::Failed);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let failed = |_| SaveError::Failed;
-        if wait == Wait::ForTick {
+        if wait != Wait::Short {
             return result.await.map_err(failed);
         }
-        let Ok(result) = tokio::time::timeout(STUCK_TICK, &mut result).await else {
-            return Err(SaveError::Later);
-        };
-        result.map_err(failed)
+        let result = tokio::time::timeout(STUCK_TICK, &mut result).await;
+        result.map_or(Err(SaveError::Later), |result| result.map_err(failed))
     }
 
     /// `false` when the job has to wait for a step.
@@ -369,6 +430,7 @@ impl Saves {
         let _pass = lock(&self.pass);
         if catch_unwind(AssertUnwindSafe(|| job(parallel))).is_err() {
             error!("A snapshot panicked, so its save failed");
+            self.asked.store(true, Ordering::Release);
         }
         true
     }
@@ -378,6 +440,22 @@ impl Saves {
         let _inside = InsideMark::set();
         let _pass = lock(&self.pass);
         f()
+    }
+
+    /// Runs `f` once when no save writes its files and no snapshot waits for its write.
+    pub(super) async fn between_saves<R>(&self, f: impl FnOnce() -> R) -> R {
+        let mut f = Some(f);
+        loop {
+            // In the order of the calls: the write of a snapshot that waits comes first next time.
+            let _writer = self.writer.lock().await;
+            let result = self.between_passes(|| {
+                let is_idle = lock(&self.queue).is_empty();
+                is_idle.then(|| f.take().map(|f| f())).flatten()
+            });
+            if let Some(result) = result {
+                return result;
+            }
+        }
     }
 
     /// Runs `f`, which moves an item between a player and the world outside the tick: a snapshot
@@ -414,7 +492,7 @@ impl Saves {
         }
     }
 
-    /// Whether a player that left or an unloaded chunk waits for a save.
+    /// Whether a player that left, an unloaded chunk or a part of a failed save waits for a save.
     pub(crate) fn is_asked(&self) -> bool {
         self.asked.load(Ordering::Acquire)
     }
@@ -446,11 +524,15 @@ impl Saves {
     pub(crate) async fn save(self: &Arc<Self>, request: Request, wait: Wait) -> Outcome {
         let saves = self.clone();
         let (slot, write) = slot(true, move |parallel| {
+            if wait == Wait::Background && request.is_held() {
+                return None;
+            }
             let snapshot = saves.capture(&request, parallel);
-            saves.write(&request.runtime, snapshot)
+            Some(saves.write(&request.runtime, snapshot))
         });
         match self.at_tick_end(wait, &slot, write).await {
-            Ok(write) => write.await.unwrap_or_else(|_| Outcome::failed()),
+            Ok(None) => Outcome::default(),
+            Ok(Some(write)) => write.await.unwrap_or_else(|_| Outcome::failed()),
             Err(SaveError::Failed) => Outcome::failed(),
             Err(SaveError::Later) => Outcome::of_error(LATER),
         }
@@ -477,13 +559,20 @@ impl Saves {
                 }) else {
                     break;
                 };
+                let members = forest.members(ride);
+                // Before the copy: a mod or a handler can hold the chest of a boat.
+                for member in &members {
+                    member.close_container();
+                }
                 // Before the claim: the ride stays in the world when the player cannot be written.
                 let part = forest.player_part(&leaving, storage);
                 saves.note_unwritable(false, &forest);
                 if part.data.is_none() || forest.is_ride_unwritable(ride) {
+                    for member in &members {
+                        member.open_container();
+                    }
                     break;
                 }
-                let members = forest.members(ride);
                 let claimed = claim(members.clone(), RemovalReason::UnloadedWithPlayer);
                 if claimed.len() == members.len() {
                     leaving.keep_ride(part.root_vehicle);
@@ -499,29 +588,59 @@ impl Saves {
         (!taken.is_empty()).then_some(taken)
     }
 
-    /// `PlayerList.remove` for a player that is out of the world: its state waits for the next save,
-    /// and a join before it takes the state from here.
-    pub(crate) fn park(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
-        self.between_passes(|| {
-            let storage = server_storage(server);
-            let PlayerPart {
-                data,
-                root_vehicle,
-                ride,
-                ..
-            } = self
-                .forest_of_ride(server, player)
-                .player_part(player, storage);
-            // The last state stays.
-            let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
-            if let Some(root_vehicle) = root_vehicle {
-                data.put_compound("RootVehicle", root_vehicle);
-            }
-            let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
-            server.player_data_storage.park(left);
-            self.asked.store(true, Ordering::Release);
-            Ok(())
-        })
+    /// `PlayerList.remove` for a player that is out of the world: at the end of the tick, its state
+    /// starts to wait for the next save, and a join before it takes the state from here.
+    pub(crate) async fn park(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+    ) -> Result<(), String> {
+        self.asked.store(true, Ordering::Release);
+        let (saves, server, player) = (self.clone(), server.clone(), player.clone());
+        self.at_tick_point(move |_| saves.park_in_pass(&server, &player))
+            .await
+            // Inside a tick, the next save finds the player.
+            .unwrap_or(Ok(()))
+    }
+
+    /// Before a join: a leave that could not keep the state of the player tries again, because the
+    /// join must not get an older one. `Err` when the state still cannot be written.
+    pub(crate) async fn settle(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        id: &Uuid,
+    ) -> Result<(), String> {
+        let parting = server.player_data_storage.parting();
+        match parting.iter().find(|player| player.gameprofile.id == *id) {
+            Some(player) => self.park(server, player).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The pass of [`Self::park`]. It does nothing when a save has parked the player already.
+    fn park_in_pass(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
+        if !server.player_data_storage.is_parting(player) {
+            return Ok(());
+        }
+        player.freeze();
+        let storage = server_storage(server);
+        let PlayerPart {
+            data,
+            root_vehicle,
+            ride,
+            ..
+        } = self
+            .forest_of_ride(server, player)
+            .player_part(player, storage);
+        // The last state stays.
+        let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
+        if let Some(root_vehicle) = root_vehicle {
+            data.put_compound("RootVehicle", root_vehicle);
+        }
+        let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
+        server.player_data_storage.park(left);
+        self.asked.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Takes the entities of the chunks out of the world, and returns them once the chunks in memory
@@ -587,6 +706,12 @@ impl Saves {
                     && !forest.is_ride_unwritable(ride)
             };
             let mut rides: Vec<_> = forest.rides.iter().filter(|ride| leaves(ride)).collect();
+            // Before the copy, as for the ride of a player that leaves.
+            for ride in &rides {
+                for member in forest.members(ride) {
+                    member.close_container();
+                }
+            }
             let written = map(parallel, &rides, |ride| forest.records(ride.root));
             part.records = chunks
                 .iter()
@@ -600,7 +725,15 @@ impl Saves {
                 }
             }
             self.note_unwritable(false, &forest);
-            rides.retain(|ride| leaves(ride));
+            rides.retain(|ride| {
+                let is_leaving = leaves(ride);
+                if !is_leaving {
+                    for member in forest.members(ride) {
+                        member.open_container();
+                    }
+                }
+                is_leaving
+            });
             // As `Entity.setRemoved` in the same step as the record: nothing else removes an
             // entity that waits in its chunk.
             let members: Vec<_> = rides.iter().flat_map(|ride| forest.members(ride)).collect();
@@ -694,6 +827,8 @@ impl Saves {
             {
                 return Err("It is unloaded already".to_owned());
             }
+            // After the checks: a world that stays open loses no stack and no ride of a join.
+            world_.set_entities_refused(true);
             let request = Request::of_server(&server);
             // Before the world leaves the server: a panic changes nothing.
             let snapshot = saves.capture(&request, parallel);
@@ -730,7 +865,14 @@ impl Saves {
             };
             let players = snapshot.saved_players.take();
             let is_save = snapshot.is_save;
-            let outcome = snapshot.write().await;
+            let written = AssertUnwindSafe(snapshot.write()).catch_unwind().await;
+            let outcome = written.unwrap_or_else(|_| {
+                error!("The write of a snapshot panicked");
+                Outcome::failed()
+            });
+            if outcome.retried().is_err() {
+                saves.asked.store(true, Ordering::Release);
+            }
             let events = players.map(|players| players.finish(&outcome));
             drop(writer);
             // A handler can save, so nothing is held.
@@ -780,10 +922,20 @@ impl Saves {
     /// The snapshot of a save. The players and the worlds are the ones of this moment.
     fn capture(&self, request: &Request, parallel: bool) -> Snapshot {
         let worlds = request.worlds();
+        if let Some(server) = &request.server {
+            for player in server.player_data_storage.parting() {
+                // After an error the player is written as a live one, which reports it.
+                let _ = self.park_in_pass(server, &player);
+            }
+        }
         let (mut players, left) = request.players();
         // The file of a player that still joins stays. A join can end during the pass, so the pass
         // asks once.
-        players.retain(|player| player.client.has_joined());
+        players.retain(|player| {
+            let server = request.server.as_ref();
+            player.client.has_joined()
+                || server.is_some_and(|server| server.player_data_storage.is_parting(player))
+        });
         // Before the read: an activation that the read misses keeps its records.
         let parts = worlds
             .iter()
@@ -951,8 +1103,8 @@ fn slot<R: Send + 'static>(
     (Slot { job, is_save }, result)
 }
 
-/// A world that no player enters and that can be out of the server. When it drops without the data of
-/// the world on the disk, the world is back.
+/// A world that no player and no entity enters and that can be out of the server. When it drops
+/// without the data of the world on the disk, the world is back.
 struct Closing {
     server: Arc<Server>,
     world: Arc<World>,
@@ -963,7 +1115,7 @@ struct Closing {
 
 impl Closing {
     fn start(server: &Arc<Server>, world: &Arc<World>) -> Self {
-        world.door_closed.store(true, Ordering::SeqCst);
+        world.set_door_closed(true);
         Self {
             server: server.clone(),
             world: world.clone(),
@@ -981,7 +1133,8 @@ impl Drop for Closing {
         if let Some(index) = self.index {
             self.server.put_back(index, &self.world);
         }
-        self.world.door_closed.store(false, Ordering::SeqCst);
+        self.world.set_entities_refused(false);
+        self.world.set_door_closed(false);
     }
 }
 
@@ -1022,6 +1175,12 @@ impl Request {
             worlds.push(world.clone());
         }
         worlds
+    }
+
+    fn is_held(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.is_saving_off())
     }
 
     /// The players whose state is live, and the states that wait since a leave.
@@ -1528,7 +1687,13 @@ impl Forest {
         let uuid = player.gameprofile.id;
         let node = self.players.get(&player_key(player));
         let node = node.map(|(node, _)| &self.nodes[*node]);
-        let data = node.and_then(|node| self.write(node));
+        let mut data = node.and_then(|node| self.write(node));
+        if let Some(data) = &mut data
+            && player.dies_with_items()
+        {
+            // The respawn of a dead player clears its inventory and its experience.
+            data.put("Health", NbtTag::Float(1.0));
+        }
         let mut fallback = None;
         let vehicle = node.and_then(|node| node.parent);
         let root_vehicle = match (vehicle, self.saved.data.get(&uuid)) {
@@ -1616,6 +1781,7 @@ fn return_to_world(entities: &[Arc<dyn EntityBase>]) -> Vec<Arc<dyn EntityBase>>
             let base = entity.get_entity();
             base.removed.store(false, Ordering::Release);
             base.removal_reason.store(None);
+            entity.open_container();
         }
         replaced.extend(
             entities
@@ -1735,7 +1901,14 @@ impl WorldPart {
         self.terrain = world.copy_terrain(parallel);
     }
 
+    /// The folder of the world, for a message.
+    fn name(&self) -> String {
+        let folder = &self.world.level.level_folder.dim_folder;
+        folder.display().to_string()
+    }
+
     async fn write(self) -> WorldOutcome {
+        let name = self.name();
         let Self {
             world,
             records,
@@ -1784,7 +1957,9 @@ impl WorldPart {
         results.push(run(files).await);
         WorldOutcome {
             world: key(&world),
+            name,
             result: all_of(results),
+            lasting: world.check_custom_data(),
             refused,
         }
     }
@@ -1812,6 +1987,29 @@ pub fn guarded<T>(what: &str, part: impl FnOnce() -> Result<T, String>) -> Resul
 /// Takes the copy of one part. After a panic, the job reports it.
 pub fn copied(what: &str, copy: impl FnOnce() -> SaveJob) -> SaveJob {
     guarded(what, || Ok(copy())).unwrap_or_else(|err| Box::new(move || Err(err)))
+}
+
+/// Sets the mark of a change again when the write of its copy fails or does not run.
+pub struct MarkAgain(Option<Box<dyn FnOnce() + Send>>);
+
+impl MarkAgain {
+    pub fn new(mark: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(mark)))
+    }
+
+    pub fn end(mut self, is_written: bool) {
+        if is_written {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for MarkAgain {
+    fn drop(&mut self) {
+        if let Some(mark) = self.0.take() {
+            mark();
+        }
+    }
 }
 
 /// Runs the jobs in their order, also after an error.
@@ -1965,69 +2163,88 @@ impl Snapshot {
     }
 
     /// Writes the players, then the worlds, then the files of the server, as
-    /// `MinecraftServer.saveEverything`.
+    /// `MinecraftServer.saveEverything`. When the disk does not take a player, the save ends there:
+    /// an old player beside new chunks has a stack twice or not at all.
     async fn write(mut self) -> Outcome {
         self.keep_stored().await;
         let mut outcome = Outcome::default();
-        if let Some(storage) = self.storage.take()
-            && !self.players.is_empty()
-        {
-            let mut players = std::mem::take(&mut self.players);
-            let share = players.len().div_ceil(FILE_WRITERS);
-            let mut writes = Vec::new();
-            while !players.is_empty() {
-                let rest = players.split_off(share.min(players.len()));
-                let (storage, players) = (storage.clone(), std::mem::replace(&mut players, rest));
-                writes.push(tokio::task::spawn_blocking(move || {
-                    write_players(&storage, players)
-                }));
-            }
-            let mut written = Vec::new();
-            let mut failed = false;
-            for write in writes {
-                match write.await {
-                    Ok(files) => written.extend(files),
-                    Err(_) => failed = true,
-                }
-            }
-            if failed {
-                // The runtime ends. Without the files, the chunks must not drop the rides.
-                return Outcome::failed();
-            }
-            for (uuid, error, kept) in written {
-                if error.is_some()
-                    // A copy: the records of a world lock before an entry of the map.
-                    && let Some(held) = storage.1.get(&uuid).map(|held| held.clone())
-                {
-                    for part in &mut self.worlds {
-                        part.unread.give_back(&held);
-                    }
-                }
-                outcome.players.push((uuid, error));
-                for (world, chunk, ride) in kept {
-                    self.keep_in_chunk(&world, chunk, ride);
-                }
-            }
+        if let Err(err) = self.write_players(&mut outcome).await {
+            return Outcome::of_error(err);
         }
-        // Vanilla `PlayerList.save`: after the data. The two of a player whose data did not write
-        // stay old together: a reward is in the one, and its advancement in the other.
-        let mut advancements = std::mem::take(&mut self.advancements);
-        advancements.retain(|(player, _)| !outcome.has_failed_file(player));
-        outcome.advancements = write_advancements(advancements).await;
         for part in std::mem::take(&mut self.worlds) {
-            let world = key(&part.world);
+            let (world, name) = (key(&part.world), part.name());
             let written = AssertUnwindSafe(part.write()).catch_unwind().await;
             outcome.worlds.push(written.unwrap_or_else(|_| {
                 error!("The save of a world panicked");
                 WorldOutcome {
                     world,
+                    name,
                     result: Err("The save of the world panicked".to_owned()),
+                    lasting: Ok(()),
                     refused: Vec::new(),
                 }
             }));
         }
         outcome.files = run(std::mem::take(&mut self.files)).await;
         outcome
+    }
+
+    /// Writes all files of the players under temporary names, then puts them in place.
+    async fn write_players(&mut self, outcome: &mut Outcome) -> Result<(), String> {
+        let storage = self.storage.take();
+        let advancements = std::mem::take(&mut self.advancements).into_iter();
+        let mut advancements: FxHashMap<_, _> = advancements.collect();
+        let mut files = Vec::new();
+        for part in std::mem::take(&mut self.players) {
+            files.push(PlayerFiles {
+                uuid: part.uuid,
+                advancements: advancements.remove(&part.uuid),
+                part: Some(part),
+            });
+        }
+        files.extend(advancements.into_iter().map(|(uuid, copy)| PlayerFiles {
+            uuid,
+            advancements: Some(copy),
+            part: None,
+        }));
+
+        let (files_of, rides) = storage.unzip();
+        let ready = on_writers(files, move |files| {
+            prepare_player(files_of.as_deref(), files)
+        });
+        let ready: Result<Vec<_>, _> = ready.await?.into_iter().collect();
+        let ready = ready.map_err(|err| format!("The save changed no file: {err}"))?;
+        let folders = ready.iter().flat_map(ReadyPlayer::second_folders);
+        let folders: BTreeSet<_> = folders.collect();
+        let held = rides.clone();
+        let placed = on_writers(ready, move |player| place_player(rides.as_deref(), player));
+        let placed: Result<Vec<_>, _> = placed.await?.into_iter().collect();
+        let placed = placed.map_err(|err| format!("The save ended after the players: {err}"))?;
+        let unread = on_writers(folders.into_iter().collect(), |folder: PathBuf| {
+            let error = check_folder(&folder).err()?;
+            Some((folder.display().to_string(), error.to_string()))
+        });
+        // The files of the players are in place, so nothing ends the save here.
+        let unread = unread.await.unwrap_or_default();
+        outcome.unread_folders = unread.into_iter().flatten().collect();
+        for player in placed {
+            if matches!(player.data, Some(Saved::Nowhere(_)))
+                // A copy: the records of a world lock before an entry of the map.
+                && let Some(held) = held.as_ref().and_then(|rides| rides.get(&player.uuid)).map(|held| held.clone())
+            {
+                for part in &mut self.worlds {
+                    part.unread.give_back(&held);
+                }
+            }
+            let of_player = |saved| (player.uuid, saved);
+            outcome.players.extend(player.data.map(of_player));
+            let advancements = player.advancements.map(of_player);
+            outcome.advancements.extend(advancements);
+            for (world, chunk, ride) in player.kept {
+                self.keep_in_chunk(&world, chunk, ride);
+            }
+        }
+        Ok(())
     }
 
     fn keep_in_chunk(&mut self, world: &Arc<World>, chunk: Vector2<i32>, ride: NbtCompound) {
@@ -2078,110 +2295,216 @@ fn lacking_parts(mut record: NbtCompound, held: &[Uuid]) -> Vec<NbtCompound> {
     vec![record]
 }
 
-/// Writes the files, and returns for each player the error and the records that the file does not
-/// hold.
-fn write_players(
-    (storage, rides): &(Arc<PlayerDataStorage>, Arc<FileRides>),
-    players: Vec<PlayerPart>,
-) -> Vec<(Uuid, Option<PlayerDataError>, Vec<Kept>)> {
-    let write = |part: PlayerPart| {
-        let written = match part.data {
-            Some(mut data) => {
+/// What a save writes for one player.
+struct PlayerFiles {
+    uuid: Uuid,
+    /// `None` when the server saves no player data.
+    part: Option<PlayerPart>,
+    advancements: Option<Result<AdvancementsCopy, String>>,
+}
+
+/// The same files under temporary names. The error of one is no error of the disk.
+struct ReadyPlayer {
+    uuid: Uuid,
+    data: Option<(PlayerPart, Result<ReadyFile, String>)>,
+    advancements: Option<Result<ReadyFile, String>>,
+}
+
+impl ReadyPlayer {
+    fn second_folders(&self) -> impl Iterator<Item = PathBuf> {
+        let data = self.data.iter().map(|(_, file)| file);
+        let files = data.chain(&self.advancements);
+        files.flatten().map(ReadyFile::second_folder)
+    }
+}
+
+struct PlacedPlayer {
+    uuid: Uuid,
+    data: Option<Saved>,
+    /// The records that the file does not hold.
+    kept: Vec<Kept>,
+    advancements: Option<Saved>,
+}
+
+/// Where the state of a file is after a save.
+pub enum Saved {
+    Own,
+    /// In its second place, for this reason.
+    Second(String),
+    /// In no file. The disk has the state of the save before.
+    Nowhere(String),
+}
+
+impl Saved {
+    fn of(second: Option<String>) -> Self {
+        second.map_or(Self::Own, Self::Second)
+    }
+
+    const fn error(&self) -> Option<&String> {
+        match self {
+            Self::Own => None,
+            Self::Second(error) | Self::Nowhere(error) => Some(error),
+        }
+    }
+}
+
+fn prepare_player(
+    storage: Option<&PlayerDataStorage>,
+    files: PlayerFiles,
+) -> Result<ReadyPlayer, NoPlace> {
+    let data = if let (Some(storage), Some(mut part)) = (storage, files.part) {
+        let file = part.data.take().map_or_else(
+            || Ok(Err(UNWRITABLE_PLAYER.to_owned())),
+            |mut data| {
                 if let Some(root_vehicle) = &part.root_vehicle {
                     data.put_compound("RootVehicle", root_vehicle.clone());
                 }
-                let write = AssertUnwindSafe(|| storage.save_player_data(&part.uuid, data));
-                catch_unwind(write)
-                    .unwrap_or_else(|_| Err(PlayerDataError::Nbt("the write panicked".to_owned())))
-            }
-            None => Err(PlayerDataError::Nbt(
-                "the player cannot be written".to_owned(),
-            )),
-        };
-        if let Err(err) = written {
-            // The file still holds the ride of its last save. A chunk takes the rest.
-            let held = rides.get(&part.uuid);
-            let held = held.map(|held| held.clone()).unwrap_or_default();
-            let ride = part.root_vehicle.as_ref();
-            let lacking = part.fallback.zip(ride).map(|(fallback, ride)| {
-                let ride = ride.get_compound("Entity").cloned();
-                let lacking = ride.map(|ride| lacking_parts(ride, &held));
-                let lacking = lacking.into_iter().flatten();
-                lacking
-                    .map(|mut record| {
-                        if let Some(position) = fallback.position {
-                            place_record(&mut record, position);
-                        }
-                        (fallback.world.clone(), fallback.chunk, record)
-                    })
-                    .collect()
-            });
-            return (part.uuid, Some(err), lacking.unwrap_or_default());
-        }
-        if part.ride.is_empty() {
-            rides.remove(&part.uuid);
-        } else {
-            rides.insert(part.uuid, part.ride);
-        }
-        (part.uuid, None, part.moved)
+                ready_file("a player", || storage.prepare_player_data(&part.uuid, data))
+            },
+        )?;
+        Some((part, file))
+    } else {
+        None
     };
-    players.into_iter().map(write).collect()
+    // Vanilla `PlayerList.save`: after the data. The two of a player whose data does not write stay
+    // old together: a reward is in the one, and its advancement in the other.
+    let is_old = matches!(data, Some((_, Err(_))));
+    let advancements = files
+        .advancements
+        .filter(|_| !is_old)
+        .map(|copy| match copy {
+            Ok(copy) => ready_file("advancements", || copy.prepare()),
+            Err(err) => Ok(Err(err)),
+        });
+    Ok(ReadyPlayer {
+        uuid: files.uuid,
+        data,
+        advancements: advancements.transpose()?,
+    })
 }
 
-/// Returns the errors.
-async fn write_advancements(
-    copies: Vec<(Uuid, Result<AdvancementsCopy, String>)>,
-) -> Vec<(Uuid, String)> {
-    let share = copies.len().div_ceil(FILE_WRITERS).max(1);
-    let mut copies = copies.into_iter();
+/// An error of the disk ends the save. Any other one, also a panic, is the error of this file.
+fn ready_file<E: Into<PrepareError>>(
+    what: &str,
+    prepare: impl FnOnce() -> Result<ReadyFile, E>,
+) -> Result<Result<ReadyFile, String>, NoPlace> {
+    match guarded(what, || Ok(prepare().map_err(Into::into))) {
+        Ok(Ok(file)) => Ok(Ok(file)),
+        Ok(Err(PrepareError::NoPlace(err))) => Err(err),
+        Ok(Err(PrepareError::Other(err))) | Err(err) => Ok(Err(err)),
+    }
+}
+
+pub enum PrepareError {
+    NoPlace(NoPlace),
+    Other(String),
+}
+
+impl From<PlayerDataError> for PrepareError {
+    fn from(error: PlayerDataError) -> Self {
+        match error {
+            PlayerDataError::NoPlace(error) => Self::NoPlace(error),
+            error => Self::Other(error.to_string()),
+        }
+    }
+}
+
+fn place_player(rides: Option<&FileRides>, player: ReadyPlayer) -> Result<PlacedPlayer, NoPlace> {
+    let mut placed = PlacedPlayer {
+        uuid: player.uuid,
+        data: None,
+        kept: Vec::new(),
+        advancements: None,
+    };
+    if let (Some((part, file)), Some(rides)) = (player.data, rides) {
+        placed.data = Some(match file {
+            Ok(file) => {
+                let second = file.put_in_place()?;
+                if part.ride.is_empty() {
+                    rides.remove(&part.uuid);
+                } else {
+                    rides.insert(part.uuid, part.ride);
+                }
+                placed.kept = part.moved;
+                Saved::of(second)
+            }
+            Err(err) => {
+                placed.kept = lacking_ride(rides, part);
+                Saved::Nowhere(err)
+            }
+        });
+    }
+    placed.advancements = match player.advancements {
+        Some(Ok(file)) => Some(Saved::of(file.put_in_place()?)),
+        Some(Err(err)) => Some(Saved::Nowhere(err)),
+        None => None,
+    };
+    Ok(placed)
+}
+
+/// The file still holds the ride of its last save. A chunk takes the rest.
+fn lacking_ride(rides: &FileRides, part: PlayerPart) -> Vec<Kept> {
+    let held = rides.get(&part.uuid).map(|held| held.clone());
+    let (Some(fallback), Some(ride)) = (part.fallback, part.root_vehicle) else {
+        return Vec::new();
+    };
+    let ride = ride.get_compound("Entity").cloned();
+    let lacking = ride.map(|ride| lacking_parts(ride, &held.unwrap_or_default()));
+    let lacking = lacking.into_iter().flatten().map(|mut record| {
+        if let Some(position) = fallback.position {
+            place_record(&mut record, position);
+        }
+        (fallback.world.clone(), fallback.chunk, record)
+    });
+    lacking.collect()
+}
+
+/// Runs `f` for each item on a few threads, because each one waits for the disk.
+async fn on_writers<T: Send + 'static, R: Send + 'static>(
+    items: Vec<T>,
+    f: impl Fn(T) -> R + Clone + Send + 'static,
+) -> Result<Vec<R>, String> {
+    let share = items.len().div_ceil(FILE_WRITERS).max(1);
+    let mut items = items.into_iter();
     let mut writes = Vec::new();
     loop {
-        let share: Vec<_> = copies.by_ref().take(share).collect();
+        let share: Vec<_> = items.by_ref().take(share).collect();
         if share.is_empty() {
             break;
         }
-        writes.push(tokio::task::spawn_blocking(move || {
-            let write = |(player, copy): (Uuid, Result<AdvancementsCopy, String>)| {
-                let written = copy.and_then(|copy| {
-                    guarded("advancements", || {
-                        copy.write().map_err(|err| err.to_string())
-                    })
-                });
-                let error = written.err()?;
-                Some((player, format!("The advancements of {player}: {error}")))
-            };
-            share.into_iter().filter_map(write).collect::<Vec<_>>()
-        }));
+        let f = f.clone();
+        let write = move || share.into_iter().map(f).collect::<Vec<_>>();
+        writes.push(tokio::task::spawn_blocking(write));
     }
-    let mut errors = Vec::new();
+    let mut results = Vec::new();
     for write in writes {
-        errors.extend(write.await.unwrap_or_else(|err| {
-            vec![(
-                Uuid::nil(),
-                format!("The write of advancements failed: {err}"),
-            )]
-        }));
+        let ended = |err| format!("The write of the players ended: {err}");
+        results.extend(write.await.map_err(ended)?);
     }
-    errors
+    Ok(results)
 }
 
 struct WorldOutcome {
     world: usize,
+    name: String,
     result: Result<(), String>,
+    /// An error that every later save has too, so it asks for none.
+    lasting: Result<(), String>,
     /// The chunks whose stored entities do not load. Their live entities are not saved.
     refused: Vec<Vector2<i32>>,
 }
 
 /// What a write did.
 pub struct Outcome {
-    players: Vec<(Uuid, Option<PlayerDataError>)>,
-    /// The errors of the advancements.
-    advancements: Vec<(Uuid, String)>,
+    players: Vec<(Uuid, Saved)>,
+    advancements: Vec<(Uuid, Saved)>,
+    /// The folders of second files that do not read, each with its error.
+    unread_folders: BTreeMap<String, String>,
     worlds: Vec<WorldOutcome>,
     /// The result for the files of the server.
     files: Result<(), String>,
-    /// Nothing is known to be written.
-    error: Option<&'static str>,
+    /// Why the save ended before the chunks.
+    error: Option<Cow<'static, str>>,
 }
 
 impl Default for Outcome {
@@ -2189,6 +2512,7 @@ impl Default for Outcome {
         Self {
             players: Vec::new(),
             advancements: Vec::new(),
+            unread_folders: BTreeMap::new(),
             worlds: Vec::new(),
             files: Ok(()),
             error: None,
@@ -2201,58 +2525,119 @@ impl Outcome {
         Self::of_error(FAILED)
     }
 
-    fn of_error(error: &'static str) -> Self {
+    fn of_error(error: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            error: Some(error),
+            error: Some(error.into()),
             ..Self::default()
         }
     }
 
     /// Whether the snapshot failed as a whole.
     pub(crate) fn has_failed(&self) -> bool {
-        self.error == Some(FAILED)
+        self.error.as_ref().is_some_and(|error| error != LATER)
+    }
+
+    /// Whether the files of this save were written, some of them with an error. If not, the disk has
+    /// the state of the save before.
+    pub(crate) const fn has_written(&self) -> bool {
+        self.error.is_none()
     }
 
     fn error(&self) -> Result<(), String> {
-        self.error.map_or(Ok(()), |error| Err(error.to_owned()))
+        let error = self.error.as_ref();
+        error.map_or(Ok(()), |error| Err(error.to_string()))
     }
 
-    /// Whether the data of the player is on the disk.
-    pub(crate) fn has_file(&self, uuid: &Uuid) -> bool {
-        self.error.is_none()
-            && self
-                .players
-                .iter()
-                .any(|(player, error)| player == uuid && error.is_none())
-    }
-
-    fn has_failed_file(&self, uuid: &Uuid) -> bool {
+    fn data_of(&self, uuid: &Uuid) -> Option<&Saved> {
         let mut players = self.players.iter();
-        players.any(|(player, error)| player == uuid && error.is_some())
+        let (_, saved) = players.find(|(player, _)| player == uuid)?;
+        Some(saved)
+    }
+
+    /// Whether the data of the player is in its own file.
+    pub(crate) fn has_file(&self, uuid: &Uuid) -> bool {
+        matches!(self.data_of(uuid), Some(Saved::Own))
+    }
+
+    /// Whether a join would read the data of this save, from the own file or from the second place.
+    pub(crate) fn is_readable(&self, uuid: &Uuid) -> bool {
+        matches!(self.data_of(uuid), Some(Saved::Own | Saved::Second(_)))
     }
 
     pub(crate) fn has_advancements(&self, uuid: &Uuid) -> bool {
-        !self.advancements.iter().any(|(player, _)| player == uuid)
+        let mut advancements = self.advancements.iter();
+        !advancements.any(|(player, saved)| player == uuid && saved.error().is_some())
     }
 
     /// The errors of all parts.
     pub(crate) fn result(&self) -> Result<(), String> {
-        self.error()?;
-        let players = self.players.iter().map(|(player, error)| {
-            let error = error.as_ref();
-            error.map_or(Ok(()), |error| {
-                Err(format!("The data of {player}: {error}"))
-            })
+        let players = self.player_errors(|saved| matches!(saved, Saved::Second(_)));
+        let worlds = self.worlds.iter().map(|world| world.lasting.clone());
+        let folders = self.unread_folders.iter();
+        let folders = folders.map(|(folder, error)| Err(format!("The folder {folder}: {error}")));
+        let lasting = players.chain(folders).chain(worlds);
+        all_of(std::iter::once(self.retried()).chain(lasting))
+    }
+
+    /// What this save could not write, each with its error.
+    pub(crate) fn failures(&self) -> BTreeMap<String, String> {
+        if let Some(error) = &self.error {
+            return BTreeMap::from([("the game".to_owned(), error.to_string())]);
+        }
+        let players = self.players.iter().filter_map(|(player, saved)| {
+            let error = saved.error()?;
+            Some((format!("the data of {player}"), error.clone()))
         });
-        let advancements = self.advancements.iter();
-        let advancements = advancements.map(|(_, error)| Err(error.clone()));
+        let advancements = self.advancements.iter().filter_map(|(player, saved)| {
+            let error = saved.error()?;
+            Some((format!("the advancements of {player}"), error.clone()))
+        });
+        let worlds = self.worlds.iter().filter_map(|world| {
+            let error = all_of([world.result.clone(), world.lasting.clone()]).err()?;
+            Some((format!("the world in {}", world.name), error))
+        });
+        let files = self.files.clone().err();
+        let files = files.map(|error| ("the files of the server".to_owned(), error));
+        let folders = self.unread_folders.iter().map(|(folder, error)| {
+            let what = format!("the second files in {folder}");
+            let error = format!(
+                "{error}. The own files are written, and no join reads them until this folder reads"
+            );
+            (what, error)
+        });
+        players
+            .chain(advancements)
+            .chain(folders)
+            .chain(worlds)
+            .chain(files)
+            .collect()
+    }
+
+    /// The errors of the parts that are in no file, and that a later save can write. A state in a
+    /// second place is safe, and the next autosave tries its own file.
+    fn retried(&self) -> Result<(), String> {
+        self.error()?;
+        let players = self.player_errors(|saved| matches!(saved, Saved::Nowhere(_)));
         let worlds = self.worlds.iter().map(|world| world.result.clone());
-        all_of(
-            players
-                .chain(advancements)
-                .chain(worlds)
-                .chain([self.files.clone()]),
-        )
+        all_of(players.chain(worlds).chain([self.files.clone()]))
+    }
+
+    /// The errors of the files of players that `takes` accepts.
+    fn player_errors(
+        &self,
+        takes: impl Fn(&Saved) -> bool + Copy,
+    ) -> impl Iterator<Item = Result<(), String>> {
+        let errors = move |what: &'static str, files: &[(Uuid, Saved)]| {
+            let files = files.iter().filter(|(_, saved)| takes(saved));
+            let errors = files.filter_map(|(player, saved)| {
+                let error = saved.error()?;
+                Some(Err(format!("The {what} of {player}: {error}")))
+            });
+            errors.collect::<Vec<_>>()
+        };
+        let data = errors("data", &self.players);
+        data.into_iter()
+            .chain(errors("advancements", &self.advancements))
     }
 
     pub(crate) fn world(&self, world: &Arc<World>) -> Result<(), String> {
@@ -2261,6 +2646,8 @@ impl Outcome {
             .worlds
             .iter()
             .find(|outcome| outcome.world == key(world));
-        outcome.map_or(Ok(()), |outcome| outcome.result.clone())
+        outcome.map_or(Ok(()), |outcome| {
+            all_of([outcome.result.clone(), outcome.lasting.clone()])
+        })
     }
 }

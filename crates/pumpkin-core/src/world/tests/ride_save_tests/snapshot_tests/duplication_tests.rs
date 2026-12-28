@@ -30,6 +30,8 @@ use pumpkin_world::level::ChunkSaveHook;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod final_review_tests;
+mod full_snapshot_tests;
 mod leave_tests;
 mod memory_tests;
 mod review_part1_tests;
@@ -1077,5 +1079,78 @@ async fn a_leave_with_a_full_cursor_and_grid_keeps_each_stack_once() -> TestResu
         server.shutdown().await;
     }
     assert_eq!(counts, [(8, 0), (0, 8)], "(player file, chunk)");
+    Ok(())
+}
+
+/// Another world ticks beside a command of an event handler, so a hopper can take a stack after
+/// `/data` has read the chest. The old block entity keeps nothing in any case, because a hopper or a
+/// screen can still hold it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_made_from_old_block_data_writes_nothing() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let first = chest_at(&world, AT);
+    first.set_stack(0, diamonds(5));
+    first.set_stack(1, diamonds(3));
+    let read = world.get_block_entity_nbt(&AT).ok_or("no data")?;
+    let mut tag = read.clone();
+    tag.put_string("CustomName", "changed".to_owned());
+    let in_block = || {
+        let block_entity = world.get_block_entity(&AT)?;
+        Some(in_inventory(block_entity.get_inventory()?.as_ref()))
+    };
+
+    let taken = first.remove_stack(0);
+    let late = world.load_changed_block_entity_nbt(AT, &tag, Some(&read));
+    let after_late = (in_block(), in_inventory(first.as_ref()));
+
+    let second = world.get_block_entity(&AT).ok_or("no chest")?;
+    let read = world.get_block_entity_nbt(&AT).ok_or("no data")?;
+    let mut tag = read.clone();
+    tag.put_string("CustomName", "changed".to_owned());
+    let written = world.load_changed_block_entity_nbt(AT, &tag, Some(&read));
+    let second = second.get_inventory().ok_or("no inventory")?;
+    let after_write = (in_block(), in_inventory(second.as_ref()));
+
+    let third = world.get_block_entity(&AT).ok_or("no chest")?;
+    world.load_block_entity_nbt(AT, &NbtCompound::new());
+    let third = third.get_inventory().ok_or("no inventory")?;
+    let after_replace = (in_block(), in_inventory(third.as_ref()));
+    server.shutdown().await;
+    assert_eq!(taken.item_count, 5);
+    assert!(late.is_err());
+    assert_eq!(after_late, (Some(3), 0), "(block, old block entity)");
+    assert!(matches!(written, Ok(Some(true))));
+    assert_eq!(after_write, (Some(3), 0), "(block, old block entity)");
+    assert_eq!(after_replace, (Some(0), 0), "(block, old block entity)");
+    Ok(())
+}
+
+/// The recipes of a furnace are in a map without an order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_of_a_furnace_with_many_recipes_is_written_at_once() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    world.set_block_state(&AT, Block::FURNACE.default_state.id, BlockFlags::empty());
+    let mut recipes = NbtCompound::new();
+    for index in 0..40 {
+        recipes.put_int(&format!("minecraft:recipe_{index}"), index + 1);
+    }
+    let mut data = NbtCompound::new();
+    data.put_compound("RecipesUsed", recipes);
+    world.load_block_entity_nbt(AT, &data).ok_or("no furnace")?;
+    let read = world.get_block_entity_nbt(&AT).ok_or("no data")?;
+    let mut tag = read.clone();
+    tag.put_string("CustomName", "changed".to_owned());
+    let written = world.load_changed_block_entity_nbt(AT, &tag, Some(&read));
+    let after = world.get_block_entity_nbt(&AT).ok_or("no data")?;
+    server.shutdown().await;
+    assert!(matches!(written, Ok(Some(true))));
+    assert_eq!(
+        after.get_compound("RecipesUsed"),
+        read.get_compound("RecipesUsed")
+    );
+    assert!(
+        read.get_compound("RecipesUsed")
+            .is_some_and(|used| used.child_tags.len() == 40)
+    );
     Ok(())
 }

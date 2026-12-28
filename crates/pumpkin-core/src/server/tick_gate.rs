@@ -14,8 +14,9 @@
 //! - Any other call is a `MinecraftServer.execute`: it waits for the gate. A Wasm guest gives way
 //!   meanwhile, see [`GuestCall::give_way`], so the holder can call each guest that waits here.
 //! - A plugin can still build a circle: a handler that waits for a task of its own, or a task that
-//!   waits here with a lock that the tick needs. So a call of a plugin waits for one tick or one
-//!   command for [`CALL_LIMIT`]. Then it ends with an error, and its task does not run.
+//!   waits here with a lock that the handler needs. A handler that computes looks the same. So a call
+//!   of a plugin ends with an error, and its task does not run, when the holder is in one handler for
+//!   [`HANDLER_LIMIT`]. Behind any other work it waits without a limit.
 //!
 //! No chunk unloads during a tick or a command, see `Level::hold_unloads`. So nothing inside a tick
 //! may wait for an unload: see `World::queue_unload`.
@@ -32,15 +33,19 @@ use pumpkin_world::level::UnloadHold;
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tracing::error;
+use tracing::{error, warn};
 
 use super::Server;
 use crate::plugin::guest_call;
 #[cfg(doc)]
 use crate::plugin::guest_call::GuestCall;
 
-/// How long the call of a plugin waits for the same tick or command.
-const CALL_LIMIT: Duration = Duration::from_secs(10);
+/// How long the call of a plugin waits while the holder is in one handler. A client ends the
+/// connection after the same time without a keep alive packet.
+const HANDLER_LIMIT: Duration = Duration::from_secs(30);
+
+/// The log says that a call waits for the same tick or command for longer.
+const SLOW_HOLDER: Duration = Duration::from_secs(10);
 
 static NEXT_HANDLER: AtomicU64 = AtomicU64::new(0);
 
@@ -57,11 +62,15 @@ type Caller = &'static Location<'static>;
 /// A call of a plugin waited too long for one tick or one command, and did not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "the call did not run: the tick or the command of {holder} did not end for {limit:?}",
-    limit = CALL_LIMIT
+    "the call did not run: the tick or the command of {holder} waits for a plugin for {limit:?}",
+    limit = HANDLER_LIMIT
 )]
 pub struct TickWaitError {
     holder: Caller,
+}
+
+fn warn_of_stuck_call(limit: Duration) {
+    warn!("A call between two ticks has not ended for {limit:?}, a save runs beside it");
 }
 
 /// See the [module documentation](self).
@@ -80,16 +89,21 @@ pub struct TickGate {
 struct Place {
     lock: Arc<tokio::sync::Mutex<()>>,
     holder: Mutex<Option<Holder>>,
+    /// The threads that work for the holder.
+    threads: Mutex<Vec<InHandler>>,
 }
+
+/// Since when a thread of a holder waits for one plugin.
+type InHandler = Arc<Mutex<Option<Instant>>>;
 
 struct Holder {
     since: Instant,
     caller: Caller,
-    /// The log says once that a call waited too long for it.
+    /// The log says once that a call waits long for it.
     reported: bool,
 }
 
-struct Turn {
+pub struct Turn {
     place: Arc<Place>,
     _lock: OwnedMutexGuard<()>,
 }
@@ -101,16 +115,7 @@ impl Drop for Turn {
 }
 
 impl Place {
-    /// Waits for the calls that came before.
-    async fn turn(self: &Arc<Self>, caller: Caller) -> Turn {
-        let lock_owned = if let Ok(free) = self.lock.clone().try_lock_owned() {
-            free
-        } else {
-            if let Some(guest) = guest_call::current() {
-                guest.give_way();
-            }
-            self.lock.clone().lock_owned().await
-        };
+    fn hold(self: &Arc<Self>, lock_owned: OwnedMutexGuard<()>, caller: Caller) -> Turn {
         *lock(&self.holder) = Some(Holder {
             since: Instant::now(),
             caller,
@@ -122,40 +127,66 @@ impl Place {
         }
     }
 
-    /// [`Self::turn`] for the call of a plugin, which waits for the same holder for [`CALL_LIMIT`].
+    fn try_turn(self: &Arc<Self>, caller: Caller) -> Option<Turn> {
+        let free = self.lock.clone().try_lock_owned().ok()?;
+        Some(self.hold(free, caller))
+    }
+
+    /// Waits for the calls that came before.
+    async fn turn(self: &Arc<Self>, caller: Caller) -> Turn {
+        if let Some(turn) = self.try_turn(caller) {
+            return turn;
+        }
+        if let Some(guest) = guest_call::current() {
+            guest.give_way();
+        }
+        let lock_owned = self.lock.clone().lock_owned().await;
+        self.hold(lock_owned, caller)
+    }
+
+    /// [`Self::turn`] for the call of a plugin, see [`HANDLER_LIMIT`].
     async fn turn_in_time(self: &Arc<Self>, caller: Caller) -> Result<Turn, TickWaitError> {
         let start = Instant::now();
         let mut turn = pin!(self.turn(caller));
-        let mut deadline = start + CALL_LIMIT;
         loop {
             tokio::select! {
                 biased;
                 turn = &mut turn => return Ok(turn),
-                () = tokio::time::sleep_until(deadline) => {}
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
             }
             let now = Instant::now();
-            deadline = {
-                let mut holder = lock(&self.holder);
-                match &mut *holder {
-                    Some(holder) if now >= holder.since.max(start) + CALL_LIMIT => {
-                        holder.report(caller);
-                        return Err(TickWaitError {
-                            holder: holder.caller,
-                        });
-                    }
-                    Some(holder) => holder.since.max(start) + CALL_LIMIT,
-                    None => now + CALL_LIMIT,
-                }
+            let in_handler = lock(&self.threads)
+                .iter()
+                .filter_map(|since| *lock(since))
+                .min();
+            let mut holder = lock(&self.holder);
+            let Some(holder) = &mut *holder else {
+                continue;
             };
+            if in_handler.is_some_and(|since| now >= since.max(start) + HANDLER_LIMIT) {
+                holder.report_lost(caller);
+                return Err(TickWaitError {
+                    holder: holder.caller,
+                });
+            }
+            if now >= holder.since.max(start) + SLOW_HOLDER {
+                holder.report_slow(caller);
+            }
         }
     }
 }
 
 impl Holder {
-    fn report(&mut self, caller: Caller) {
-        if std::mem::replace(&mut self.reported, true) {
-            return;
+    fn report_slow(&mut self, caller: Caller) {
+        if !std::mem::replace(&mut self.reported, true) {
+            warn!(
+                "A call at {caller} waits for the tick or the command of {} for {SLOW_HOLDER:?}",
+                self.caller
+            );
         }
+    }
+
+    fn report_lost(&self, caller: Caller) {
         let guest = guest_call::current();
         let thread = std::thread::current();
         let plugin = guest.as_ref().map_or_else(
@@ -164,10 +195,10 @@ impl Holder {
         );
         let holder = self.caller;
         error!(
-            "A call of {plugin} at {caller} waited {CALL_LIMIT:?} for the tick or the command of \
-             {holder}, and does not run. An event handler or a command that waits for a task of \
-             its own plugin causes this, and so does a task that calls the server with a lock that \
-             the tick needs"
+            "A call of {plugin} at {caller} does not run, because the tick or the command of \
+             {holder} is in one handler of a plugin for {HANDLER_LIMIT:?}. An event handler or a \
+             command that waits for a task of its own plugin causes this, and so does a task that \
+             calls the server with a lock that the handler needs"
         );
     }
 }
@@ -206,7 +237,7 @@ impl Drop for RunningCall {
 
 /// The turn of a call. The wait of the handler that made the call goes on until this drops.
 pub struct Entry {
-    _turn: Turn,
+    turn: Turn,
     _call: Option<RunningCall>,
 }
 
@@ -218,6 +249,7 @@ struct Inside {
     /// The waits for a plugin on this thread, the innermost one last.
     waits: Vec<Wait>,
     next_wait: u64,
+    in_handler: InHandler,
 }
 
 struct Wait {
@@ -227,27 +259,42 @@ struct Wait {
 }
 
 /// Marks the thread for the time of a call.
-struct InsideMark(Option<Inside>);
+struct InsideMark {
+    before: Option<Inside>,
+    place: Arc<Place>,
+    in_handler: InHandler,
+}
 
 impl InsideMark {
-    fn set(gate: &Arc<TickGate>, nested: Arc<Place>) -> Self {
-        Self(INSIDE.replace(Some(Inside::new(gate, nested))))
+    /// `place` is the one that the call holds.
+    fn set(gate: &Arc<TickGate>, place: &Arc<Place>, nested: Arc<Place>) -> Self {
+        let inside = Inside::new(gate, place, nested);
+        let in_handler = inside.in_handler.clone();
+        Self {
+            before: INSIDE.replace(Some(inside)),
+            place: place.clone(),
+            in_handler,
+        }
     }
 }
 
 impl Drop for InsideMark {
     fn drop(&mut self) {
-        INSIDE.set(self.0.take());
+        INSIDE.set(self.before.take());
+        lock(&self.place.threads).retain(|other| !Arc::ptr_eq(other, &self.in_handler));
     }
 }
 
 impl Inside {
-    fn new(gate: &Arc<TickGate>, nested: Arc<Place>) -> Self {
+    fn new(gate: &Arc<TickGate>, place: &Place, nested: Arc<Place>) -> Self {
+        let in_handler = InHandler::default();
+        lock(&place.threads).push(in_handler.clone());
         Self {
             gate: gate.clone(),
             nested,
             waits: Vec::new(),
             next_wait: 0,
+            in_handler,
         }
     }
 }
@@ -266,6 +313,9 @@ impl PluginWait {
             let inside = inside.as_mut()?;
             let number = inside.next_wait;
             inside.next_wait += 1;
+            if inside.waits.is_empty() {
+                *lock(&inside.in_handler) = Some(Instant::now());
+            }
             inside.waits.push(Wait {
                 number,
                 handler: None,
@@ -293,6 +343,13 @@ impl Drop for PluginWait {
             lock(&gate.handlers).remove(&id);
             handler.end();
         }
+        INSIDE.with_borrow(|inside| {
+            if let Some(inside) = inside
+                && inside.waits.is_empty()
+            {
+                *lock(&inside.in_handler) = None;
+            }
+        });
     }
 }
 
@@ -337,7 +394,7 @@ impl TickGate {
 
     /// Marks a thread that works only for the ticks of the server.
     pub(crate) fn mark_thread_of_ticks(self: &Arc<Self>) {
-        INSIDE.set(Some(Inside::new(self, self.nested.clone())));
+        INSIDE.set(Some(Inside::new(self, &self.between, self.nested.clone())));
     }
 
     /// Whether the holder waits for the guest call of the current thread.
@@ -370,7 +427,7 @@ impl TickGate {
         *running += 1;
         drop(running);
         Some(Ok(Entry {
-            _turn: turn,
+            turn,
             _call: Some(RunningCall(handler)),
         }))
     }
@@ -378,6 +435,37 @@ impl TickGate {
     /// [`Self::join`] for the guest call of the current thread.
     pub(crate) async fn join_guest(&self, caller: Caller) -> Option<Result<Entry, TickWaitError>> {
         self.join(guest_call::current()?.handler()?, caller).await
+    }
+
+    /// The turn of a save while no ticker runs. The tasks of the plugins and the console still move
+    /// items then. `None` when the call that runs does not end in `limit`: the save goes on beside
+    /// it.
+    #[track_caller]
+    pub(crate) fn turn_of_save(&self, limit: Duration) -> impl Future<Output = Option<Turn>> {
+        let turn = self.between.turn(Location::caller());
+        async move {
+            let turn = tokio::time::timeout(limit, turn).await.ok();
+            if turn.is_none() {
+                warn_of_stuck_call(limit);
+            }
+            turn
+        }
+    }
+
+    /// [`Self::turn_of_save`] for the thread of the ticker.
+    #[track_caller]
+    pub(crate) fn turn_of_save_blocking(&self, limit: Duration) -> Option<Turn> {
+        let start = Instant::now();
+        loop {
+            if let Some(turn) = self.between.try_turn(Location::caller()) {
+                return Some(turn);
+            }
+            if start.elapsed() > limit {
+                warn_of_stuck_call(limit);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// The turn of a call that comes from a plugin, and the place for the calls inside it.
@@ -390,10 +478,7 @@ impl TickGate {
             let turn = self.between.turn_in_time(caller).await?;
             (turn, self.nested.clone())
         };
-        let entry = Entry {
-            _turn: turn,
-            _call: None,
-        };
+        let entry = Entry { turn, _call: None };
         Ok((entry, nested))
     }
 }
@@ -429,8 +514,8 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// The same tick or command did not end for 10 seconds. Then `task` does not run, and the log
-    /// has an error.
+    /// The tick or the command is in one handler of a plugin for 30 seconds. Then `task` does not
+    /// run, and the log has an error.
     #[track_caller]
     pub fn run_between_ticks<R>(
         &self,
@@ -438,7 +523,15 @@ impl Server {
     ) -> impl Future<Output = Result<R, TickWaitError>> {
         let caller = Location::caller();
         async move {
-            let _inside = self.enter_for_plugin(caller).await?;
+            let mut enter = pin!(self.enter_for_plugin(caller));
+            // A plugin can have its own executor, and the wait needs a timer.
+            let _inside = std::future::poll_fn(|cx| {
+                let _runtime = self.runtime.enter();
+                enter.as_mut().poll(cx)
+            })
+            .await?;
+            // The task is code of the plugin.
+            let _wait = PluginWait::start();
             Ok(task())
         }
     }
@@ -460,6 +553,7 @@ impl Server {
                 let _runtime = self.runtime.enter();
                 block_on(self.enter_for_plugin(caller))?
             };
+            let _wait = PluginWait::start();
             Ok(task())
         };
         // A Wasm guest that the tick waits for needs the workers of the runtime.
@@ -502,7 +596,7 @@ impl Server {
     async fn enter_alone(&self, caller: Caller) -> InsideGate {
         let gate = &self.saves.gate;
         let entry = Entry {
-            _turn: gate.between.turn(caller).await,
+            turn: gate.between.turn(caller).await,
             _call: None,
         };
         self.inside_gate(entry, gate.nested.clone())
@@ -516,7 +610,7 @@ impl Server {
             .map(|world| world.level.hold_unloads())
             .collect();
         InsideGate {
-            _mark: InsideMark::set(&self.saves.gate, nested),
+            _mark: InsideMark::set(&self.saves.gate, &entry.turn.place, nested),
             _holds: holds,
             _entry: entry,
         }
@@ -585,7 +679,7 @@ mod tests {
             let (sender, handler) = std::sync::mpsc::channel();
             let gate = gate.clone();
             let thread = tokio::task::spawn_blocking(move || {
-                let _mark = InsideMark::set(&gate, gate.nested.clone());
+                let _mark = InsideMark::set(&gate, &gate.between, gate.nested.clone());
                 let _wait = PluginWait::start();
                 sender.send(waiting_handler().unwrap()).unwrap();
                 ended.recv().unwrap();
@@ -669,27 +763,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_call_of_a_plugin_ends_with_an_error_when_the_holder_does_not_end() {
+    async fn a_call_of_a_plugin_ends_with_an_error_when_a_handler_does_not_end() {
         let gate = Arc::new(TickGate::default());
-        let first = holder(&gate).await;
+        let holder = holder(&gate).await;
+        let thread = InHandler::default();
+        lock(&gate.between.threads).push(thread.clone());
         let (_, call) = call_of(&gate, None);
-        // The limit counts for one holder: the server is slow, and it goes on.
-        let second = tokio::spawn({
-            let gate = gate.clone();
-            async move { holder(&gate).await }
-        });
-        tokio::time::sleep(CALL_LIMIT / 2).await;
+        // Slow work, and then one handler after the other.
+        tokio::time::sleep(HANDLER_LIMIT * 3).await;
+        for _ in 0..3 {
+            *lock(&thread) = Some(Instant::now());
+            tokio::time::sleep(HANDLER_LIMIT * 2 / 3).await;
+        }
         assert!(!call.is_finished());
-        drop(first);
-        drop(call.await.unwrap().unwrap());
-        let second = second.await.unwrap();
 
         let start = Instant::now();
-        let (_, call) = call_of(&gate, None);
+        *lock(&thread) = Some(start);
         let error = call.await.unwrap().err().unwrap();
-        assert_eq!(start.elapsed(), CALL_LIMIT);
+        let waited = start.elapsed();
+        assert!(
+            waited >= HANDLER_LIMIT && waited < HANDLER_LIMIT * 2,
+            "{waited:?}"
+        );
         assert!(error.to_string().contains("tick_gate.rs"), "{error}");
-        drop(second);
+        drop(holder);
         drop(call_of(&gate, None).1.await.unwrap().unwrap());
     }
 
@@ -698,7 +795,7 @@ mod tests {
         let gate = Arc::new(TickGate::default());
         let _outside = PluginWait::start();
         assert_eq!(waiting_handler(), None);
-        let _mark = InsideMark::set(&gate, Arc::default());
+        let _mark = InsideMark::set(&gate, &gate.between, Arc::default());
         assert!(gate.is_inside());
         assert_eq!(waiting_handler(), None, "it waits for nothing");
         let outer = PluginWait::start();

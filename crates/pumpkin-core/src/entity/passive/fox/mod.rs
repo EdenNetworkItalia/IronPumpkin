@@ -13,7 +13,6 @@ use pumpkin_data::data_component_impl::{
 };
 use pumpkin_data::entity::{EntityStatus, EntityType};
 pub use pumpkin_data::entity_variant::FoxVariant;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
@@ -796,6 +795,7 @@ impl Mob for FoxEntity {
                         .mob_entity
                         .take_item_slot(&EquipmentSlot::MAIN_HAND, &mouth)
                     {
+                        living.note_equipment_mutation(&EquipmentSlot::MAIN_HAND);
                         let world = entity.world.load();
                         living.consume_food_and_effects(self, &mouth);
                         let remaining = LivingEntity::apply_use_remainder(
@@ -810,7 +810,6 @@ impl Mob for FoxEntity {
                             .mob_entity
                             .set_item_slot(&EquipmentSlot::MAIN_HAND, remaining);
                         self.spit_out_item(replaced);
-                        entity.emit_own_game_event(self, GameEvent::Eat);
                         self.ticks_since_eaten.store(0, Ordering::Relaxed);
                     }
                 } else if ticks > EAT_SOUND_START_TICKS && self.get_random().random::<f32>() < 0.1 {

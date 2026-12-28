@@ -4,6 +4,8 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ironpumpkin;
+#[cfg(test)]
+mod item_use_tests;
 mod live_slot;
 use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;
@@ -27,6 +29,7 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::entity::r#type::self_and_passengers;
+use crate::plugin::api::events::living::ItemDrop;
 use crate::world::has_exactly_one_player_passenger;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
@@ -319,6 +322,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -443,6 +447,8 @@ fn read_attach(root_vehicle: &NbtCompound) -> Option<Uuid> {
             | uuid[3] as u32 as u128,
     ))
 }
+
+const DEATH_KEEPS_INVENTORY_KEY: &str = "PumpkinDeathKeepsInventory";
 
 fn write_last_death_location(nbt: &mut NbtCompound, dimension: &ResourceLocation, pos: &BlockPos) {
     let mut death_compound = NbtCompound::new();
@@ -752,6 +758,7 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
     pub open_container_pos: AtomicCell<Option<BlockPos>>,
+    pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
@@ -850,6 +857,9 @@ pub struct Player {
     leaving: AtomicBool,
     /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
+    /// What the last death keeps, until the respawn. It is saved, so that a player that joins
+    /// again dead neither loses the items that it kept nor keeps the experience that it dropped.
+    pub(crate) death_keeps_inventory: AtomicCell<Option<bool>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pending_item_refunds: Mutex<Vec<ItemStack>>,
@@ -899,6 +909,8 @@ pub struct Player {
     packet_guard: Mutex<()>,
     /// A leave waits here for the action that runs.
     action_gate: action_gate::ActionGate,
+    /// A death since [`Self::freeze`], or one that ran beside it, never drops the items.
+    keeps_items: AtomicBool,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1142,6 +1154,7 @@ impl Player {
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
+            open_container_vehicle: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
@@ -1225,6 +1238,7 @@ impl Player {
             unread: Mutex::default(),
             leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
+            death_keeps_inventory: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
@@ -1259,6 +1273,7 @@ impl Player {
             inbound_packets: SegQueue::new(),
             packet_guard: Mutex::new(()),
             action_gate: action_gate::ActionGate::default(),
+            keeps_items: AtomicBool::new(false),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -1726,15 +1741,16 @@ impl Player {
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
         });
-        award
-            .await
-            .map_err(|e| format!("Player disconnect task failed: {e}"))?;
+        if let Err(error) = award.await {
+            tracing::error!("The last kills of a player that left gave no advancement: {error}");
+        }
         server
             .player_data_storage
             .handle_player_leave(server, self)
+            .await
             .map_err(|e| format!("Failed to keep the player data: {e}"))
     }
 
@@ -1747,15 +1763,8 @@ impl Player {
         drop(root_vehicle);
         // The action that runs ends first, so the save has all of its steps or none.
         self.action_gate.wait_until_idle().await;
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
+
+        if self.has_open_handled_screen() {
             // A stack of the screen goes to the inventory or to the ground.
             self.world()
                 .saves()
@@ -1939,10 +1948,11 @@ impl Player {
             }
             Some(LoadedRide::InWorld) | None => None,
         };
+        let joined = ride.as_ref().map(self_and_passengers).unwrap_or_default();
         if let Some(root) = &ride {
             let attach = read_attach(&root_vehicle);
-            if let Some(vehicle) = self_and_passengers(root)
-                .into_iter()
+            if let Some(vehicle) = joined
+                .iter()
                 .find(|vehicle| Some(vehicle.get_entity().entity_uuid) == attach)
             {
                 vehicle.get_entity().add_passenger_with_force(
@@ -1961,7 +1971,7 @@ impl Player {
                 );
             }
         }
-        world.finish_ride_join(self, ride.as_ref());
+        world.finish_ride_join(self, ride.as_ref(), &joined);
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -2076,14 +2086,6 @@ impl Player {
             Some((stack, slot)) => (stack, slot),
             None => (inventory.held_item(), None),
         };
-        if !item_stack.is_empty() && !is_spin_attack {
-            self.increment_stat(
-                statistics::StatisticCategory::Used,
-                item_stack.item.id as i32,
-                1,
-            );
-        }
-
         let base_damage = if is_spin_attack {
             f64::from(self.living_entity.auto_spin_attack_dmg.load())
         } else {
@@ -2244,6 +2246,7 @@ impl Player {
         // Item.hurtEnemy targets the parent, while enchantments still target the hit part.
         let parent = victim_entity.parent_entity();
         let hurt_target = parent.as_deref().unwrap_or(victim.as_ref());
+        self.count_weapon_use(&item_stack, hurt_target);
         let is_mace_smash_living = is_mace_smash && hurt_target.get_living_entity().is_some();
         if is_mace_smash_living {
             let attacker = &self.living_entity.entity;
@@ -2391,6 +2394,21 @@ impl Player {
 
         crate::enchantment::EnchantmentHelper::on_post_piercing_attack(self, &self.living_entity);
         if config.swing {}
+    }
+
+    /// Vanilla `ItemStack.hurtEnemy`: a hit with a weapon on a living entity counts as a use.
+    pub(crate) fn count_weapon_use(&self, stack: &ItemStack, hurt_target: &dyn EntityBase) {
+        if hurt_target.get_living_entity().is_some()
+            && stack
+                .get_data_component::<pumpkin_data::data_component_impl::WeaponImpl>()
+                .is_some()
+        {
+            self.increment_stat(
+                statistics::StatisticCategory::Used,
+                i32::from(stack.item.id),
+                1,
+            );
+        }
     }
 
     /// Returns the durability cost for using the held item as a weapon in combat.
@@ -2680,6 +2698,7 @@ impl Player {
                     super::equipment_break_status(slot),
                     ActorEventID::None,
                 );
+                self.living_entity.note_equipment_mutation(slot);
             }
 
             let updated_stack = self.inventory.get_slot(slot_index);
@@ -4644,11 +4663,7 @@ impl Player {
                     self.damage_item_in_slot(&slots[rand::random_range(0..slots.len())], 1);
                 }
             }
-            self.world().emit_game_event_by(
-                pumpkin_data::game_event::GameEvent::ElytraGlide.name(),
-                entity.pos.load(),
-                entity,
-            );
+            entity.emit_own_game_event(self, pumpkin_data::game_event::GameEvent::ElytraGlide);
         }
     }
 
@@ -6291,8 +6306,15 @@ impl Player {
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
-                self.forget_unread_position();
+                // A save sees the new world and the place in it together.
+                new_world.saves().step(|| {
+                    let entity = self.get_entity();
+                    entity.set_world(new_world.clone());
+                    self.forget_unread_position();
+                    entity.set_pos(position);
+                    entity.set_rotation(yaw, pitch);
+                    entity.last_pos.store(position);
+                });
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6361,10 +6383,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -7081,6 +7099,10 @@ impl Player {
         if invulnerable {
             return false;
         }
+        // The hit can release a parrot.
+        let Some(_action) = self.start_action() else {
+            return false;
+        };
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
@@ -7610,18 +7632,46 @@ impl Player {
 
     /// Runs the death of the player after `PlayerDeathEvent`. `source` builds the damage source
     /// of `LivingDropsEvent`, which fires once here with every stack that the player drops.
+    ///
+    /// Returns `false` when the player left during the events of the death. Its saved data has the
+    /// items then, so nothing drops.
     pub fn handle_killed(
         &self,
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
-    ) {
+    ) -> bool {
+        let keep_inventory = self.world().level_info.load().game_rules.keep_inventory;
+        self.handle_killed_keeping(death_msg, keep_inventory, source)
+    }
+
+    /// [`Self::handle_killed`] with the `keep_inventory` of `PlayerDeathEvent`.
+    pub(crate) fn handle_killed_keeping(
+        &self,
+        death_msg: &TextComponent,
+        keep_inventory: bool,
+        source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
+    ) -> bool {
+        // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
+        // for the main slots and every equipment slot.
+        let spectator = self.is_spectator();
+        let keep_inventory = keep_inventory || spectator;
+        // Before the stacks leave the inventory: a save from then on has the decision with them.
+        self.death_keeps_inventory.store(Some(keep_inventory));
+        let inventory = self.inventory();
+        let stacks = if keep_inventory {
+            inventory.main_to_change().map(|_| Vec::new())
+        } else {
+            inventory.take_all()
+        };
+        let Some(stacks) = stacks else {
+            return false;
+        };
         // The experience of the player goes to the ground.
         self.release_shoulders();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
         );
         crate::entity::mob::neutral::tell_neutral_mobs_player_died(self, &self.world());
-        let block_pos = self.position().to_block_pos();
         // Vanilla `ServerPlayer` records the containing (floored) block
         // position on death for the recovery compass.
         *self
@@ -7632,50 +7682,16 @@ impl Player {
             BlockPos::floored_v(self.position()),
         ));
 
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
-
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
-        let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
-        let mut held_drops = Vec::new();
-        if !keep_inventory {
-            // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
-            // for the main slots and every equipment slot.
-            let mut stacks: Vec<ItemStack> = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter_mut()
-                .map(|item| std::mem::replace(item, ItemStack::EMPTY.clone()))
-                .collect();
-            stacks.extend(
-                self.inventory()
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .drain()
-                    .map(|(_, stack)| stack),
-            );
-            crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
-                for stack in stacks {
-                    if stack.is_empty() || prevents_equipment_drop(&stack) {
-                        continue;
-                    }
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
-                }
-            });
-        }
+        // A spectator runs no `dropAllDeathLoot`.
+        let holds_drops =
+            !spectator && crate::plugin::living_events::listens_to_drops(&self.living_entity);
+        let drops: Vec<_> = stacks
+            .into_iter()
+            .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
+            .map(|stack| self.death_drop(stack))
+            .collect();
         if holds_drops {
             let recently_hit = self
                 .living_entity
@@ -7685,9 +7701,12 @@ impl Player {
             crate::plugin::living_events::living_drops(
                 &self.living_entity,
                 source,
-                held_drops,
+                drops,
                 recently_hit,
             );
+        } else {
+            self.world()
+                .spawn_item_drops_with_delay(drops, ItemEntity::DROPPED_PICKUP_DELAY);
         }
 
         // Reset air supply & drowning ticks on death
@@ -7699,6 +7718,20 @@ impl Player {
         self.send_combat_death(death_msg);
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
+        true
+    }
+
+    /// Vanilla `LivingEntity.createItemStackToDrop(stack, true, false)`.
+    fn death_drop(&self, stack: ItemStack) -> ItemDrop {
+        let entity = &self.living_entity.entity;
+        let power = f64::from(rand::random::<f32>()) * 0.5;
+        let direction = rand::random::<f64>() * TAU;
+        ItemDrop {
+            stack,
+            position: entity.pos.load() + Vector3::new(0.0, entity.get_eye_height() - 0.3, 0.0),
+            velocity: Vector3::new(-direction.sin() * power, 0.2, direction.cos() * power),
+            extended_lifetime: false,
+        }
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -7962,6 +7995,33 @@ impl Player {
         self.spawn_dropped_item(item_stack, true);
     }
 
+    /// Starts an action that the leave waits for. `None` when the player leaves.
+    pub(crate) fn start_action(&self) -> Option<action_gate::RunningAction<'_>> {
+        let action = self.action_gate.enter();
+        (!self.is_leaving()).then_some(action)
+    }
+
+    /// Ends the changes of what the player holds, before the first copy of the state that its leave
+    /// keeps. A mod can break this copy, and a later one still has the same items.
+    pub(crate) fn freeze(&self) {
+        // Read first: a death that finds the items frozen ends without a drop.
+        let has_died = self.living_entity.health.load() <= 0.0 && !self.action_gate.is_running();
+        self.inventory.freeze();
+        self.ender_chest_inventory.freeze();
+        self.freeze_shoulders();
+        if !has_died {
+            self.keeps_items.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the leave goes on beside a death that has not dropped the items and the experience.
+    pub(crate) fn dies_with_items(&self) -> bool {
+        let gate = &self.action_gate;
+        (self.keeps_items.load(Ordering::SeqCst) || gate.has_left() && gate.is_running())
+            && self.living_entity.health.load() <= 0.0
+            && !self.inventory.has_dropped()
+    }
+
     /// Whether the player is on its way out of the server, so its save can already be done.
     pub(crate) fn is_leaving(&self) -> bool {
         self.leaving.load(Ordering::SeqCst)
@@ -8031,7 +8091,12 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
+        ItemEntity::new_with_velocity(
+            entity,
+            item_stack,
+            velocity,
+            ItemEntity::DROPPED_PICKUP_DELAY,
+        )
     }
 
     pub(crate) fn drop_or_refund(&self, mut stack: ItemStack) {
@@ -8311,9 +8376,10 @@ impl Player {
                         let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
-                        let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                        let yaw = f64::from(self.living_entity.entity.yaw.load());
+                        let icon_direction = ((if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 } * 16.0
+                            / 360.0) as i32)
+                            .rem_euclid(16) as i8;
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
@@ -8740,24 +8806,6 @@ impl Player {
         self.on_handled_screen_closed();
     }
 
-    /// Closes the open screen, unless it is the own screen of the player. A screen that another one
-    /// replaces without a close keeps its items.
-    fn close_container_screen(&self) {
-        let current = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let is_container = !current
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>();
-        if is_container {
-            self.close_handled_screen();
-        }
-    }
-
     pub fn on_handled_screen_closed(&self) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -8765,21 +8813,26 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let (window_type, payment) = {
-            // The close of a container emits a game event, and its handlers must not run under
-            // the screen handler lock.
+        let vehicle = self.open_container_vehicle.take();
+        let (window_type, payment, viewer, items) = {
+            // The close code of a menu can emit a sound or a game event, and its handlers must not
+            // run under the screen handler lock.
             let _fires = crate::world::fire_deferral::FireDeferral::start();
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
-            handler.on_closed(self);
+            let viewer = handler
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::take_viewer);
+            let items = handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment)
+            (wt, payment, viewer, items)
         };
 
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
@@ -8805,13 +8858,28 @@ impl Player {
             }
         }
 
+        // The items of the screen are back before a handler of the close events runs: it can kill
+        // or move the player.
+        self.return_screen_items(items);
+
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
             self.drop_or_refund(payment);
         }
 
-        // Last, because a handler can open a screen, which stays open then.
         let world = self.living_entity.entity.world.load();
+        if let Some(inventory) = viewer {
+            crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
+        }
+        if let Some(vehicle) = vehicle {
+            vehicle.get_entity().world.load().game_event(
+                Some(self),
+                pumpkin_data::game_event::GameEvent::ContainerClose,
+                vehicle.get_entity().pos.load(),
+            );
+        }
+
+        // Last, because a handler can open a screen, which stays open then.
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -8864,6 +8932,42 @@ impl Player {
         }
     }
 
+    pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
+        for item in items {
+            self.inventory.offer_or_drop_stack(item, self);
+        }
+    }
+
+    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
+        let items = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+        self.return_screen_items(items);
+    }
+
+    /// Closes the open screen, unless it is the own screen of the player: a screen that another
+    /// one replaces without a close keeps its items. `false` when a close handler opened another
+    /// screen, which stays.
+    fn close_previous_screen(&self) -> bool {
+        if !self.has_open_handled_screen() {
+            return true;
+        }
+        self.close_handled_screen();
+        !self.has_open_handled_screen()
+    }
+
+    fn has_open_handled_screen(&self) -> bool {
+        !self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>()
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -8892,7 +8996,9 @@ impl Player {
             return None;
         }
 
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return None;
+        }
 
         let world = self.world();
 
@@ -8904,11 +9010,12 @@ impl Player {
             self,
         ) {
             let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
+                let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
+                    drop(screen_handler_temp);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 };
                 (screen_handler_temp.sync_id(), window_type)
@@ -8926,14 +9033,14 @@ impl Player {
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 }
                 // A handler can open a screen of its own.
-                self.close_container_screen();
+                if !self.close_previous_screen() {
+                    self.close_unopened_screen(&screen_handler);
+                    return None;
+                }
             }
 
             let java_packet =
@@ -8951,12 +9058,22 @@ impl Player {
 
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
+            let viewer = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::register_viewer);
             self.on_screen_handler_opened(&screen_handler);
             *self
                 .current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
             self.open_container_pos.store(block_pos);
+            if let Some(inventory) = viewer {
+                screen_handler_factory.on_opened();
+                crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
+            }
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
             if self.is_spectator() {
@@ -9027,7 +9144,9 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return false;
+        }
 
         let world = self.world();
         if let Some(server) = world.server.upgrade()
@@ -9045,7 +9164,9 @@ impl Player {
                 return false;
             }
             // A handler can open a screen of its own.
-            self.close_container_screen();
+            if !self.close_previous_screen() {
+                return false;
+            }
         }
 
         self.increment_screen_handler_sync_id();
@@ -9085,7 +9206,9 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return;
+        }
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -9454,7 +9577,7 @@ impl Player {
         // that leaves is saved already.
         if self.is_leaving()
             || i32::from(screen_handler.sync_id()) != packet.sync_id.0
-            || screen_handler.get_behaviour().closed
+            || screen_handler.get_behaviour().is_closed()
             || !screen_handler.can_use(self.as_ref())
         {
             return;
@@ -10429,6 +10552,10 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
+        if let Some(keeps) = self.death_keeps_inventory.load() {
+            nbt.put_bool(DEATH_KEEPS_INVENTORY_KEY, keeps);
+        }
+
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10627,6 +10754,11 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
+        // A leave can cut a death short: the file of a living player can have its decision.
+        self.death_keeps_inventory.store(
+            nbt.get_bool(DEATH_KEEPS_INVENTORY_KEY)
+                .filter(|_| self.living_entity.health.load() <= 0.0),
+        );
         let root_vehicle = nbt.get_compound("RootVehicle");
         let ride = root_vehicle.filter(|root_vehicle| root_vehicle.has("Entity"));
         self.root_vehicle_uuid.store(match ride {
@@ -10645,7 +10777,14 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
-        // vanilla: min(level * 7, 100)
+        // `Player.getBaseExperienceReward`
+        let keeps_inventory = self
+            .death_keeps_inventory
+            .load()
+            .unwrap_or_else(|| self.world().level_info.load().game_rules.keep_inventory);
+        if self.is_spectator() || keeps_inventory {
+            return 0;
+        }
         let level = self.experience_level.load(Ordering::Relaxed);
         level.saturating_mul(7).clamp(0, 100) as u32
     }
@@ -11735,6 +11874,66 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        struct CheckLocks(std::sync::Weak<Player>, AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for CheckLocks {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    let handler = player.player_screen_handler.try_lock().unwrap();
+                    assert!(
+                        handler
+                            .get_behaviour()
+                            .cursor_stack
+                            .try_lock()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(!self.1.swap(true, Ordering::Relaxed));
+                }
+                event.cancelled = true;
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cursor")?;
+        player
+            .inventory()
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::STONE));
+        *player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap() = ItemStack::new(1, &Item::EMERALD);
+        let listener = Arc::new(CheckLocks(Arc::downgrade(&player), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        player.on_handled_screen_closed();
+        assert!(listener.1.load(Ordering::Relaxed));
+        player.on_handled_screen_closed();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>

@@ -112,7 +112,7 @@ pub fn result_target(
     let behaviour = menu.get_behaviour();
     let slot = &behaviour.slots[result];
     let output = slot.get_stack();
-    if behaviour.closed || output.is_empty() || !slot.can_take_items(player) {
+    if behaviour.is_closed() || output.is_empty() || !slot.can_take_items(player) {
         return None;
     }
     let cursor = behaviour
@@ -176,7 +176,7 @@ pub fn give_result(
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if cursor.is_empty() && !behaviour.closed {
+            if cursor.is_empty() && !behaviour.is_closed() {
                 *cursor = output;
             } else if cursor.are_items_and_components_equal(&output)
                 && cursor.item_count.saturating_add(output.item_count)
@@ -210,7 +210,7 @@ pub fn return_input(
         return;
     }
     let behaviour = menu.get_behaviour();
-    if !behaviour.closed {
+    if !behaviour.is_closed() {
         behaviour.slots[slot].put_in(&mut input, u8::MAX);
     }
     if !input.is_empty() {

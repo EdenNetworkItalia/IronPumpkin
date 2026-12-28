@@ -92,11 +92,7 @@ fn try_convert_to_mud(
         SoundCategory::Blocks,
         &location.to_f64(),
     );
-    world.emit_game_event_by(
-        GameEvent::FluidPlace.name(),
-        location.to_f64(),
-        &player.living_entity.entity,
-    );
+    world.game_event(None, GameEvent::FluidPlace, location.to_centered_f64());
 
     let mut glass_bottle = ItemStack::new(1, &Item::GLASS_BOTTLE);
     if item.item_count == 1 && player.gamemode.load() != GameMode::Creative {

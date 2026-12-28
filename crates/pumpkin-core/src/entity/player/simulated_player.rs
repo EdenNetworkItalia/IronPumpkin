@@ -194,7 +194,7 @@ impl SimulatedPlayer {
         if !interacted {
             server
                 .item_registry
-                .use_on_entity(&mut stack, &self.player, target);
+                .use_on_entity(&mut stack, &self.player, &target);
         }
         self.player.commit_used_slot(slot, &before, &stack);
         Ok(())

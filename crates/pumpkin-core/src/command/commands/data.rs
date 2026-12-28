@@ -40,7 +40,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
 use crate::server::Server;
-use crate::world::World;
+use crate::world::{ContentMoved, World};
 
 const DESCRIPTION: &str = "Queries or modifies NBT data of entities, blocks, and storages.";
 const PERMISSION: &str = "minecraft:command.data";
@@ -202,14 +202,17 @@ fn append_array<T, const N: usize>(
 // ---------------- DATA ACCESSOR ABSTRACTION ----------------
 
 pub trait DataAccessor: Send + Sync {
-    fn set_data(&self, data: &NbtCompound) -> Result<(), CommandSyntaxError>;
-    /// `data` is the full snapshot without the `removed` top-level keys.
+    /// `data` was made from `read`, the result of [`Self::get_data`]. `false` when the target has
+    /// changed since then: nothing is written.
+    fn set_data(&self, data: &NbtCompound, read: &NbtCompound) -> Result<bool, CommandSyntaxError>;
+    /// `data` is `read` without the `removed` top-level keys.
     fn remove_data(
         &self,
         data: &NbtCompound,
+        read: &NbtCompound,
         _removed: &[Box<str>],
-    ) -> Result<(), CommandSyntaxError> {
-        self.set_data(data)
+    ) -> Result<bool, CommandSyntaxError> {
+        self.set_data(data, read)
     }
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError>;
     fn get_modified_success(&self) -> TextComponent;
@@ -229,7 +232,7 @@ impl EntityDataAccessor {
 }
 
 impl DataAccessor for EntityDataAccessor {
-    fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
+    fn set_data(&self, tag: &NbtCompound, _read: &NbtCompound) -> Result<bool, CommandSyntaxError> {
         if self.entity.get_player().is_some() {
             return Err(ERROR_ENTITY_INVALID.create_without_context());
         }
@@ -239,20 +242,21 @@ impl DataAccessor for EntityDataAccessor {
             living.write_unread(&mut tag);
         }
         self.entity.read_nbt_non_mut(&tag);
-        Ok(())
+        Ok(true)
     }
 
     fn remove_data(
         &self,
         data: &NbtCompound,
+        read: &NbtCompound,
         removed: &[Box<str>],
-    ) -> Result<(), CommandSyntaxError> {
-        self.set_data(data)?;
+    ) -> Result<bool, CommandSyntaxError> {
+        self.set_data(data, read)?;
         self.entity.remove_nbt(removed);
         if let Some(living) = self.entity.get_living_entity() {
             living.forget_unread(removed);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
@@ -306,12 +310,17 @@ impl BlockDataAccessor {
 }
 
 impl DataAccessor for BlockDataAccessor {
-    fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        if self.world.load_block_entity_nbt(self.pos, tag).is_some() {
-            self.world.flush_block_updates();
-            Ok(())
-        } else {
-            Err(ERROR_BLOCK_INVALID.create_without_context())
+    fn set_data(&self, tag: &NbtCompound, read: &NbtCompound) -> Result<bool, CommandSyntaxError> {
+        let loaded = self
+            .world
+            .load_changed_block_entity_nbt(self.pos, tag, Some(read));
+        match loaded {
+            Ok(Some(_)) => {
+                self.world.flush_block_updates();
+                Ok(true)
+            }
+            Ok(None) => Err(ERROR_BLOCK_INVALID.create_without_context()),
+            Err(ContentMoved) => Ok(false),
         }
     }
 
@@ -380,7 +389,7 @@ impl StorageDataAccessor {
 }
 
 impl DataAccessor for StorageDataAccessor {
-    fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
+    fn set_data(&self, tag: &NbtCompound, _read: &NbtCompound) -> Result<bool, CommandSyntaxError> {
         // A value that its file cannot hold fails here: the levels of the file count.
         if is_too_deep(&NbtTag::Compound(tag.clone()), FILE_DEPTH) {
             return Err(ERROR_DATA_TOO_DEEP.create_without_context());
@@ -391,7 +400,7 @@ impl DataAccessor for StorageDataAccessor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         storage.insert(self.id.clone(), tag.clone());
-        Ok(())
+        Ok(true)
     }
 
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
@@ -593,21 +602,36 @@ fn execute_get(
     Ok(result)
 }
 
+/// Runs `write`, which reads the target, changes the data and writes them, until the target did not
+/// change between the two.
+fn write_until_done(
+    mut write: impl FnMut() -> Result<Option<i32>, CommandSyntaxError>,
+) -> CommandExecutorResult {
+    for _ in 0..ContentMoved::MAX_TRIES {
+        if let Some(result) = write()? {
+            return Ok(result);
+        }
+    }
+    Err(ERROR_MERGE_UNCHANGED.create_without_context())
+}
+
 fn execute_merge(context: &CommandContext, target_kind: TargetKind) -> CommandExecutorResult {
     let accessor = target_kind.access(context, "target")?;
     let nbt = NbtCompoundArgumentType::get(context, "nbt")?.clone();
     if is_too_deep(&NbtTag::Compound(nbt.clone()), 0) {
         return Err(ERROR_DATA_TOO_DEEP.create_without_context());
     }
-    let old = accessor.get_data()?;
-    let mut updated = old.clone();
-    for (k, v) in nbt.child_tags {
-        updated.child_tags.insert(k, v);
-    }
-    if old == updated {
-        return Err(ERROR_MERGE_UNCHANGED.create_without_context());
-    }
-    accessor.set_data(&updated)?;
+    write_until_done(|| {
+        let old = accessor.get_data()?;
+        let mut updated = old.clone();
+        for (k, v) in &nbt.child_tags {
+            updated.child_tags.insert(k.clone(), v.clone());
+        }
+        if old == updated {
+            return Err(ERROR_MERGE_UNCHANGED.create_without_context());
+        }
+        Ok(accessor.set_data(&updated, &old)?.then_some(1))
+    })?;
     context
         .source
         .send_feedback(accessor.get_modified_success(), true);
@@ -617,21 +641,26 @@ fn execute_merge(context: &CommandContext, target_kind: TargetKind) -> CommandEx
 fn execute_remove(context: &CommandContext, target_kind: TargetKind) -> CommandExecutorResult {
     let accessor = target_kind.access(context, "target")?;
     let path = context.get_argument::<NbtPath>("path")?;
-    let old = accessor.get_data()?;
-    let mut root = NbtTag::Compound(old.clone());
-    let count = path.remove(&mut root);
-    if count == 0 {
-        return Err(ERROR_MERGE_UNCHANGED.create_without_context());
-    }
-    let NbtTag::Compound(data) = root else {
-        return Err(ERROR_MERGE_UNCHANGED.create_without_context());
-    };
-    let removed: Vec<Box<str>> = old
-        .child_tags
-        .into_keys()
-        .filter(|key| !data.has(key))
-        .collect();
-    accessor.remove_data(&data, &removed)?;
+    let count = write_until_done(|| {
+        let old = accessor.get_data()?;
+        let mut root = NbtTag::Compound(old.clone());
+        let count = path.remove(&mut root);
+        if count == 0 {
+            return Err(ERROR_MERGE_UNCHANGED.create_without_context());
+        }
+        let NbtTag::Compound(data) = root else {
+            return Err(ERROR_MERGE_UNCHANGED.create_without_context());
+        };
+        let removed: Vec<Box<str>> = old
+            .child_tags
+            .keys()
+            .filter(|key| !data.has(key))
+            .cloned()
+            .collect();
+        Ok(accessor
+            .remove_data(&data, &old, &removed)?
+            .then_some(count))
+    })?;
     context
         .source
         .send_feedback(accessor.get_modified_success(), true);
@@ -725,46 +754,51 @@ fn execute_modify(
 ) -> CommandExecutorResult {
     let target_accessor = target_kind.access(context, "target")?;
     let target_path = context.get_argument::<NbtPath>("targetPath")?;
-    let mut target_data = target_accessor.get_data()?;
-    let mut root = NbtTag::Compound(target_data.clone());
-    let source_tags = resolve_source_tags(context, source_kind, source_mode)?;
+    let result = write_until_done(|| {
+        let target_data = target_accessor.get_data()?;
+        let mut root = NbtTag::Compound(target_data.clone());
+        let source_tags = resolve_source_tags(context, source_kind, source_mode)?;
 
-    let result = match modify_mode {
-        ModifyMode::Insert(idx) => target_path.insert(idx, &mut root, &source_tags)?,
-        ModifyMode::Prepend => target_path.insert(0, &mut root, &source_tags)?,
-        ModifyMode::Append => target_path.insert(-1, &mut root, &source_tags)?,
-        ModifyMode::Set => {
-            let last_tag = source_tags.last().cloned().unwrap_or(NbtTag::End);
-            target_path.set(&mut root, last_tag)?
-        }
-        ModifyMode::Merge => {
-            let mut combined = NbtCompound::new();
-            for tag in &source_tags {
-                if is_too_deep(tag, 0) {
-                    return Err(ERROR_DATA_TOO_DEEP.create_without_context());
-                }
-                if let NbtTag::Compound(c) = tag {
-                    for (k, v) in &c.child_tags {
-                        combined.child_tags.insert(k.clone(), v.clone());
-                    }
-                } else {
-                    return Err(ERROR_EXPECTED_OBJECT
-                        .create_without_context(TextComponent::text(format!("{tag:?}"))));
-                }
+        let result = match modify_mode {
+            ModifyMode::Insert(idx) => target_path.insert(idx, &mut root, &source_tags)?,
+            ModifyMode::Prepend => target_path.insert(0, &mut root, &source_tags)?,
+            ModifyMode::Append => target_path.insert(-1, &mut root, &source_tags)?,
+            ModifyMode::Set => {
+                let last_tag = source_tags.last().cloned().unwrap_or(NbtTag::End);
+                target_path.set(&mut root, last_tag)?
             }
+            ModifyMode::Merge => {
+                let mut combined = NbtCompound::new();
+                for tag in &source_tags {
+                    if is_too_deep(tag, 0) {
+                        return Err(ERROR_DATA_TOO_DEEP.create_without_context());
+                    }
+                    if let NbtTag::Compound(c) = tag {
+                        for (k, v) in &c.child_tags {
+                            combined.child_tags.insert(k.clone(), v.clone());
+                        }
+                    } else {
+                        return Err(ERROR_EXPECTED_OBJECT
+                            .create_without_context(TextComponent::text(format!("{tag:?}"))));
+                    }
+                }
 
-            target_path.set(&mut root, NbtTag::Compound(combined))?
+                target_path.set(&mut root, NbtTag::Compound(combined))?
+            }
+        };
+
+        if result == 0 {
+            return Err(ERROR_MERGE_UNCHANGED.create_without_context());
         }
-    };
 
-    if result == 0 {
-        return Err(ERROR_MERGE_UNCHANGED.create_without_context());
-    }
-
-    if let NbtTag::Compound(new_compound) = root {
-        target_data = new_compound;
-    }
-    target_accessor.set_data(&target_data)?;
+        let new_data = match root {
+            NbtTag::Compound(new_data) => new_data,
+            _ => target_data.clone(),
+        };
+        Ok(target_accessor
+            .set_data(&new_data, &target_data)?
+            .then_some(result))
+    })?;
     context
         .source
         .send_feedback(target_accessor.get_modified_success(), true);

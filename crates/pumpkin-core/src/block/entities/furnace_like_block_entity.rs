@@ -400,6 +400,10 @@ macro_rules! impl_inventory_for_cooking {
                 self.mark_dirty();
             }
 
+            fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+                Some(&self.closed)
+            }
+
             fn update_stack(
                 &self,
                 slot: usize,
@@ -409,6 +413,9 @@ macro_rules! impl_inventory_for_cooking {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.closed.is_closed() {
+                    return false;
+                }
                 let Some(stack) = items.get_mut(slot) else {
                     return false;
                 };
@@ -842,6 +849,7 @@ macro_rules! impl_block_entity_for_cooking {
                     position,
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
+                    closed: pumpkin_inventory::Closed::default(),
                     items: std::sync::RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
                     cooking_total_time,
                     cooking_time_spent,

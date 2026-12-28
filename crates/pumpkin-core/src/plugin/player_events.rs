@@ -587,7 +587,7 @@ pub fn fire_anvil_take<'a>(
         return guard;
     };
     let is_done = anvil.end_take(take.clone(), player.as_ref(), returned);
-    if !anvil.get_behaviour().closed {
+    if !anvil.get_behaviour().is_closed() {
         anvil.update_result(player.as_ref());
         anvil.send_content_updates();
     }

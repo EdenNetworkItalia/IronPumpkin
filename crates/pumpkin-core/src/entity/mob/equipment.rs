@@ -29,7 +29,6 @@ use pumpkin_data::data_component_impl::{
 use pumpkin_data::dynamic::DynamicTaggable;
 use pumpkin_data::enchantment_provider::EnchantmentProvider;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
@@ -760,10 +759,6 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
             }
         }
     }
-    entity
-        .world
-        .load()
-        .emit_game_event_by(GameEvent::Equip.name(), entity.pos.load(), entity);
     true
 }
 

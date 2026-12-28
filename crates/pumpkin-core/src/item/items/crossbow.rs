@@ -337,9 +337,11 @@ impl CrossbowItem {
             return false;
         }
         equipment.put(slot, current.clone());
+        living.note_equipment_mutation(slot);
         if let Some((ammo_slot, mut remaining)) = ammo {
             remaining.decrement(1);
             equipment.put(&ammo_slot, remaining);
+            living.note_equipment_mutation(&ammo_slot);
         }
         *out_stack = current;
         true
@@ -416,6 +418,7 @@ impl CrossbowItem {
             } else {
                 Self::clear_charged_projectiles(weapon);
                 equipment.put(slot, weapon.clone());
+                living.note_equipment_mutation(slot);
                 true
             }
         }

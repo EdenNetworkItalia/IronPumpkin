@@ -57,9 +57,8 @@ use pumpkin_core::{
             PlayerContainerEvent, PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
             PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
             PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerStatisticIncrementEvent,
-            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
-            TradeWithVillagerEvent, UseItemOnBlockEvent,
+            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
+            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent, UseItemOnBlockEvent,
             item_held::PlayerItemHeldEvent,
             player_interact_event::{InteractAction, PlayerInteractEvent},
             player_spawn_location::PlayerSpawnLocationEvent,
@@ -1588,7 +1587,7 @@ fn one_event_per_fire_site_tracking_events() {
         }
     });
     let target_entity: Arc<dyn EntityBase> = target.clone();
-    let tracked = TrackedEntity::new(target_entity, 10, 3, true);
+    let tracked = Arc::new(TrackedEntity::new(target_entity, 10, 3, true));
     let id = target.living_entity.entity.entity_id;
 
     tracked.add_pairing(&viewer);
@@ -1676,7 +1675,7 @@ fn one_event_per_fire_site_logout_save_and_stop_tracking() {
     let server = support::server();
     let storage = &server.player_data_storage;
     support::RUNTIME
-        .block_on(async { storage.handle_player_leave(server, &leaver) })
+        .block_on(storage.handle_player_leave(server, &leaver))
         .unwrap();
     assert_eq!(entries(&seen), [format!("stop {id}")]);
 
@@ -3219,9 +3218,9 @@ fn log_spawns(x: f64) -> Log {
     seen
 }
 
-/// A death inside the drop window of a player's death (a statistic handler kills a villager)
-/// fires its own `LivingDropsEvent` with its own drops, and the list of the player holds only the
-/// stacks of the player.
+/// A death inside a player's death (the handler of its drops kills a villager) fires its own
+/// `LivingDropsEvent` with its own drops, and the list of the player holds only the stacks of the
+/// player.
 #[test]
 fn a_death_inside_a_player_drop_window_gets_its_own_list() {
     let _serial = support::serial();
@@ -3250,13 +3249,10 @@ fn a_death_inside_a_player_drop_window_gets_its_own_list() {
     log_drops_of(player.entity_id(), "player", &seen);
     log_drops_of(villager.get_entity().entity_id, "villager", &seen);
     let spawned = log_spawns(7030.5);
-    let once = AtomicBool::new(false);
+    let own_id = player.entity_id();
     let victim = villager.clone();
-    on::<PlayerStatisticIncrementEvent, _>(move |event| {
-        if named(&event.player, "NestOuter")
-            && event.category == StatisticCategory::Dropped
-            && !once.swap(true, Ordering::SeqCst)
-        {
+    on::<LivingDropsEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == own_id {
             victim.get_living_entity().unwrap().damage_with_context(
                 victim.as_ref(),
                 1000.0,
@@ -3278,9 +3274,9 @@ fn a_death_inside_a_player_drop_window_gets_its_own_list() {
     assert_eq!(entries(&spawned), ["spawn diamond_sword"]);
 }
 
-/// An item that a handler drops into the world while the death of a player holds its drops back
-/// (here a statistic handler) is not a drop of the death: `Entity.captureDrops` of `NeoForge` takes
-/// only the drops of the dying entity. A cancel of the event keeps the item of the handler.
+/// An item that a handler of the death of a player drops into the world (here the handler of its
+/// drops) is not a drop of the death: `Entity.captureDrops` of `NeoForge` takes only the drops of
+/// the dying entity. A cancel of the event keeps the item of the handler.
 #[test]
 fn an_item_that_a_handler_drops_inside_the_drop_window_is_not_a_drop_of_the_death() {
     let _serial = support::serial();
@@ -3295,21 +3291,13 @@ fn an_item_that_a_handler_drops_inside_the_drop_window_is_not_a_drop_of_the_deat
     on::<LivingDropsEvent, _>(move |event| {
         if event.entity.get_entity().entity_id == own_id {
             event.set_cancelled(true);
-        }
-    });
-    let spawned = log_spawns(7060.5);
-    let once = AtomicBool::new(false);
-    on::<PlayerStatisticIncrementEvent, _>(move |event| {
-        if named(&event.player, "LeakOuter")
-            && event.category == StatisticCategory::Dropped
-            && !once.swap(true, Ordering::SeqCst)
-        {
-            event.player.world().drop_stack(
+            event.entity.get_entity().world.load().drop_stack(
                 &BlockPos::new(7060, 100, 0),
                 ItemStack::new(1, &Item::GOLD_INGOT),
             );
         }
     });
+    let spawned = log_spawns(7060.5);
 
     player
         .living_entity

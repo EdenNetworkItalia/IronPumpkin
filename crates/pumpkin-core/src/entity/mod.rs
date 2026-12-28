@@ -90,6 +90,8 @@ pub mod bucketable;
 pub mod crackiness;
 pub mod custom;
 pub mod custom_sound;
+#[cfg(test)]
+mod death_drop_tests;
 pub mod decoration;
 pub mod dismount_helper;
 pub mod effect;
@@ -680,8 +682,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
-    /// Closes the container of a vehicle for changes, before its copy enters another world.
+    /// Closes the container of a vehicle for changes, before its copy enters another world or leaves
+    /// this one with a player or a chunk.
     fn close_container(&self) {}
+
+    /// Ends [`Self::close_container`] for a vehicle that stays.
+    fn open_container(&self) {}
 
     /// Players are tracked by profile name, every other entity by its UUID.
     fn get_scoreboard_name(&self) -> String {
@@ -4209,11 +4215,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::of_entity(Some(caller)),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -7504,7 +7508,8 @@ impl Entity {
         let chunk_pos = self.chunk_pos.load();
 
         if let Some((passenger, vehicle)) = removed_passenger {
-            if let Some(this) = self.world.load().get_entity_by_id(self.entity_id) {
+            let world = self.world.load();
+            if let Some(this) = world.get_entity_by_id(self.entity_id) {
                 this.on_passenger_removed(passenger.as_ref(), is_last_passenger);
             }
             let vehicle_box = self.bounding_box.load();
@@ -7539,7 +7544,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {

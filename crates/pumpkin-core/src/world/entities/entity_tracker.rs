@@ -3,16 +3,18 @@ use std::sync::atomic::{
     AtomicBool, AtomicU32,
     Ordering::{self, Relaxed},
 };
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, TryLockResult};
+use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
+use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::potion::Effect;
-use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
@@ -46,8 +48,9 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
-use crate::entity::attributes::syncable_properties;
+use crate::entity::attributes::{is_living_for, syncable_properties};
 use crate::entity::decoration::item_frame::ItemFrameEntity;
+use crate::entity::living::{EQUIPMENT_SLOTS, LivingEntity, is_same_stack, stack_in};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
@@ -270,13 +273,49 @@ impl PendingActorData {
     }
 }
 
+fn unless_held<T>(lock: TryLockResult<T>) -> Option<T> {
+    match lock {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// How long a pairing waits for the effects and the riders. Another pairing holds them for less. The
+/// caller can hold them itself, for example in the event of a mount.
+const BUSY_PAIRING: Duration = Duration::from_millis(10);
+
+const HANDS: [EquipmentSlot; 2] = [EquipmentSlot::MAIN_HAND, EquipmentSlot::OFF_HAND];
+
+/// How often a pairing can find that the equipment changed since it serialized it. The next
+/// [`TrackedEntity::send_changes`] then sends the rest.
+const EQUIPMENT_TRIES: u32 = 16;
+
 struct TrackingViewer {
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
     /// Set before the removal packet of a Java viewer is queued. A pairing that a guest call
     /// deferred must not follow that packet.
     java_removal_queued: Arc<Mutex<bool>>,
+    /// What the pairing left for [`TrackedEntity::complete_pairings`].
+    late: Mutex<Option<LatePart>>,
     player: Arc<Player>,
+}
+
+struct LatePart {
+    /// The effects or the riders are missing, because their lock was held.
+    lacks_state: bool,
+    /// Set until the equipment diff compares with the stacks that the viewer shows. The diff does
+    /// not see a change that is undone before it, so it does not correct the viewer.
+    equipment: Option<ShownEquipment>,
+}
+
+/// The equipment that a viewer shows.
+struct ShownEquipment {
+    stacks: Vec<(i8, ItemStack)>,
+    /// The diff compares with other hands. It sends a swap of the hands as a status, and the viewer
+    /// can show the hands after the swap already.
+    hands_differ: bool,
 }
 
 impl TrackingViewer {
@@ -285,6 +324,7 @@ impl TrackingViewer {
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
             java_removal_queued: Arc::default(),
+            late: Mutex::default(),
             player: player.clone(),
         })
     }
@@ -294,11 +334,22 @@ impl TrackingViewer {
 enum JavaPairing {
     /// The viewer stopped to track the entity. Nothing is queued.
     Stopped,
-    /// Another thread changes the equipment. Nothing is queued.
-    EquipmentBusy,
-    /// The bundle is queued. `complete` is false when it lacks the effects or the riders, because
-    /// their lock was held.
-    Queued { complete: bool },
+    /// The equipment changed since the pairing read it. Nothing is queued.
+    EquipmentChanged,
+    /// The lock of the equipment, the effects or the riders is held. Nothing is queued.
+    Busy,
+    /// The bundle is queued.
+    Queued(LatePart),
+}
+
+/// The slots of a living entity that hold an item, and the packet with them.
+struct WornItems {
+    /// The one of a player.
+    selected_slot: Option<u8>,
+    /// The pairing sends them also when they changed.
+    is_last_try: bool,
+    stacks: Vec<(i8, ItemStack)>,
+    packet: Option<Bytes>,
 }
 
 pub struct TrackedEntity {
@@ -321,6 +372,10 @@ pub struct TrackedEntity {
     sends: AtomicU32,
     /// A pairing ran during a send, so the next send gives the whole state.
     resync: AtomicBool,
+    /// There is a viewer with a [`TrackingViewer::late`] part.
+    has_incomplete_viewer: AtomicBool,
+    /// The last [`Self::get_effective_range`] that saw all passengers.
+    effective_range: AtomicU32,
     bedrock_was_riding: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
@@ -369,6 +424,8 @@ impl TrackedEntity {
             was_riding: AtomicBool::new(false),
             sends: AtomicU32::new(0),
             resync: AtomicBool::new(false),
+            has_incomplete_viewer: AtomicBool::new(false),
+            effective_range: AtomicU32::new(range),
             bedrock_was_riding: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
@@ -400,6 +457,7 @@ impl TrackedEntity {
     /// Vanilla `ServerEntity.sendChanges`.
     pub fn send_changes(&self, world: &World) {
         self.sends.fetch_add(1, Ordering::SeqCst);
+        self.complete_pairings();
         self.send_changes_to_viewers(world);
         self.sends.fetch_add(1, Ordering::SeqCst);
     }
@@ -763,30 +821,39 @@ impl TrackedEntity {
         );
     }
 
+    /// Returns `false` when the lock of a list of passengers is held.
     fn collect_indirect_passengers(
         entity: &Arc<dyn EntityBase>,
         result: &mut Vec<Arc<dyn EntityBase>>,
-    ) {
-        if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
-            for passenger in passengers.iter() {
-                result.push(passenger.clone());
-                Self::collect_indirect_passengers(passenger, result);
-            }
-        }
+    ) -> bool {
+        let Some(passengers) = unless_held(entity.get_entity().passengers.try_lock()) else {
+            return false;
+        };
+        passengers.iter().fold(true, |complete, passenger| {
+            result.push(passenger.clone());
+            Self::collect_indirect_passengers(passenger, result) && complete
+        })
     }
 
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
         let mut effective_range = self.tracking_range;
         let mut passengers = Vec::new();
-        Self::collect_indirect_passengers(&self.entity, &mut passengers);
+        let complete = Self::collect_indirect_passengers(&self.entity, &mut passengers);
         for passenger in passengers {
             let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
             if passenger_range > effective_range {
                 effective_range = passenger_range;
             }
         }
-        effective_range
+        if complete {
+            self.effective_range.store(effective_range, Relaxed);
+            effective_range
+        } else {
+            // A pairing on another thread reads the passengers. A smaller range would remove a
+            // viewer until the next update.
+            effective_range.max(self.effective_range.load(Relaxed))
+        }
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
@@ -796,7 +863,7 @@ impl TrackedEntity {
         })
     }
 
-    pub fn update_player(&self, player: &Arc<Player>, _world: &World) {
+    pub fn update_player(self: &Arc<Self>, player: &Arc<Player>, _world: &World) {
         if player.get_entity().entity_id == self.entity_id {
             return;
         }
@@ -825,7 +892,7 @@ impl TrackedEntity {
 
     #[expect(clippy::too_many_arguments)]
     fn update_player_in_view(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         player_pos: Vector3<f64>,
         player_vd: i32,
@@ -874,7 +941,7 @@ impl TrackedEntity {
         self.remove_player(player);
     }
 
-    pub fn update_players(&self, players: &[Arc<Player>], _world: &World) {
+    pub fn update_players(self: &Arc<Self>, players: &[Arc<Player>], _world: &World) {
         if players.is_empty() {
             return;
         }
@@ -914,7 +981,7 @@ impl TrackedEntity {
     }
 
     fn update_players_from_snapshots(
-        &self,
+        self: &Arc<Self>,
         snapshots: &[PlayerViewSnapshot<'_>],
         chunk_changed: bool,
     ) {
@@ -952,22 +1019,42 @@ impl TrackedEntity {
         }
     }
 
-    pub fn add_pairing(&self, player: &Arc<Player>) {
-        if let Some(viewer) = self.insert_viewer(player) {
+    /// A guest call that defers the packets of the viewer defers the whole pairing: the bundle has
+    /// the state from the time when it is queued.
+    pub fn add_pairing(self: &Arc<Self>, player: &Arc<Player>) {
+        let Some(viewer) = self.insert_viewer(player) else {
+            return;
+        };
+        if let Some(call) = player.client.java().and_then(JavaClient::deferring_call) {
+            let tracked = self.clone();
+            call.defer(
+                "entity pairing",
+                Box::new(move || tracked.send_pairing(&viewer)),
+            );
+        } else {
             self.send_pairing(&viewer);
         }
     }
 
     /// The chunk tasks pair viewers during a tick. A viewer that got a move before its spawn
     /// packet would stay beside the entity, so a send at the same time asks for a new one. A
-    /// teleport sends its place outside [`Self::send_changes`], and changes the last sent one.
+    /// teleport sends its place and rotation outside [`Self::send_changes`], and changes the last
+    /// sent ones.
     fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
-        let last_sent_pos = &self.entity.get_entity().last_sent_pos;
-        let (sends, pos) = (self.sends.load(Ordering::SeqCst), last_sent_pos.load());
+        let entity = self.entity.get_entity();
+        let last_sent = || {
+            let rotation = [
+                entity.last_sent_yaw.load(Ordering::SeqCst),
+                entity.last_sent_pitch.load(Ordering::SeqCst),
+                entity.last_sent_head_yaw.load(Ordering::SeqCst),
+            ];
+            (entity.last_sent_pos.load(), rotation)
+        };
+        let (sends, before) = (self.sends.load(Ordering::SeqCst), last_sent());
         self.send_pairing_packets(viewer);
         if !sends.is_multiple_of(2)
             || self.sends.load(Ordering::SeqCst) != sends
-            || last_sent_pos.load() != pos
+            || last_sent() != before
         {
             self.resync.store(true, Ordering::SeqCst);
         }
@@ -1000,34 +1087,91 @@ impl TrackedEntity {
         self.entity
             .send_java_spawn_packets(client, &mut |data| spawn.push(data));
         let entity = self.entity.get_entity();
+        let start = Instant::now();
+        // Vanilla always sends the equipment. No other lock is held while this waits for it: the viewer
+        // guard would block writers of `seen_by`.
+        let read_equipment = |changes: u32| {
+            self.entity.get_living_entity().map(|living| {
+                let player = self.entity.get_player();
+                let selected_slot = player.map(|player| player.inventory.get_selected_slot());
+                let stacks = self.worn_items(living, true).map(|(_, stacks)| stacks);
+                let stacks = stacks.unwrap_or_default();
+                // A mod writes its data components.
+                let packet = self.java_equipment_packet(client, &stacks);
+                WornItems {
+                    selected_slot,
+                    is_last_try: changes >= EQUIPMENT_TRIES,
+                    stacks,
+                    packet,
+                }
+            })
+        };
+        let mut changes = 0;
+        let mut worn = read_equipment(changes);
         loop {
+            let waits = start.elapsed() < BUSY_PAIRING;
             let mut pairing = JavaPairing::Stopped;
             crate::plugin::attachments::sync_entity(entity, &viewer.player, &mut |payload| {
                 let attachments = payload.and_then(|p| client.serialize_packet(&p).ok());
-                pairing = self.queue_java_pairing(viewer, client, &spawn, attachments);
+                pairing = self.queue_java_pairing(
+                    viewer,
+                    client,
+                    &spawn,
+                    worn.as_ref(),
+                    attachments,
+                    waits,
+                );
             });
             match pairing {
                 JavaPairing::Stopped => return false,
-                JavaPairing::EquipmentBusy => {
-                    // Vanilla always sends the equipment. No other lock is held while waiting: the
-                    // viewer guard would block writers of `seen_by`.
-                    if let Some(living) = self.entity.get_living_entity() {
-                        drop(
-                            living
-                                .entity_equipment
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner),
-                        );
-                    }
+                JavaPairing::EquipmentChanged => {
+                    changes += 1;
+                    worn = read_equipment(changes);
                 }
-                JavaPairing::Queued { complete } => {
-                    if !complete {
-                        self.send_java_effects_and_riders(viewer, client);
-                    }
+                JavaPairing::Busy => std::thread::sleep(Duration::from_micros(50)),
+                JavaPairing::Queued(late) => {
+                    self.keep_late_part(viewer, late);
                     return true;
                 }
             }
         }
+    }
+
+    /// `LivingEntity.getItemBySlot` for each slot with an item, and the locks that keep it so.
+    /// `None` when another thread changes the equipment and this does not wait.
+    fn worn_items<'a>(
+        &'a self,
+        living: &'a LivingEntity,
+        waits: bool,
+    ) -> Option<(impl Sized + 'a, Vec<(i8, ItemStack)>)> {
+        let inventory = self.entity.get_player().map(|player| &player.inventory);
+        let main = match inventory.map(|inventory| &inventory.main_inventory) {
+            Some(main) if waits => Some(main.read().unwrap_or_else(PoisonError::into_inner)),
+            Some(main) => Some(unless_held(main.try_read())?),
+            None => None,
+        };
+        let equipment = if waits {
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        } else {
+            unless_held(living.entity_equipment.try_lock())?
+        };
+        let main_hand = EquipmentSlot::MAIN_HAND.discriminant();
+        let mut stacks: Vec<_> = equipment
+            .equipment
+            .iter()
+            .map(|(slot, stack)| (slot.discriminant(), stack))
+            .filter(|(slot, _)| main.is_none() || *slot != main_hand)
+            .chain(main.as_ref().zip(inventory).map(|(main, inventory)| {
+                (main_hand, &main[usize::from(inventory.get_selected_slot())])
+            }))
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| (slot, stack.clone()))
+            .collect();
+        stacks.sort_unstable_by_key(|(slot, _)| *slot);
+        Some(((main, equipment), stacks))
     }
 
     /// Takes the state of the entity and queues it with the `spawn` packets and the `attachments`,
@@ -1040,21 +1184,41 @@ impl TrackedEntity {
         viewer: &Arc<TrackingViewer>,
         client: &JavaClient,
         spawn: &[Bytes],
+        worn: Option<&WornItems>,
         attachments: Option<Bytes>,
+        waits: bool,
     ) -> JavaPairing {
-        use std::sync::TryLockError::{Poisoned, WouldBlock};
-
         let Some(_viewer) = self.lock_current_viewer(viewer) else {
             return JavaPairing::Stopped;
         };
         let entity = self.entity.get_entity();
         let living = self.entity.get_living_entity();
-        let equipment = match living.map(|living| living.entity_equipment.try_lock()) {
-            None => None,
-            Some(Ok(equipment)) => Some(equipment),
-            Some(Err(Poisoned(err))) => Some(err.into_inner()),
-            Some(Err(WouldBlock)) => return JavaPairing::EquipmentBusy,
-        };
+        // Whether the diff compares with the stacks of the bundle, and with their hands.
+        let mut diff_saw = (true, true);
+        let mut equipment_locks = None;
+        if let Some((living, worn)) = living.zip(worn) {
+            let current = self.worn_items(living, false);
+            if current.is_none() && waits {
+                return JavaPairing::Busy;
+            }
+            let is_same = current.as_ref().is_some_and(|(_, stacks)| {
+                stacks.len() == worn.stacks.len()
+                    && stacks
+                        .iter()
+                        .zip(&worn.stacks)
+                        .all(|((slot, stack), (other, sent))| {
+                            slot == other && is_same_stack(stack, sent)
+                        })
+            });
+            if current.is_some() && !is_same && !worn.is_last_try {
+                return JavaPairing::EquipmentChanged;
+            }
+            let saw = |slots: &[EquipmentSlot]| {
+                is_same && living.last_diff_saw(self.entity.as_ref(), &worn.stacks, slots)
+            };
+            diff_saw = (saw(&EQUIPMENT_SLOTS), saw(&HANDS));
+            equipment_locks = current.map(|(locks, _)| locks);
+        }
         let attributes = living.map(|living| {
             living
                 .attributes
@@ -1066,27 +1230,31 @@ impl TrackedEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         // The caller can hold one of these, for example in the event of a mount.
-        let effects = living.map(|living| living.active_effects.try_lock());
-        let riders = entity.passengers.try_lock();
-        let vehicle_guard = entity.vehicle.try_lock();
+        let effects = living.map(|living| unless_held(living.active_effects.try_lock()));
+        let riders = unless_held(entity.passengers.try_lock());
+        let vehicle_guard = unless_held(entity.vehicle.try_lock());
         let vehicle = vehicle_guard
             .as_ref()
-            .ok()
             .and_then(|vehicle| vehicle.as_ref()?.upgrade());
         let vehicle_riders = vehicle
             .as_ref()
-            .map(|vehicle| vehicle.get_entity().passengers.try_lock());
-        let complete = !matches!(effects, Some(Err(_)))
-            && riders.is_ok()
-            && vehicle_guard.is_ok()
-            && !matches!(vehicle_riders, Some(Err(_)));
+            .map(|vehicle| unless_held(vehicle.get_entity().passengers.try_lock()));
+        let complete = !matches!(effects, Some(None))
+            && riders.is_some()
+            && vehicle_guard.is_some()
+            && !matches!(vehicle_riders, Some(None));
+        if waits && !complete {
+            return JavaPairing::Busy;
+        }
 
         entity
             .synched_data
             .with_non_default_values(client.encoding_key(), |values| {
                 let mut packets = spawn.to_vec();
                 self.add_java_data(client, values, &mut packets);
-                if let Some(attributes) = &attributes {
+                if let Some(attributes) = &attributes
+                    && is_living_for(entity.entity_type, client.encoding_key().content_ids())
+                {
                     let properties = syncable_properties(attributes);
                     if !properties.is_empty() {
                         let id = self.entity_id.into();
@@ -1094,16 +1262,14 @@ impl TrackedEntity {
                         packets.extend(client.serialize_packet(&packet));
                     }
                 }
-                if let Some(equipment) = &equipment {
-                    packets.extend(self.java_equipment_packet(client, equipment));
-                }
-                if let Some(Ok(effects)) = &effects {
+                packets.extend(worn.and_then(|worn| worn.packet.clone()));
+                if let Some(Some(effects)) = &effects {
                     self.add_java_effects(client, effects, &mut packets);
                 }
-                if let Ok(riders) = &riders {
+                if let Some(riders) = &riders {
                     packets.extend(self.java_riders_packet(client, entity, riders));
                 }
-                if let (Some(vehicle), Some(Ok(riders))) = (&vehicle, &vehicle_riders) {
+                if let (Some(vehicle), Some(Some(riders))) = (&vehicle, &vehicle_riders) {
                     packets.extend(self.java_riders_packet(client, vehicle.get_entity(), riders));
                 }
                 if let Some(link) = entity.java_link_packet(leashed_to.as_ref()) {
@@ -1112,7 +1278,23 @@ impl TrackedEntity {
                 packets.extend(attachments);
                 self.enqueue_java_bundle(client, viewer, packets);
             });
-        JavaPairing::Queued { complete }
+        drop(equipment_locks);
+        // No lock covers the selected slot of a player.
+        let selected_slot = self
+            .entity
+            .get_player()
+            .map(|player| player.inventory.get_selected_slot());
+        let equipment = worn.and_then(|worn| {
+            let is_new_slot = worn.selected_slot != selected_slot;
+            (!diff_saw.0 || is_new_slot).then(|| ShownEquipment {
+                stacks: worn.stacks.clone(),
+                hands_differ: !diff_saw.1 || is_new_slot,
+            })
+        });
+        JavaPairing::Queued(LatePart {
+            lacks_state: !complete,
+            equipment,
+        })
     }
 
     /// The entity data, with `values` from the synced data, then the head rotation and the motion.
@@ -1155,18 +1337,11 @@ impl TrackedEntity {
     fn java_equipment_packet(
         &self,
         client: &JavaClient,
-        equipment: &EntityEquipment,
+        stacks: &[(i8, ItemStack)],
     ) -> Option<Bytes> {
-        let stacks: Vec<_> = equipment
-            .equipment
+        let stacks: Vec<_> = stacks
             .iter()
-            .filter(|(_, stack)| !stack.is_empty())
-            .map(|(slot, stack)| {
-                (
-                    slot.discriminant(),
-                    ItemStackSerializer::from(stack.clone()),
-                )
-            })
+            .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
             .collect();
         if stacks.is_empty() {
             return None;
@@ -1212,33 +1387,124 @@ impl TrackedEntity {
         client.serialize_packet(&packet).ok()
     }
 
-    /// Sends the state whose lock was held when the bundle was queued. A lock that is still held
-    /// belongs to a change that sends its own packet, after the bundle.
-    fn send_java_effects_and_riders(&self, viewer: &Arc<TrackingViewer>, client: &JavaClient) {
-        let Some(_viewer) = self.lock_current_viewer(viewer) else {
+    fn keep_late_part(&self, viewer: &TrackingViewer, late: LatePart) {
+        if late.lacks_state || late.equipment.is_some() {
+            *viewer.late.lock().unwrap_or_else(PoisonError::into_inner) = Some(late);
+            self.has_incomplete_viewer.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Gives the viewers what their pairing left. The equipment diff of the tick ran before, and
+    /// does not run at the same time.
+    fn complete_pairings(&self) {
+        if !self.has_incomplete_viewer.swap(false, Ordering::SeqCst) {
             return;
+        }
+        let viewers: Vec<_> = {
+            let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+            let take_late = |viewer: &Arc<TrackingViewer>| {
+                let late = viewer
+                    .late
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()?;
+                Some((viewer.clone(), late))
+            };
+            seen_by.values().filter_map(take_late).collect()
         };
-        if let Some(living) = self.entity.get_living_entity()
-            && let Ok(effects) = living.active_effects.try_lock()
-        {
-            let mut packets = Vec::new();
-            self.add_java_effects(client, &effects, &mut packets);
-            if !packets.is_empty() {
-                self.enqueue_java_bundle(client, viewer, packets);
+        for (viewer, mut late) in viewers {
+            let ClientPlatform::Java(client) = viewer.player.client.as_ref() else {
+                continue;
+            };
+            if late.lacks_state {
+                late.lacks_state = !self.send_java_effects_and_riders(&viewer, client);
+            }
+            late.equipment = late
+                .equipment
+                .and_then(|shown| self.send_late_equipment(&viewer, client, shown));
+            self.keep_late_part(&viewer, late);
+        }
+    }
+
+    /// Sends the slots that differ from what the viewer shows. Returns what it shows now, or `None`
+    /// when the equipment diff sends each later change.
+    fn send_late_equipment(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &JavaClient,
+        shown: ShownEquipment,
+    ) -> Option<ShownEquipment> {
+        let living = self.entity.get_living_entity()?;
+        let Some((locks, stacks)) = self.worn_items(living, false) else {
+            return Some(shown);
+        };
+        drop(locks);
+        let hands_differ = !living.last_diff_saw(self.entity.as_ref(), &stacks, &HANDS);
+        let changed: Vec<_> = EQUIPMENT_SLOTS
+            .iter()
+            .filter_map(|slot| {
+                let id = slot.discriminant();
+                let stack = stack_in(&stacks, id);
+                let is_hand = HANDS.contains(slot);
+                let is_late = !is_same_stack(stack, stack_in(&shown.stacks, id))
+                    || is_hand && shown.hands_differ && !hands_differ;
+                is_late.then(|| (id, stack.clone()))
+            })
+            .collect();
+        // A mod writes its data components, so no lock is held here.
+        let packet = self.java_equipment_packet(client, &changed);
+        let _viewer = self.lock_current_viewer(viewer)?;
+        if let Some(packet) = packet {
+            self.enqueue_java_bundle(client, viewer, vec![packet]);
+        }
+        (!living.last_diff_saw(self.entity.as_ref(), &stacks, &EQUIPMENT_SLOTS)).then_some(
+            ShownEquipment {
+                stacks,
+                hands_differ,
+            },
+        )
+    }
+
+    /// Returns `false` when a lock is held, so a part is missing.
+    fn send_java_effects_and_riders(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &JavaClient,
+    ) -> bool {
+        let Some(_viewer) = self.lock_current_viewer(viewer) else {
+            return true;
+        };
+        let mut complete = true;
+        if let Some(living) = self.entity.get_living_entity() {
+            if let Some(effects) = unless_held(living.active_effects.try_lock()) {
+                let mut packets = Vec::new();
+                self.add_java_effects(client, &effects, &mut packets);
+                if !packets.is_empty() {
+                    self.enqueue_java_bundle(client, viewer, packets);
+                }
+            } else {
+                complete = false;
             }
         }
-        let entity = self.entity.get_entity();
-        let send_riders = |vehicle: &Entity| {
-            if let Ok(riders) = vehicle.passengers.try_lock()
-                && let Some(packet) = self.java_riders_packet(client, vehicle, &riders)
-            {
+        let mut send_riders = |vehicle: &Entity| {
+            let Some(riders) = unless_held(vehicle.passengers.try_lock()) else {
+                complete = false;
+                return;
+            };
+            if let Some(packet) = self.java_riders_packet(client, vehicle, &riders) {
                 self.enqueue_java_bundle(client, viewer, vec![packet]);
             }
         };
+        let entity = self.entity.get_entity();
         send_riders(entity);
-        if let Some(vehicle) = Self::try_vehicle(entity) {
-            send_riders(vehicle.get_entity());
+        if let Some(vehicle) = unless_held(entity.vehicle.try_lock()) {
+            if let Some(vehicle) = vehicle.as_ref().and_then(std::sync::Weak::upgrade) {
+                send_riders(vehicle.get_entity());
+            }
+        } else {
+            complete = false;
         }
+        complete
     }
 
     fn try_vehicle(entity: &Entity) -> Option<Arc<dyn EntityBase>> {
@@ -2774,12 +3040,12 @@ mod tests {
             player.get_entity().set_pos(home);
             player.get_entity().on_ground.store(true, Relaxed);
             let kind = player.get_entity().entity_type;
-            let tracked = TrackedEntity::new(
+            let tracked = Arc::new(TrackedEntity::new(
                 player.clone(),
                 kind.client_tracking_range,
                 kind.update_interval,
                 kind.track_deltas,
-            );
+            ));
             tracked.add_pairing(viewer);
             tracked
         });
@@ -2797,7 +3063,7 @@ mod tests {
             );
             assert_eq!(outcome, ClientMoveOutcome::Applied);
         };
-        let update = |tracked: &TrackedEntity| {
+        let update = |tracked: &Arc<TrackedEntity>| {
             for _ in 0..2 {
                 tracked.send_changes(&world);
             }

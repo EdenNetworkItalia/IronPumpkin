@@ -14,7 +14,7 @@ use tracing::{error, info};
 
 use super::{
     World,
-    snapshot::{SaveJob, guarded},
+    snapshot::{MarkAgain, SaveJob, guarded},
 };
 
 const FILE_NAME: &str = "pumpkin_dimension_data.nbt";
@@ -108,27 +108,43 @@ impl World {
     /// A copy of the plugin data, for its write. Each full save writes it, also without a change, so
     /// that the older copy of the file is as good as the file.
     pub(super) fn copy_custom_data(self: &Arc<Self>) -> SaveJob {
+        if self.custom_data_error.is_some() {
+            return Box::new(|| Ok(()));
+        }
         let data = self
             .custom_data
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let changed = self.custom_data_changed.swap(false, Ordering::AcqRel);
         let (data, world) = (data.clone(), self.clone());
+        let mark = changed.then(|| {
+            let world = self.clone();
+            MarkAgain::new(move || world.custom_data_changed.store(true, Ordering::Release))
+        });
         Box::new(move || {
-            guarded("the plugin data", || {
-                match world.custom_data_error() {
-                    // The file did not read, so nothing replaces it. Without a change, nothing is lost.
-                    Some(_) if !changed => Ok(()),
-                    Some(error) => Err(error.to_string()),
-                    None => world.write_custom_data(data).map_err(|err| err.to_string()),
-                }
-            })
-            .map_err(|err| {
-                world.custom_data_changed.store(true, Ordering::Release);
+            let written = guarded("the plugin data", || {
+                world.write_custom_data(data).map_err(|err| err.to_string())
+            });
+            if let Some(mark) = mark {
+                mark.end(written.is_ok());
+            }
+            written.map_err(|err| {
                 let path = path(&world.level);
                 format!("The plugin data in {}: {err}", path.display())
             })
         })
+    }
+
+    /// The file did not read, so nothing replaces it, and a change since then is lost at the stop.
+    pub(super) fn check_custom_data(&self) -> Result<(), String> {
+        let changed = self.custom_data_changed.load(Ordering::Acquire);
+        match self.custom_data_error() {
+            Some(error) if changed => {
+                let path = path(&self.level);
+                Err(format!("The plugin data in {}: {error}", path.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn write_custom_data(&self, data: NbtCompound) -> io::Result<()> {

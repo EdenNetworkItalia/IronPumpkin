@@ -16,7 +16,7 @@ mod ironpumpkin;
 use crate::{
     player::player_inventory::PlayerInventory,
     result_take::{OnPanic, ResultTarget, give_result, result_target, return_input},
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
     slot::{NormalSlot, Slot},
     window_property::{Anvil, WindowProperty},
 };
@@ -562,17 +562,11 @@ impl ScreenHandler for AnvilScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         self.inventory.on_close();
-        // Drop inputs from anvil
-        for i in 0..2 {
-            let stack = self.inventory.remove_stack(i);
-            if !stack.is_empty() {
-                offer_or_drop_stack(player, stack);
-            }
-        }
+        let items = self.take_close_items(self.inventory.as_ref(), 2);
         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

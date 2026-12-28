@@ -699,13 +699,13 @@ impl ScreenHandler for ModMenu {
             && as_player(player).is_none_or(|player| self.logic.still_valid(player))
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) -> Vec<ItemStack> {
         // The tick close and a deferred close can both reach a menu.
         if self.closing {
-            return;
+            return Vec::new();
         }
         self.closing = true;
-        self.default_on_closed(player);
+        let items = self.take_cursor_items();
         if let Some(player) = as_player(player) {
             let logic = self.logic.clone();
             self.run_action(|menu| logic.removed(&mut MenuAccess::new(menu), player));
@@ -715,6 +715,7 @@ impl ScreenHandler for ModMenu {
         {
             container.on_close();
         }
+        items
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
@@ -909,7 +910,9 @@ impl<'a> MenuAccess<'a> {
             let player = held
                 .as_ref()
                 .map_or(player as &dyn InventoryPlayer, |held| held);
-            self.menu.drop_inventory(player, container);
+            for index in 0..container.size() {
+                offer_or_drop_stack(player, container.remove_stack(index));
+            }
         }
     }
 

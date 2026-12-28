@@ -143,10 +143,10 @@ impl ItemBehaviour for GlassBottleItem {
                     SoundCategory::Neutral,
                     &hit_pos.to_f64(),
                 );
-                world.emit_game_event_by(
-                    GameEvent::FluidPickup.name(),
-                    hit_pos.to_f64(),
-                    &player.living_entity.entity,
+                world.game_event(
+                    Some(player),
+                    GameEvent::FluidPickup,
+                    hit_pos.to_centered_f64(),
                 );
                 Self::turn_bottle_into_item(player, hand, &held, water_bottle());
             }
@@ -179,10 +179,10 @@ impl ItemBehaviour for GlassBottleItem {
             SoundCategory::Neutral,
             &location.to_f64(),
         );
-        world.emit_game_event_by(
-            GameEvent::FluidPickup.name(),
-            location.to_f64(),
-            &player.living_entity.entity,
+        world.game_event(
+            Some(player),
+            GameEvent::FluidPickup,
+            location.to_centered_f64(),
         );
         create_filled_result(item, player, water_bottle(), true);
         BlockActionResult::Success

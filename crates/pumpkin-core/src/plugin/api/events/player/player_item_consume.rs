@@ -3,6 +3,9 @@ use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
 /// An event that occurs when a player consumes an item (food, potion, etc.).
+///
+/// It fires when the use finishes, before the effects and before the stack changes. A cancel ends
+/// the use and changes nothing.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct PlayerItemConsumeEvent {

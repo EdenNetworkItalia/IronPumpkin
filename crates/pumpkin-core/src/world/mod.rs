@@ -7,7 +7,7 @@ use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
-    BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
+    BlockEntity, UpdateTagSource, block_entity_from_nbt, take_content, take_data, update_tag_source,
 };
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -384,6 +384,22 @@ impl BlockTicksThisTick {
     }
 }
 
+/// An item left or reached a block entity after its data was read.
+#[derive(Debug)]
+pub struct ContentMoved;
+
+/// New data in a block entity, from [`World::swap_block_entity_data`].
+pub struct DataSwap {
+    previous: Arc<dyn BlockEntity>,
+    block_entity: Arc<dyn BlockEntity>,
+    changed: bool,
+}
+
+impl ContentMoved {
+    /// How often a change reads the data again.
+    pub(crate) const MAX_TRIES: u32 = 100;
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -466,6 +482,9 @@ pub struct World {
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// Set while the last snapshot of this world runs and after it: no player comes in.
     door_closed: std::sync::atomic::AtomicBool,
+    /// The same for the entities, when no player is in the world. An entity holds it while it comes
+    /// in.
+    entities_refused: RwLock<bool>,
     /// The players that come into this world and are not in its list yet.
     arriving: std::sync::atomic::AtomicUsize,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
@@ -705,6 +724,7 @@ impl World {
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             closing: std::sync::atomic::AtomicBool::new(false),
             door_closed: std::sync::atomic::AtomicBool::new(false),
+            entities_refused: RwLock::new(false),
             arriving: std::sync::atomic::AtomicUsize::new(0),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
@@ -1232,9 +1252,17 @@ impl World {
         }));
         jobs.push(copied("the points of interest", || {
             let world = self.clone();
-            let write = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let changed = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let regions = changed.positions();
+            let mark = snapshot::MarkAgain::new(move || {
+                portal::PortalPoiStorage::keep_changed(&world.portal_poi, &regions);
+            });
+            let world = self.clone();
             Box::new(move || {
-                write(&world.portal_poi).map_err(|err| format!("The points of interest: {err}"))
+                let written = changed.write(&world.portal_poi);
+                // The write marks each region that failed.
+                mark.end(true);
+                written.map_err(|err| format!("The points of interest: {err}"))
             })
         }));
         jobs
@@ -1255,25 +1283,24 @@ impl World {
     }
 
     pub async fn shutdown(self: &Arc<Self>) -> Result<(), String> {
-        let result = self.save_for_shutdown().await;
+        let outcome = self.last_save().await;
         // The storage closes also after a failed save: no entity chunk goes live now.
         self.closing.store(true, Ordering::Release);
-        self.close_storage().await;
-        result
+        self.close_storage(outcome.has_written()).await;
+        outcome.world(self)
     }
 
-    pub(crate) async fn save_for_shutdown(self: &Arc<Self>) -> Result<(), String> {
+    pub(crate) async fn last_save(self: &Arc<Self>) -> snapshot::Outcome {
         self.prepare_to_close().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         let request = snapshot::Request::of_world(self);
         let saves = self.saves();
         let outcome = saves.save(request, snapshot::Wait::ForTick).await;
-        let result = outcome.world(self);
-        if result.is_err() {
+        if outcome.world(self).is_err() {
             // A failed save stops a live unload, and the world stays usable.
             self.stay_open();
         }
-        result
+        outcome
     }
 
     /// The last save of a world that the server unloads: nothing ticks the world after its
@@ -1327,10 +1354,10 @@ impl World {
         self.closing.load(Ordering::Acquire)
     }
 
-    /// Ends the chunk system, which writes what changed after the last snapshot, and the chunks that
-    /// are not full.
-    pub(crate) async fn close_storage(&self) {
-        self.level.shutdown().await;
+    /// Ends the chunk system. After a last save that wrote its files, the level writes the rest: what
+    /// changed after the snapshot, and the chunks that are not full.
+    pub(crate) async fn close_storage(&self, saved: bool) {
+        self.level.close(saved).await;
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
@@ -4058,7 +4085,12 @@ impl World {
                             watched.all_chunks_within(),
                         );
                         player.change_world_chunks(&destination);
-                        player.living_entity.entity.set_world(destination.clone());
+                        // A save sees the new world and the place in it together.
+                        destination.saves().step(|| {
+                            player.get_entity().set_world(destination.clone());
+                            player.forget_unread_position();
+                            player.get_entity().set_pos(position);
+                        });
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());
@@ -4145,11 +4177,20 @@ impl World {
         // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
         // snapshot.
         let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
+        // `ServerPlayer.restoreFrom`: a living player keeps all, a dead one what its death decided.
+        let keep_inventory = alive
+            || player
+                .death_keeps_inventory
+                .load()
+                .unwrap_or_else(|| keep_inventory || player.is_spectator());
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
         }
+        // After the reset: a save before it has the decision with what it applies to.
+        player.death_keeps_inventory.store(None);
+        player.inventory.end_death();
 
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
@@ -5039,13 +5080,45 @@ impl World {
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state.load().add_entity(self, entity.as_ref());
 
+        if !self.insert_entity(&entity) {
+            return;
+        }
+        self.record_tick_spawn(entity.get_entity().entity_id);
+        self.add_pending_riders(&entity);
+    }
+
+    /// Puts a tracked entity into the list of the world. After the last snapshot of a world that
+    /// closes, no save would have it, so it stays out.
+    fn insert_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        let refused = self
+            .entities_refused
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *refused {
+            drop(refused);
+            self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.entity_tracker.remove_entity(entity.as_ref(), self);
+            return false;
+        }
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.push(entity.clone());
             new_entities
         });
-        self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        true
+    }
+
+    /// Opens or closes the world for players, see [`Self::admit`].
+    pub(crate) fn set_door_closed(&self, closed: bool) {
+        self.door_closed.store(closed, Ordering::SeqCst);
+    }
+
+    /// Opens or closes the world for entities, see [`Self::insert_entity`].
+    pub(crate) fn set_entities_refused(&self, refused: bool) {
+        *self
+            .entities_refused
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = refused;
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -5251,11 +5324,9 @@ impl World {
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        if !self.insert_entity(&entity) {
+            return false;
+        }
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
@@ -5289,6 +5360,29 @@ impl World {
         }
         self.finish_entity_removal(entity, reason);
         true
+    }
+
+    /// The part of [`Self::remove_entity`] that fires no event: from now on nothing takes an item of
+    /// `entity`, and no save has it. Returns whether this call claimed the removal. Call
+    /// [`Self::finish_discard`] then, on a thread that can wait for event handlers.
+    pub fn claim_discard(&self, entity: &dyn EntityBase) -> bool {
+        let entity = entity.get_entity();
+        let is_claimed = entity
+            .removal_reason
+            .compare_exchange(None, Some(RemovalReason::Discarded))
+            .is_ok();
+        if is_claimed {
+            entity.removed.store(true, Ordering::Release);
+        }
+        is_claimed
+    }
+
+    pub fn finish_discard(&self, entity: &dyn EntityBase) {
+        let registered = self.get_entity_by_id(entity.get_entity().entity_id);
+        self.finish_entity_removal(
+            registered.as_deref().unwrap_or(entity),
+            RemovalReason::Discarded,
+        );
     }
 
     /// Takes an entity whose `removal_reason` the caller claimed out of the world.
@@ -5612,7 +5706,7 @@ impl World {
         position: &BlockPos,
         block_state_id: BlockStateId,
         flags: BlockFlags,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
@@ -5700,7 +5794,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
         self.write_block_state_checked(position, block_state_id, condition, |_| true)
     }
@@ -5709,7 +5803,7 @@ impl World {
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl Fn(BlockStateId) -> bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
@@ -5772,6 +5866,10 @@ impl World {
                                 }
                                 Some(entity)
                             });
+                            // Before the loot: a hopper that still holds it keeps its item.
+                            if let Some(entity) = &outgoing_entity {
+                                entity.clone().close();
+                            }
                             self.custom_block_entity_data.remove(position);
                         }
                         true
@@ -5918,6 +6016,13 @@ impl World {
                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
         {
             self.add_block_entity(entity);
+        }
+
+        if !is_new_block && new_block == &Block::CREAKING_HEART {
+            self.level
+                .read_chunk_sync(&position.chunk_position(), |chunk| {
+                    self.refresh_heart_ticker(chunk, *position);
+                });
         }
 
         if !captured {
@@ -6872,13 +6977,40 @@ impl World {
 
     /// Loads custom NBT into the block entity at `pos` while preserving its `id` and coordinates.
     /// Returns `None` if no block entity exists at `pos`, or `Some(changed)` indicating whether
-    /// the serialized block-entity fields changed.
+    /// the serialized block-entity fields changed. `tag` replaces the content.
     pub fn load_block_entity_nbt(
         self: &Arc<Self>,
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
-        let existing = self.get_block_entity(&pos)?;
+        self.load_changed_block_entity_nbt(pos, tag, None)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::load_block_entity_nbt`] for a `tag` that was made from the data `read`. Another world
+    /// ticks beside a command of an event handler, so a hopper can move an item after the read.
+    /// Then this changes nothing and returns [`ContentMoved`]: read again.
+    pub(crate) fn load_changed_block_entity_nbt(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        tag: &NbtCompound,
+        read: Option<&NbtCompound>,
+    ) -> Result<Option<bool>, ContentMoved> {
+        let swap = self.swap_block_entity_data(pos, tag, read)?;
+        Ok(swap.map(|swap| self.finish_data_swap(&swap)))
+    }
+
+    /// The part of [`Self::load_changed_block_entity_nbt`] that moves the content. Call
+    /// [`Self::finish_data_swap`] with the result, on a thread that can wait for event handlers.
+    pub fn swap_block_entity_data(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        tag: &NbtCompound,
+        read: Option<&NbtCompound>,
+    ) -> Result<Option<DataSwap>, ContentMoved> {
+        let Some(existing) = self.get_block_entity(&pos) else {
+            return Ok(None);
+        };
         let attachments_of = |block_entity: &Arc<dyn BlockEntity>| {
             let mut nbt = NbtCompound::new();
             crate::plugin::attachments::write_block_entity(self, block_entity, &mut nbt);
@@ -6916,7 +7048,20 @@ impl World {
             if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
                 pot.exclude_active_roll(&mut load_nbt);
             }
-            block_entity_from_nbt(&load_nbt)?
+            let Some(reloaded) = block_entity_from_nbt(&load_nbt) else {
+                return Ok(None);
+            };
+            // A hopper or a screen can still hold the old block entity, so it keeps no item.
+            if let Some(read) = read {
+                if let Some(now) = take_content(&existing, read) {
+                    now.set_world(Arc::downgrade(self));
+                    self.add_block_entity_from_nbt(now, read);
+                    return Err(ContentMoved);
+                }
+            } else {
+                take_data(&existing);
+            }
+            reloaded
         };
 
         let mut after = NbtCompound::new();
@@ -6926,18 +7071,28 @@ impl World {
         self.add_block_entity_from_nbt(reloaded.clone(), &load_nbt);
         // Vanilla compares `saveWithoutMetadata`, which holds the attachments.
         let changed = before != after || attachments_before != attachments_of(&reloaded);
+        Ok(Some(DataSwap {
+            previous: existing,
+            block_entity: reloaded,
+            changed,
+        }))
+    }
 
-        reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
-        if changed {
-            reloaded.set_changed(self);
+    /// Tells the block, its neighbours and the clients about `swap`. Returns whether the
+    /// serialized fields changed.
+    pub fn finish_data_swap(self: &Arc<Self>, swap: &DataSwap) -> bool {
+        let pos = swap.block_entity.get_position();
+        swap.block_entity
+            .on_nbt_loaded(self, Some(swap.previous.as_ref()));
+        if swap.changed {
+            swap.block_entity.set_changed(self);
         }
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
         }
-
-        Some(changed)
+        swap.changed
     }
 
     /// Mirrors `BlockInput.place(level, pos, update)`.
@@ -7187,9 +7342,18 @@ impl World {
                     .insert(*block_pos, custom_data.clone());
             }
             live.insert(*block_pos, entity.clone());
-            self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+            let heart = entity
+                .as_any()
+                .is::<crate::block::entities::creaking_heart::CreakingHeartBlockEntity>();
+            if !heart {
+                self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+            }
             // MovingBlocks::tick holds the order lock while it reads block_entities.
             drop(live);
+            drop(pending);
+            if heart {
+                self.refresh_heart_ticker(chunk, *block_pos);
+            }
             if MovingBlocks::is_moving_block(entity.as_ref()) {
                 self.moving_blocks.track_restored(*block_pos);
             }
@@ -7266,6 +7430,35 @@ impl World {
                     .or_else(|| block_entity_from_nbt(nbt)?.bedrock_block_actor_data(state_id))
             }))
             .collect()
+    }
+
+    fn refresh_heart_ticker(&self, chunk: &ChunkData, pos: BlockPos) {
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+
+        // Keep the same lock order as block replacement: section, live entities, tickers.
+        chunk.section.with_blocks(|sections| {
+            let y = (pos.0.y - chunk.section.min_y) as usize;
+            let Some(section) = sections.get(y / pumpkin_world::chunk::CHUNK_WIDTH) else {
+                return;
+            };
+            let local = pos.section_relative_position();
+            let state = section.get(local.x as usize, local.y as usize, local.z as usize);
+            if state.to_block() != &Block::CREAKING_HEART {
+                return;
+            }
+            let chunk_pos = pos.chunk_position();
+            if let Some(live) = self.block_entities.get(&chunk_pos)
+                && let Some(entity) = live.get(&pos)
+            {
+                if CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
+                    == CreakingHeartState::Uprooted
+                {
+                    self.untrack_ticking_block_entity(chunk_pos, &pos);
+                } else {
+                    self.track_ticking_block_entity(chunk_pos, pos, entity);
+                }
+            }
+        });
     }
 
     fn track_ticking_block_entity(
@@ -7377,9 +7570,17 @@ impl World {
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
-        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        let heart = state.id.to_block() == &Block::CREAKING_HEART;
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
+        if heart {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                self.refresh_heart_ticker(chunk, block_pos);
+            });
+        }
         if moving {
             self.moving_blocks.track(block_pos);
         }
@@ -7515,6 +7716,7 @@ impl World {
             crate::plugin::capabilities::invalidate_block(self, block_pos);
         }
         if let Some(entity) = detached {
+            entity.clone().close();
             entity.set_removed(self);
         }
         self.moving_blocks.untrack(block_pos);
