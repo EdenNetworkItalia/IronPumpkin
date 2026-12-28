@@ -148,6 +148,83 @@ impl<E: Payload + Send + Sync + 'static> EventRwHandler<E> for Handler<E> {
     }
 }
 
+/// 5 diamonds in the hand, a helmet on and 10 levels, killed by a player lately.
+fn equip(player: &Player) {
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    player
+        .inventory()
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .put(&EquipmentSlot::HEAD, ItemStack::new(1, &Item::IRON_HELMET));
+    player.set_experience(10, 0.0, 0);
+    player
+        .living_entity
+        .last_hurt_by_player_memory_time
+        .store(100, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn equipped() -> Vec<(u16, u8)> {
+    let mut items = vec![(Item::DIAMOND.id, 5), (Item::IRON_HELMET.id, 1)];
+    items.sort_unstable();
+    items
+}
+
+/// Vanilla `LivingEntity.createItemStackToDrop(stack, true, false)`: at the eyes minus 0.3, a
+/// pickup delay of 40, a random horizontal velocity up to 0.5 and 0.2 up, and no statistic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_death_throws_the_stacks_from_the_eyes() -> TestResult {
+    for listens in [false, true] {
+        let scene = scene().await?;
+        let listed = Arc::new(Mutex::new(Vec::new()));
+        if listens {
+            let listed = listed.clone();
+            scene.on::<LivingDropsEvent>(move |event| {
+                let mut listed = listed.lock().unwrap();
+                listed.extend(event.drops.iter().map(|drop| {
+                    (
+                        drop.stack.item.id,
+                        drop.stack.item_count,
+                        drop.position,
+                        drop.velocity,
+                    )
+                }));
+                listed.sort_unstable_by_key(|item: &Dropped| (item.0, item.1));
+            });
+        }
+        let (player, _peer) = scene.player("Mortal")?;
+        equip(&player);
+        let eyes = POS.y + player.get_entity().get_eye_height() - 0.3;
+
+        player.kill();
+
+        let items = scene.items();
+        assert_eq!(scene.item_counts(), equipped(), "listens: {listens}");
+        for (_, _, position, velocity) in &items {
+            assert_eq!((position.x, position.z), (POS.x, POS.z));
+            assert!((position.y - eyes).abs() < 1e-6, "{position:?}");
+            assert!((velocity.y - 0.2).abs() < 1e-6, "{velocity:?}");
+            assert!(velocity.x.hypot(velocity.z) <= 0.5 + 1e-6, "{velocity:?}");
+        }
+        for entity in scene.world.entities.load().iter() {
+            if let Some(item) = entity.clone().get_item_entity() {
+                assert_eq!(item.get_pickup_delay(), 40, "listens: {listens}");
+            }
+        }
+        for item in [&Item::DIAMOND, &Item::IRON_HELMET] {
+            let dropped = player.get_stat(StatisticCategory::Dropped, i32::from(item.id));
+            assert_eq!(dropped, 0, "listens: {listens}");
+        }
+        if listens {
+            assert_eq!(*listed.lock().unwrap(), items);
+        }
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
 fn kill_mob(mob: &Arc<dyn EntityBase>) {
     let Some(living) = mob.get_living_entity() else {
         panic!("not a living entity");

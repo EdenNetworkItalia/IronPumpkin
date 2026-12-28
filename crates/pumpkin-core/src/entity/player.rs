@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::entity::r#type::self_and_passengers;
+use crate::plugin::api::events::living::ItemDrop;
 use crate::world::has_exactly_one_player_passenger;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
@@ -7651,7 +7652,6 @@ impl Player {
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
         );
         crate::entity::mob::neutral::tell_neutral_mobs_player_died(self, &self.world());
-        let block_pos = self.position().to_block_pos();
         // Vanilla `ServerPlayer` records the containing (floored) block
         // position on death for the recovery compass.
         *self
@@ -7665,26 +7665,11 @@ impl Player {
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
         let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
-        let mut held_drops = Vec::new();
-        if !keep_inventory {
-            crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
-                for stack in stacks {
-                    if stack.is_empty() || prevents_equipment_drop(&stack) {
-                        continue;
-                    }
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
-                }
-            });
-        }
+        let drops: Vec<_> = stacks
+            .into_iter()
+            .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
+            .map(|stack| self.death_drop(stack))
+            .collect();
         if holds_drops {
             let recently_hit = self
                 .living_entity
@@ -7694,9 +7679,12 @@ impl Player {
             crate::plugin::living_events::living_drops(
                 &self.living_entity,
                 source,
-                held_drops,
+                drops,
                 recently_hit,
             );
+        } else {
+            self.world()
+                .spawn_item_drops_with_delay(drops, ItemEntity::DROPPED_PICKUP_DELAY);
         }
 
         // Reset air supply & drowning ticks on death
@@ -7709,6 +7697,19 @@ impl Player {
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
         true
+    }
+
+    /// Vanilla `LivingEntity.createItemStackToDrop(stack, true, false)`.
+    fn death_drop(&self, stack: ItemStack) -> ItemDrop {
+        let entity = &self.living_entity.entity;
+        let power = f64::from(rand::random::<f32>()) * 0.5;
+        let direction = rand::random::<f64>() * TAU;
+        ItemDrop {
+            stack,
+            position: entity.pos.load() + Vector3::new(0.0, entity.get_eye_height() - 0.3, 0.0),
+            velocity: Vector3::new(-direction.sin() * power, 0.2, direction.cos() * power),
+            extended_lifetime: false,
+        }
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -8068,7 +8069,12 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
+        ItemEntity::new_with_velocity(
+            entity,
+            item_stack,
+            velocity,
+            ItemEntity::DROPPED_PICKUP_DELAY,
+        )
     }
 
     pub(crate) fn drop_or_refund(&self, mut stack: ItemStack) {

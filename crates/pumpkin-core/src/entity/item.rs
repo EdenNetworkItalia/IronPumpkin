@@ -104,6 +104,8 @@ const MERGE_DISTANCE: f64 = 0.5;
 
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
+    /// The delay of a stack that a living entity drops, vanilla `createItemStackToDrop`.
+    pub const DROPPED_PICKUP_DELAY: u8 = 40;
 
     /// The velocity that a new item entity rolls.
     // TODO: vanilla rolls it from the entity `random`; not seed-reproducible.
