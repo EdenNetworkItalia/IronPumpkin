@@ -6,7 +6,7 @@
 //! the own file and its `_old` copy, so it is never read instead of a file that is newer.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
@@ -60,6 +60,13 @@ impl State {
 /// The content that this process read or wrote last, for a file that does not read now.
 static KNOWN: Mutex<BTreeMap<PathBuf, Content>> = Mutex::new(BTreeMap::new());
 
+/// The files, each with a content that a second file of it replaced since the start of this process.
+static REPLACED: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+
+fn replaced() -> MutexGuard<'static, BTreeSet<(PathBuf, String)>> {
+    REPLACED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn known() -> MutexGuard<'static, BTreeMap<PathBuf, Content>> {
     KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -112,6 +119,12 @@ pub fn prepare(
 }
 
 impl ReadyFile {
+    /// The folder of the second files, for [`check_folder`].
+    #[must_use]
+    pub fn second_folder(&self) -> PathBuf {
+        self.path.with_file_name(FOLDER)
+    }
+
     /// `Some`: the content is in the second place, with the reason.
     pub fn put_in_place(self) -> Result<Option<String>, NoPlace> {
         let Self {
@@ -148,7 +161,12 @@ fn no_place(path: &Path, own: io::Error, second: io::Error) -> NoPlace {
 
 fn replace_own(path: &Path, bytes: &[u8], replace: Replace, file: Prepared) -> io::Result<()> {
     let new = Some(xxh64(bytes, 0));
-    let second_files = second_files(path)?;
+    let second_files = match second_files(path) {
+        Ok(files) => files,
+        // After this write, a second file is stale unless it names the new content.
+        Err(_) if !replaced().contains(&(path.to_path_buf(), state_name(new))) => Vec::new(),
+        Err(unread) => return Err(unread),
+    };
     let before = if second_files.is_empty() {
         None
     } else {
@@ -208,6 +226,7 @@ fn state_name(content: Content) -> String {
 
 fn prepare_second(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<Prepared> {
     let State { own, old } = State::now(path, replace)?;
+    replaced().insert((path.to_path_buf(), own.clone()));
     let folder = path.with_file_name(FOLDER);
     fs::create_dir_all(&folder)?;
     let (stem, extension) = name_parts(path);
@@ -217,16 +236,11 @@ fn prepare_second(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<Pre
 
 /// The second files of a file, with the state that each one replaces.
 fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, State)>> {
-    let entries = match fs::read_dir(path.with_file_name(FOLDER)) {
-        Ok(entries) => entries,
-        Err(missing) if missing.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(unread) => return Err(unread),
-    };
+    let entries = entries(&path.with_file_name(FOLDER))?;
     let (stem, extension) = name_parts(path);
     let prefix = format!("{stem}_replaces_");
     let mut files = Vec::new();
     for entry in entries {
-        let entry = entry?;
         let name = entry.file_name();
         let state = name.to_str().and_then(|name| {
             let state = name.strip_prefix(&prefix)?.strip_suffix(&extension)?;
@@ -234,9 +248,26 @@ fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, State)>> {
             let (own, old) = (own.to_owned(), old.to_owned());
             Some(State { own, old })
         });
-        files.extend(state.map(|state| (entry.path(), state)));
+        if let Some(state) = state {
+            replaced().insert((path.to_path_buf(), state.own.clone()));
+            files.push((entry.path(), state));
+        }
     }
     Ok(files)
+}
+
+fn entries(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.collect(),
+        Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(unread) => Err(unread),
+    }
+}
+
+/// Fails for a folder of second files that does not read. The own files can still be written, and
+/// [`newest`] fails for each of them.
+pub fn check_folder(folder: &Path) -> io::Result<()> {
+    entries(folder).map(|_| ())
 }
 
 /// The file to read for `path`: the file, or its second file when that is newer.
@@ -405,6 +436,27 @@ mod tests {
         fs::remove_dir(&file.path).unwrap();
         fs::rename(&aside, &file.path).unwrap();
         assert_eq!(file.read(), b"b");
+    }
+
+    /// The own file is written, and nobody reads it while a newer second file can be in the folder.
+    #[test]
+    fn a_folder_that_does_not_read_stops_no_write_of_the_own_file() {
+        let file = Scratch::new();
+        file.write(b"a").unwrap();
+        file.write_second(b"b").unwrap();
+        let folder = file.path.with_file_name(FOLDER);
+        let aside = folder.with_extension("aside");
+        fs::rename(&folder, &aside).unwrap();
+        fs::write(&folder, b"").unwrap();
+        // The second file names this content, so it would win over the write.
+        assert!(file.write(b"a").is_err());
+        file.write(b"c").unwrap();
+        assert!(newest(&file.path, Replace::KeepOld).is_err());
+        assert!(check_folder(&folder).is_err());
+        fs::remove_file(&folder).unwrap();
+        fs::rename(&aside, &folder).unwrap();
+        assert!(check_folder(&folder).is_ok());
+        assert_eq!(file.read(), b"c");
     }
 
     #[test]

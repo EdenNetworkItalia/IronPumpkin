@@ -10,8 +10,9 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, Location, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use futures::FutureExt;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::chunk::{entity_record, entity_record_uuids};
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use pumpkin_world::data::second_place::{NoPlace, ReadyFile};
+use pumpkin_world::data::second_place::{NoPlace, ReadyFile, check_folder};
 use pumpkin_world::level::QueuedTerrain;
 use rayon::prelude::*;
 use tokio::sync::oneshot;
@@ -2199,10 +2200,17 @@ impl Snapshot {
         });
         let ready: Result<Vec<_>, _> = ready.await?.into_iter().collect();
         let ready = ready.map_err(|err| format!("The save changed no file: {err}"))?;
+        let folders = ready.iter().flat_map(ReadyPlayer::second_folders);
+        let folders: BTreeSet<_> = folders.collect();
         let held = rides.clone();
         let placed = on_writers(ready, move |player| place_player(rides.as_deref(), player));
         let placed: Result<Vec<_>, _> = placed.await?.into_iter().collect();
         let placed = placed.map_err(|err| format!("The save ended after the players: {err}"))?;
+        let unread = on_writers(folders.into_iter().collect(), |folder: PathBuf| {
+            let error = check_folder(&folder).err()?;
+            Some((folder.display().to_string(), error.to_string()))
+        });
+        outcome.unread_folders = unread.await?.into_iter().flatten().collect();
         for player in placed {
             if matches!(player.data, Some(Saved::Nowhere(_)))
                 // A copy: the records of a world lock before an entry of the map.
@@ -2284,6 +2292,14 @@ struct ReadyPlayer {
     uuid: Uuid,
     data: Option<(PlayerPart, Result<ReadyFile, String>)>,
     advancements: Option<Result<ReadyFile, String>>,
+}
+
+impl ReadyPlayer {
+    fn second_folders(&self) -> impl Iterator<Item = PathBuf> {
+        let data = self.data.iter().map(|(_, file)| file);
+        let files = data.chain(&self.advancements);
+        files.flatten().map(ReadyFile::second_folder)
+    }
 }
 
 struct PlacedPlayer {
@@ -2466,6 +2482,8 @@ struct WorldOutcome {
 pub struct Outcome {
     players: Vec<(Uuid, Saved)>,
     advancements: Vec<(Uuid, Saved)>,
+    /// The folders of second files that do not read, each with its error.
+    unread_folders: BTreeMap<String, String>,
     worlds: Vec<WorldOutcome>,
     /// The result for the files of the server.
     files: Result<(), String>,
@@ -2478,6 +2496,7 @@ impl Default for Outcome {
         Self {
             players: Vec::new(),
             advancements: Vec::new(),
+            unread_folders: BTreeMap::new(),
             worlds: Vec::new(),
             files: Ok(()),
             error: None,
@@ -2538,7 +2557,9 @@ impl Outcome {
     pub(crate) fn result(&self) -> Result<(), String> {
         let players = self.player_errors(|saved| matches!(saved, Saved::Second(_)));
         let worlds = self.worlds.iter().map(|world| world.lasting.clone());
-        let lasting = players.chain(worlds);
+        let folders = self.unread_folders.iter();
+        let folders = folders.map(|(folder, error)| Err(format!("The folder {folder}: {error}")));
+        let lasting = players.chain(folders).chain(worlds);
         all_of(std::iter::once(self.retried()).chain(lasting))
     }
 
@@ -2561,8 +2582,16 @@ impl Outcome {
         });
         let files = self.files.clone().err();
         let files = files.map(|error| ("the files of the server".to_owned(), error));
+        let folders = self.unread_folders.iter().map(|(folder, error)| {
+            let what = format!("the second files in {folder}");
+            let error = format!(
+                "{error}. The own files are written, and no join reads them until this folder reads"
+            );
+            (what, error)
+        });
         players
             .chain(advancements)
+            .chain(folders)
             .chain(worlds)
             .chain(files)
             .collect()

@@ -247,6 +247,41 @@ async fn a_failed_save_is_tried_again() -> TestResult {
     Ok(())
 }
 
+/// The folder of the second files does not read. The save goes on with the own files and reports the
+/// folder. A login is refused, because a newer state can be in the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_goes_on_beside_a_folder_that_does_not_read() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+    let chest = chest_at(&world, AT);
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    let place = server.player_data_storage.data_path().join("unwritten");
+    std::fs::write(&place, b"")?;
+    chest.set_stack(0, player.inventory().remove_stack(0));
+    chest.mark_dirty();
+    let (client, profile) = (player.client.clone(), player.gameprofile.clone());
+    leave(&server, &player).await;
+    let saved = server.save_all().await;
+    let asks_again = server.saves.is_asked();
+    let refused = server
+        .add_player(client.clone(), profile.clone(), None)
+        .is_none();
+    std::fs::remove_file(&place)?;
+    let counts = crashed(&folder, async |server: Arc<Server>, world: Arc<World>| {
+        Ok((in_file(&server, profile.id)?, in_terrain(&world).await))
+    })
+    .await?;
+    let joined = server.add_player(client, profile.clone(), None).is_some();
+    server.shutdown().await;
+    let error = saved.err().ok_or("the save reports no error")?;
+    assert!(error.contains("unwritten"), "{error}");
+    assert!(!asks_again, "all states are in their files");
+    assert_eq!(counts, (0, 5), "(player file, chest)");
+    assert!(refused && joined, "refused: {refused}, joined: {joined}");
+    Ok(())
+}
+
 /// `/save-off`, then `/save-all flush`, then a backup copies the folder: nothing changes a file until
 /// `/save-on`. An autosave has started before, and a plugin still handles its event.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
