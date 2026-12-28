@@ -352,6 +352,37 @@ async fn a_joining_client_gets_the_restored_state() -> TestResult {
     Ok(())
 }
 
+/// A time change reaches the players of the End as the clock of the End.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_of_the_end_is_the_clock_of_the_end() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = start(&folder).await?;
+    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    let (player, peer) = test_support::java_sound_recipient(&server, &end, "Ender")?;
+    let client = player.client.java().ok_or("no java client")?;
+    let version = client.version.load();
+    end.level_time.lock().unwrap().send_time(&end);
+    client.try_send_packet(&CKeepAlive::new(1));
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let mut clocks = Vec::new();
+    loop {
+        let packet =
+            tokio::time::timeout(Duration::from_secs(30), decoder.get_raw_packet()).await??;
+        if packet.id == CKeepAlive::to_id(version) {
+            break;
+        }
+        if packet.id == CUpdateTime::to_id(version) {
+            let mut payload = packet.payload.as_ref();
+            payload.get_i64_be()?;
+            assert_eq!(payload.get_var_int()?.0, 1, "one clock");
+            clocks.push(payload.get_var_int()?.0);
+        }
+    }
+    assert_eq!(clocks, [1]);
+    stop(server).await;
+    Ok(())
+}
+
 /// Criterion 5: vanilla writes these files only for new content.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_vanilla_file_stays_as_it_is() -> TestResult {
