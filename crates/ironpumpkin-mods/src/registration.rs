@@ -15,7 +15,7 @@
 //!
 //! Every event fires before the freeze of the content registry, so a mod names entries by
 //! `namespace:path`, as `registry` does: a mod entry has no id yet. A name without a namespace is
-//! in `minecraft`. The server applies a registration when the method returns, and it takes effect
+//! in `minecraft`. Each call applies its registration at once, and it takes effect
 //! from the freeze on.
 //!
 //! A call that `NeoForge` rejects with an exception, or that names an unknown entry, returns a

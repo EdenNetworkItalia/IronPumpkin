@@ -56,8 +56,7 @@ const SIDED: [(&str, ContainerKind); 5] = [
     ("minecraft:shulker_box", ContainerKind::ShulkerBox),
 ];
 
-/// The other container block entity types of `registerVanillaProviders`. Pumpkin's decorated
-/// pot has no inventory yet, so its provider finds none.
+/// The other container block entity types of `registerVanillaProviders`.
 const UNSIDED: [(&str, ContainerKind); 9] = [
     ("minecraft:barrel", ContainerKind::Plain),
     (
