@@ -9,7 +9,10 @@ use pumpkin_data::{
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::{GameMode, math::vector2::Vector2, math::vector3::Vector3};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+};
 use tempfile::TempDir;
 
 use crate::entity::{
@@ -23,12 +26,13 @@ use crate::entity::{
 use crate::plugin::{
     BoxFuture, Cancellable, EventPriority, EventRwHandler, Payload,
     api::events::{
+        block::sculk_bloom::SculkBloomEvent,
         entity::entity_death::PlayerDeathEvent,
         living::{LivingDropsEvent, LivingExperienceDropEvent},
     },
 };
 use crate::server::Server;
-use crate::world::World;
+use crate::world::{BlockFlags, World};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -161,7 +165,7 @@ impl<E: Payload + Send + Sync + 'static> EventRwHandler<E> for Handler<E> {
     }
 }
 
-/// 5 diamonds in the hand, a helmet on and 10 levels, killed by a player lately.
+/// 5 diamonds in the hand, a helmet on and 10 levels.
 fn equip(player: &Player) {
     player
         .inventory()
@@ -408,6 +412,37 @@ async fn a_player_that_keeps_its_levels_drops_no_experience() -> TestResult {
         assert_eq!(scene.dropped_experience(), 0, "{case}");
         scene.respawn(&player).await;
         assert_eq!(levels(&player), 10, "{case}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A sculk catalyst takes the experience of a death in place of the orbs, and none that the player
+/// keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sculk_catalyst_takes_no_experience_that_the_player_keeps() -> TestResult {
+    for keeps in [false, true] {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.keep_inventory = false);
+        scene.world.set_block_state(
+            &BlockPos::new(8, 62, 8),
+            Block::SCULK_CATALYST.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        scene.on::<PlayerDeathEvent>(move |event| event.keep_inventory = keeps);
+        let charges = Arc::new(Mutex::new(Vec::new()));
+        let sink = charges.clone();
+        scene.on::<SculkBloomEvent>(move |event| sink.lock().unwrap().push(event.charge));
+        let (player, _peer) = scene.player("Absorbed")?;
+        equip(&player);
+
+        player.kill();
+
+        let expected: &[i32] = if keeps { &[] } else { &[70] };
+        assert_eq!(*charges.lock().unwrap(), expected, "{keeps}");
+        assert_eq!(scene.dropped_experience(), 0, "{keeps}");
+        scene.respawn(&player).await;
+        assert_eq!(levels(&player), if keeps { 10 } else { 0 }, "{keeps}");
         scene.server.shutdown().await;
     }
     Ok(())

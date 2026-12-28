@@ -3663,11 +3663,7 @@ impl LivingEntity {
                     &crate::world::game_event::GameEventContext::of_entity(Some(dyn_self.as_ref())),
                 );
             };
-            // `ServerPlayer.die` emits first and unconditionally.
             let is_player = dyn_self.get_player().is_some();
-            if is_player {
-                emit_die();
-            }
             // `LivingEntity.dropAllDeathLoot` captures the drops of a death for
             // `LivingDropsEvent`. A player fires it in `Player::handle_killed`, with its inventory.
             let holds_drops = !is_player && crate::plugin::living_events::listens_to_drops(self);
@@ -3851,7 +3847,13 @@ impl LivingEntity {
             self.entity.pose.store(EntityPose::Dying);
 
             // Broadcast death message if it's a player and the gamerule is enabled
-            match self.broadcast_death_message(&*dyn_self, damage_type, source, cause, &reward) {
+            let experience =
+                self.broadcast_death_message(&*dyn_self, damage_type, source, cause, &reward);
+            // After `PlayerDeathEvent`: a sculk catalyst takes no experience that the player keeps.
+            if is_player && !matches!(experience, DeathExperience::Nothing) {
+                emit_die();
+            }
+            match experience {
                 DeathExperience::Set(amount) if is_player => award_experience(amount),
                 DeathExperience::Reward if is_player && gives_experience() => {
                     award_experience(dyn_self.get_experience_reward(killer));
