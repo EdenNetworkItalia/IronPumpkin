@@ -34,6 +34,7 @@ impl BlockDataReads {
     }
 
     /// What this call chain read last at `pos`.
+    #[must_use]
     pub fn get(&self, world: Uuid, pos: BlockPos) -> Option<&NbtCompound> {
         let chain = ReentryContext::current()?;
         self.0
