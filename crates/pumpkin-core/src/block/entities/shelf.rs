@@ -72,6 +72,12 @@ impl BlockEntity for ShelfBlockEntity {
         Some(self)
     }
 
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            super::move_stacks(&self.items, &to.items);
+        }
+    }
+
     fn is_comparator_dirty(&self) -> bool {
         self.comparator_dirty.load(Ordering::Relaxed)
     }

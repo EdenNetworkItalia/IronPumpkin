@@ -285,6 +285,16 @@ fn move_slots(from: &dyn Inventory, to: &dyn Inventory) {
     }
 }
 
+/// [`move_slots`] for a block entity whose slot changes set block states or emit game events:
+/// vanilla `loadAdditional` does neither.
+fn move_stacks<const N: usize>(from: &RwLock<[ItemStack; N]>, to: &RwLock<[ItemStack; N]>) {
+    let stacks = std::mem::replace(
+        &mut *from.write().unwrap_or_else(PoisonError::into_inner),
+        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+    );
+    *to.write().unwrap_or_else(PoisonError::into_inner) = stacks;
+}
+
 /// Takes the data out of `block_entity`, which has left its block, for the block that it moves to.
 /// Its content is in the data and no longer in `block_entity`.
 pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {

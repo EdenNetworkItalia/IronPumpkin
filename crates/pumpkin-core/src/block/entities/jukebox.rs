@@ -220,6 +220,22 @@ impl BlockEntity for JukeboxBlockEntity {
         Some(self)
     }
 
+    /// As vanilla `loadAdditional`, this changes no block state and stops no song.
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            let record = std::mem::replace(
+                &mut *self
+                    .item
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ItemStack::EMPTY.clone(),
+            );
+            *to.item
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = record;
+        }
+    }
+
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
         self.pop_out_the_item(world);
         emit_jukebox_event(world, GameEvent::JukeboxStopPlay, &self.position);
