@@ -343,7 +343,7 @@ fn leave(player: &Arc<Player>) {
             leaving.remove(true).await;
             let server = support::server();
             let storage = &server.player_data_storage;
-            storage.handle_player_leave(server, &leaving).unwrap();
+            storage.handle_player_leave(server, &leaving).await.unwrap();
         });
     })
     .join()

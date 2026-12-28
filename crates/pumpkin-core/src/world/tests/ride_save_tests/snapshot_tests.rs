@@ -696,36 +696,97 @@ async fn two_boats_that_ride_each_other_have_one_copy_each() -> TestResult {
     Ok(())
 }
 
-/// A proxy waits 10 s for the unregister of a leave. A tick that does not end delays all jobs of the
-/// leave together.
+/// A player leaves during a tick that takes longer than 3 s, and the tick still moves a stack of it.
+/// The leave has the state of the end of the tick. Until then the account cannot join again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leave_does_not_wait_for_a_stuck_tick() -> TestResult {
+async fn a_leave_waits_for_a_late_tick() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
-    let boat = board_boat(&world, &player);
-    let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
-    let (release, stuck) = std::sync::mpsc::channel::<()>();
+    let uuid = board_boat(&world, &player).get_entity().entity_uuid;
+    let id = player.gameprofile.id;
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    server.save_all().await?;
+    let online = server.online_profiles.claim(id).ok_or("no claim")?;
+    let (end, ends) = std::sync::mpsc::channel::<()>();
     let (started, ready) = std::sync::mpsc::channel();
     let ticker = {
-        let server = server.clone();
+        let (server, player) = (server.clone(), player.clone());
         std::thread::spawn(move || {
             let _serves = server.saves.start_serving(server.simulation_pool.clone());
+            let tick = server.saves.tick();
             started.send(()).unwrap();
-            let _ = stuck.recv();
+            let _ = ends.recv();
+            let taken = player.inventory().remove_stack(0).item_count;
+            server.saves.serve();
+            drop(tick);
+            taken
         })
     };
     ready.recv()?;
-    let start = Instant::now();
-    leave(&server, &player).await;
-    let time = start.elapsed();
-    let copies = copies_after_a_crash(&folder, id, uuid).await?;
-    drop(release);
-    ticker.join().unwrap();
+    let leaving = {
+        let (server, player) = (server.clone(), player.clone());
+        tokio::spawn(async move {
+            leave(&server, &player).await;
+            drop(online);
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let waits = !leaving.is_finished();
+    let (client, profile) = (player.client.clone(), player.gameprofile.clone());
+    let joined = server.add_player(client, profile, None).is_some();
+    drop(end);
+    leaving.await?;
+    let taken = ticker.join().unwrap();
     server.save_all().await?;
-    let saved = copies_after_a_crash(&folder, id, uuid).await?;
+    let copies = copies_after_a_crash(&folder, id, uuid).await?;
+    let file = server
+        .player_data_storage
+        .load_data(&id)?
+        .ok_or("no file")?;
     server.shutdown().await;
-    assert_eq!([copies, saved], [(0, 0), (1, 0)], "(file, chunk)");
-    assert!(time < Duration::from_secs(8), "the leave took {time:?}");
+    assert_eq!(
+        (waits, joined),
+        (true, false),
+        "(waits, joined) in the tick"
+    );
+    assert_eq!(copies, (1, 0), "(file, chunk)");
+    assert!(!format!("{file:?}").contains("diamond"), "{taken} taken");
+    Ok(())
+}
+
+/// A handler inside a tick ends the session of a player: the tick cannot wait for its own end. The
+/// state of the player waits all the same, and the next save has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_inside_a_tick_is_in_the_next_save() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+    let id = player.gameprofile.id;
+    server.save_all().await?;
+    player.get_entity().set_pos(POS);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _runtime = server.runtime.enter();
+            let _serves = server.saves.start_serving(server.simulation_pool.clone());
+            let tick = server.saves.tick();
+            server.runtime.block_on(leave(&server, &player));
+            assert!(!server.saves.has_waiting_job());
+            server.saves.serve();
+            drop(tick);
+        });
+    });
+    server.save_all().await?;
+    let copies = copies_after_a_crash(&folder, id, Uuid::nil()).await?;
+    let file = server
+        .player_data_storage
+        .load_data(&id)?
+        .ok_or("no file")?;
+    server.shutdown().await;
+    let x = file
+        .get_list("Pos")
+        .and_then(|pos| pos.first()?.extract_double());
+    assert_eq!((copies, x), ((0, 0), Some(POS.x)));
     Ok(())
 }
 
@@ -819,7 +880,9 @@ async fn a_closing_world_does_not_tick() -> TestResult {
 async fn a_leave_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> TestResult {
     let (_folder, server, _world) = started(&[HERE]).await?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ticker = ticker_of(&server, &stop, |_| {});
+    let ticker = ticker_of(&server, &stop, |server| {
+        server.run_alone_blocking(|| server.saves.serve());
+    });
     let leave = || {
         let saves = server.saves.clone();
         Box::pin(async move {
@@ -829,29 +892,31 @@ async fn a_leave_of_another_plugin_waits_while_the_tick_waits_for_a_handler() ->
         })
     };
     let guest = Arc::new(Guest::default());
-    let of_guest = InGuestCall::new(guest.clone(), leave());
-    let (of_guest, of_server) = (
-        server.runtime.spawn(of_guest),
-        server.runtime.spawn(leave()),
-    );
-    std::thread::scope(|scope| {
+    let (runs, command) = std::sync::mpsc::channel();
+    let leaves = std::thread::scope(|scope| {
         scope.spawn(|| {
             server.run_alone_blocking(|| {
+                runs.send(()).unwrap();
                 std::thread::sleep(PAUSE);
                 let _wait = PluginWait::start();
                 std::thread::sleep(PAUSE);
             });
         });
+        command.recv().unwrap();
+        let of_guest = InGuestCall::new(guest.clone(), leave());
+        [
+            server.runtime.spawn(of_guest),
+            server.runtime.spawn(leave()),
+        ]
     });
-    let times = [of_guest.await?, of_server.await?];
+    let mut times = Vec::new();
+    for leave in leaves {
+        times.push(leave.await?);
+    }
     stop.store(true, std::sync::atomic::Ordering::Release);
     ticker.join().unwrap();
     server.shutdown().await;
-    // No tick ends here, so both wait until a tick counts as stuck.
-    assert!(
-        times.iter().all(|time| *time > Duration::from_secs(2)),
-        "{times:?}"
-    );
+    assert!(times.iter().all(|time| *time > PAUSE), "{times:?}");
     assert_eq!(guest.gave_way.load(std::sync::atomic::Ordering::Relaxed), 1);
     Ok(())
 }

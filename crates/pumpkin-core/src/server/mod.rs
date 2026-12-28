@@ -2001,6 +2001,7 @@ impl Server {
     }
 
     fn tick_inside_gate(self: &Arc<Self>) {
+        let _tick = self.saves.tick();
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();

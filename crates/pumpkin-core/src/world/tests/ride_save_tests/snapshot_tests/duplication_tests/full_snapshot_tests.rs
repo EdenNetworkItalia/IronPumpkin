@@ -111,8 +111,8 @@ async fn the_retry_of_an_entity_chunk_writes_no_later_moment() -> TestResult {
     Ok(())
 }
 
-/// A tick that takes longer than 3 s goes on while an unload runs beside it. The tick takes a part of
-/// a stack between the read of the stack and its removal from the world.
+/// A tick that takes longer than 3 s takes a part of a stack. An unload that ran beside it would read
+/// the stack before that and remove it from the world after it, so the unload waits for the tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unload_beside_a_long_tick_does_not_copy_a_stack() -> TestResult {
     let (_folder, server, world) = started(&[HERE]).await?;
@@ -141,10 +141,8 @@ async fn an_unload_beside_a_long_tick_does_not_copy_a_stack() -> TestResult {
             // The long tick reaches the player.
             if touches.recv().is_ok() {
                 touch_entities(&world, &player);
-                touched.send(()).unwrap();
+                let _ = touched.send(());
             }
-            // It ends after the unload.
-            let _ = touches.recv();
         })
     };
     ready.recv()?;
@@ -153,16 +151,19 @@ async fn an_unload_beside_a_long_tick_does_not_copy_a_stack() -> TestResult {
         if entity.entity_uuid == last
             && let Some(touch) = once.take()
         {
-            touch.send(()).unwrap();
+            let _ = touch.send(());
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
     })));
-    server
-        .saves
-        .unload(&world, std::iter::once(HERE).collect())
-        .await;
+    let unload = {
+        let (server, world) = (server.clone(), world.clone());
+        let chunks = std::iter::once(HERE).collect();
+        tokio::spawn(async move { server.saves.unload(&world, chunks).await })
+    };
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let _ = touch.send(());
+    unload.await?;
     fault_tests::on_write(None);
-    drop(touch);
     ticker.join().unwrap();
     let counts = (
         in_inventory(player.inventory().as_ref()),

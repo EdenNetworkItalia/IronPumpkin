@@ -106,7 +106,7 @@ fn attachments_survive_without_types_on_a_player() {
     let server = support::server();
     let storage = &server.player_data_storage;
     support::RUNTIME
-        .block_on(async { storage.handle_player_leave(server, &player) })
+        .block_on(storage.handle_player_leave(server, &player))
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
     let data = support::server()

@@ -130,7 +130,6 @@ impl Drop for InsideMark {
 struct Ticker {
     thread: std::thread::ThreadId,
     pool: Arc<rayon::ThreadPool>,
-    served: Instant,
 }
 
 impl Ticker {
@@ -146,12 +145,25 @@ struct Jobs {
     waiting: Vec<Slot>,
 }
 
+/// The time of a tick, see [`Saves::tick`].
+pub struct TickMark<'a>(&'a Saves);
+
+impl Drop for TickMark<'_> {
+    fn drop(&mut self) {
+        self.0.ticks.store(false, Ordering::Release);
+    }
+}
+
 /// The snapshots of a server: when they run, and the order of their writes. A world without a
 /// server has its own.
 #[derive(Default)]
 pub struct Saves {
     pub(crate) gate: Arc<TickGate>,
     jobs: Mutex<Jobs>,
+    /// Whether a tick runs. A command that holds the gate is no tick.
+    ticks: AtomicBool,
+    /// Whether the log says that this tick makes a leave or an unload wait.
+    late: AtomicBool,
     /// Held by each pass, so no pass sees another one half done.
     pass: Mutex<()>,
     /// Held while an entity is in the lists of two worlds or of none.
@@ -211,7 +223,6 @@ impl Saves {
         lock(&self.jobs).ticker = Some(Ticker {
             thread: std::thread::current().id(),
             pool,
-            served: Instant::now(),
         });
         ServesJobs(self.clone())
     }
@@ -220,13 +231,13 @@ impl Saves {
     pub(crate) fn serve(&self) {
         let (mut waiting, parallel) = {
             let mut jobs = lock(&self.jobs);
-            let Some(ticker) = &mut jobs.ticker else {
+            let Some(ticker) = &jobs.ticker else {
                 return;
             };
-            ticker.served = Instant::now();
             let parallel = ticker.pool.current_thread_index().is_some();
             (std::mem::take(&mut jobs.waiting), parallel)
         };
+        self.late.store(false, Ordering::Release);
         // A handler inside a step can wait for the end of this tick, so the tick does not wait for the
         // step.
         waiting.retain(|job| !self.run(job, parallel, false));
@@ -243,10 +254,17 @@ impl Saves {
             || ticker(&lock(&self.jobs))
     }
 
-    /// Runs `job` at the end of the tick, and at once when no ticker runs or when a command or a
-    /// handler inside the tick calls it. A tick that does not end delays the job for
-    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job fires
-    /// no event, waits for nothing, and changes only the memory.
+    /// Marks the time of a tick: no pass runs in the middle of it.
+    pub(crate) fn tick(&self) -> TickMark<'_> {
+        self.ticks.store(true, Ordering::Release);
+        TickMark(self)
+    }
+
+    /// Runs `job` at the end of the tick, however long the tick takes, and at once when no ticker
+    /// runs or when a command calls it. In the middle of a tick, a stack can be on its way between
+    /// two places, or change after the job read it. `Err` when the caller is a part of the tick: the
+    /// tick would wait for it, so the job does not run. The argument tells whether the job may use
+    /// the simulation pool. The job fires no event, waits for nothing, and changes only the memory.
     pub(super) async fn at_tick_point<R: Send + 'static>(
         &self,
         job: impl FnOnce(bool) -> R + Send + 'static,
@@ -255,7 +273,7 @@ impl Saves {
         let (job, mut result) = slot(false, job);
         let failed = |_| "The snapshot failed".to_owned();
         let mut inside = None;
-        if let Some(deadline) = self.wait_for_tick(&job) {
+        if self.queue_job(&job) {
             // A handler that a Wasm guest runs calls from another thread than the one that waits
             // for it.
             let of_handler = async {
@@ -264,11 +282,20 @@ impl Saves {
                     None => std::future::pending().await,
                 }
             };
-            let stuck = async {
-                if let Some(guest) = guest_call::current() {
-                    guest.give_way();
+            // The tick can need a handler of the guest that waits here.
+            if !self.gate.waits_for_guest()
+                && let Some(guest) = guest_call::current()
+            {
+                guest.give_way();
+            }
+            let late = async {
+                tokio::time::sleep(STUCK_TICK).await;
+                if !self.late.swap(true, Ordering::AcqRel) {
+                    warn!(
+                        "The tick has not ended for {STUCK_TICK:?}. The leaves and unloads wait for its end"
+                    );
                 }
-                tokio::time::sleep_until(deadline.into()).await;
+                std::future::pending::<std::convert::Infallible>().await
             };
             tokio::select! {
                 biased;
@@ -280,26 +307,38 @@ impl Saves {
                         return Err(error.to_string());
                     },
                 },
-                () = stuck => {
-                    warn!("The tick has not ended for {STUCK_TICK:?}, a leave or an unload runs beside it");
-                }
+                never = late => match never {},
             }
+        }
+        if self.is_in_tick() {
+            return if lock(&job.job).take().is_some() {
+                Err(IN_TICK.to_owned())
+            } else {
+                result.await.map_err(failed)
+            };
         }
         self.run(&job, false, true);
         drop(inside);
         result.await.map_err(failed)
     }
 
-    /// Queues the job for the ticker. `None` when it cannot wait for the ticker.
-    fn wait_for_tick(&self, job: &Slot) -> Option<Instant> {
+    /// Queues the job for the ticker. `false` when no ticker runs, or when the caller is a part of a
+    /// tick or of a command.
+    fn queue_job(&self, job: &Slot) -> bool {
         let mut jobs = lock(&self.jobs);
-        let ticker = jobs.ticker.as_ref()?;
-        let deadline = ticker.served + STUCK_TICK;
-        if self.gate.is_inside() || ticker.is_current() || deadline <= Instant::now() {
-            return None;
+        let waits = jobs
+            .ticker
+            .as_ref()
+            .is_some_and(|ticker| !self.gate.is_inside() && !ticker.is_current());
+        if waits {
+            jobs.waiting.push(job.clone());
         }
-        jobs.waiting.push(job.clone());
-        Some(deadline)
+        waits
+    }
+
+    /// Whether a ticker runs, and it is in the middle of a tick.
+    fn is_in_tick(&self) -> bool {
+        self.ticks.load(Ordering::Acquire) && lock(&self.jobs).ticker.is_some()
     }
 
     /// Runs the snapshot of a save at the end of the tick, and at once when no ticker runs: in the
@@ -499,29 +538,44 @@ impl Saves {
         (!taken.is_empty()).then_some(taken)
     }
 
-    /// `PlayerList.remove` for a player that is out of the world: its state waits for the next save,
-    /// and a join before it takes the state from here.
-    pub(crate) fn park(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
-        self.between_passes(|| {
-            let storage = server_storage(server);
-            let PlayerPart {
-                data,
-                root_vehicle,
-                ride,
-                ..
-            } = self
-                .forest_of_ride(server, player)
-                .player_part(player, storage);
-            // The last state stays.
-            let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
-            if let Some(root_vehicle) = root_vehicle {
-                data.put_compound("RootVehicle", root_vehicle);
-            }
-            let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
-            server.player_data_storage.park(left);
-            self.asked.store(true, Ordering::Release);
-            Ok(())
-        })
+    /// `PlayerList.remove` for a player that is out of the world: at the end of the tick, its state
+    /// starts to wait for the next save, and a join before it takes the state from here.
+    pub(crate) async fn park(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+    ) -> Result<(), String> {
+        self.asked.store(true, Ordering::Release);
+        let (saves, server, player) = (self.clone(), server.clone(), player.clone());
+        self.at_tick_point(move |_| saves.park_in_pass(&server, &player))
+            .await
+            // Inside a tick, the next save finds the player.
+            .unwrap_or(Ok(()))
+    }
+
+    /// The pass of [`Self::park`]. It does nothing when a save has parked the player already.
+    fn park_in_pass(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
+        if !server.player_data_storage.is_parting(player) {
+            return Ok(());
+        }
+        let storage = server_storage(server);
+        let PlayerPart {
+            data,
+            root_vehicle,
+            ride,
+            ..
+        } = self
+            .forest_of_ride(server, player)
+            .player_part(player, storage);
+        // The last state stays.
+        let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
+        if let Some(root_vehicle) = root_vehicle {
+            data.put_compound("RootVehicle", root_vehicle);
+        }
+        let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
+        server.player_data_storage.park(left);
+        self.asked.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Takes the entities of the chunks out of the world, and returns them once the chunks in memory

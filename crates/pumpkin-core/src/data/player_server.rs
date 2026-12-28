@@ -19,9 +19,17 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     /// The entities of the ride in each file.
     file_rides: Arc<FileRides>,
-    /// The players from their join until their state waits in `left`, also between two worlds.
-    present: Mutex<Vec<Arc<Player>>>,
+    sessions: Mutex<Sessions>,
     left: Mutex<FxHashMap<Uuid, Arc<LeftPlayer>>>,
+}
+
+/// The players whose state no file and no [`LeftPlayer`] has.
+#[derive(Default)]
+struct Sessions {
+    /// From their join until their leave, also between two worlds.
+    present: Vec<Arc<Player>>,
+    /// Out of the world. Their state waits for the end of the tick.
+    parting: Vec<Arc<Player>>,
 }
 
 /// The state of a player since its leave. It waits until a save has written it, and a join before
@@ -106,14 +114,18 @@ impl ServerPlayerData {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             file_rides: Arc::default(),
-            present: Mutex::default(),
+            sessions: Mutex::default(),
             left: Mutex::default(),
         }
     }
 
-    /// Ends the leave of a player that is out of its world: its screens close, and its state waits
-    /// for the next save.
-    pub fn handle_player_leave(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
+    /// Ends the leave of a player that is out of its world: its screens close, and from the end of
+    /// the tick on its state waits for the next save. A save before that finds the player here.
+    pub async fn handle_player_leave(
+        &self,
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+    ) -> Result<(), String> {
         server.saves.step(|| {
             player
                 .player_screen_handler
@@ -123,7 +135,8 @@ impl ServerPlayerData {
             player.on_handled_screen_closed();
         });
         if player.client.should_persist_player_data() && self.storage.is_save_enabled() {
-            server.saves.park(server, player)?;
+            self.part(player);
+            server.saves.park(server, player).await?;
         }
         Ok(())
     }
@@ -150,20 +163,33 @@ impl ServerPlayerData {
 
     /// The player is in a world for the first time: from now on the saves write it.
     pub(crate) fn enter(&self, player: &Arc<Player>) {
-        let mut present = lock(&self.present);
+        let present = &mut lock(&self.sessions).present;
         if !present.iter().any(|other| Arc::ptr_eq(other, player)) {
             present.push(player.clone());
         }
     }
 
+    fn part(&self, player: &Arc<Player>) {
+        let mut sessions = lock(&self.sessions);
+        sessions.present.retain(|other| !Arc::ptr_eq(other, player));
+        sessions.parting.push(player.clone());
+    }
+
+    pub(crate) fn is_parting(&self, player: &Arc<Player>) -> bool {
+        let parting = &lock(&self.sessions).parting;
+        parting.iter().any(|other| Arc::ptr_eq(other, player))
+    }
+
     pub(crate) fn leave(&self, player: &Player) {
-        lock(&self.present).retain(|other| !std::ptr::eq(other.as_ref(), player));
+        let present = &mut lock(&self.sessions).present;
+        present.retain(|other| !std::ptr::eq(other.as_ref(), player));
     }
 
     /// Called in a pass, so a save sees the player once.
     pub(crate) fn park(&self, state: LeftPlayer) {
-        self.leave(&state.player);
         let id = state.player.gameprofile.id;
+        let parting = &mut lock(&self.sessions).parting;
+        parting.retain(|other| !Arc::ptr_eq(other, &state.player));
         lock(&self.left).insert(id, Arc::new(state));
     }
 
@@ -173,7 +199,10 @@ impl ServerPlayerData {
         server: &Server,
     ) -> (Vec<Arc<Player>>, Vec<Arc<LeftPlayer>>) {
         let left: Vec<_> = lock(&self.left).values().cloned().collect();
-        let mut live = lock(&self.present).clone();
+        let mut live = {
+            let sessions = lock(&self.sessions);
+            [sessions.present.as_slice(), &sessions.parting].concat()
+        };
         for player in server.get_all_players() {
             if !live.iter().any(|other| Arc::ptr_eq(other, &player)) {
                 live.push(player);

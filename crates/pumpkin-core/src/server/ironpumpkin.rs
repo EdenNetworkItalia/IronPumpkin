@@ -1,6 +1,6 @@
 use super::{
     DisconnectReason, Duration, MAX_TICKS_BEFORE_LOGIN, Server, TextComponent,
-    duplicate_login_disconnect_message, translation,
+    duplicate_login_disconnect_message,
 };
 
 impl Server {
@@ -24,11 +24,11 @@ impl Server {
                 player.kick(DisconnectReason::LoggedInOtherLocation, &message);
             })
             .await;
+        // The state of the last session is not ready before the end of the tick.
         (!released).then(|| {
-            TextComponent::translate_cross(
-                translation::java::MULTIPLAYER_DISCONNECT_SLOW_LOGIN,
-                translation::bedrock::DISCONNECTIONSCREEN_TIMEOUT,
-                [],
+            TextComponent::text(
+                "Your last session on this server has not ended yet, because the server is behind. \
+                 Try again in a few minutes.",
             )
         })
     }

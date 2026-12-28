@@ -1711,6 +1711,7 @@ impl Player {
         server
             .player_data_storage
             .handle_player_leave(server, self)
+            .await
             .map_err(|e| format!("Failed to keep the player data: {e}"))
     }
 

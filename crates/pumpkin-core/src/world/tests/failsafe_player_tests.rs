@@ -202,7 +202,9 @@ async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> T
     // At its leave the state waits in memory until the file can be written.
     let before = player_files(&folder)?;
     let storage = &fixture.server.player_data_storage;
-    storage.handle_player_leave(&fixture.server, &fixture.player)?;
+    storage
+        .handle_player_leave(&fixture.server, &fixture.player)
+        .await?;
     assert!(fixture.server.save_all().await.is_err());
     assert!(player_files(&folder)? == before, "a player file changed");
     assert!(storage.load_data(&id)?.is_some());
@@ -486,7 +488,8 @@ async fn a_join_from_an_absent_dimension_is_at_the_world_spawn() -> TestResult {
     fixture
         .server
         .player_data_storage
-        .handle_player_leave(&fixture.server, &joined)?;
+        .handle_player_leave(&fixture.server, &joined)
+        .await?;
     let saved = fixture
         .server
         .player_data_storage

@@ -317,7 +317,7 @@ fn a_player_keeps_its_attachments_across_a_relog() {
     support::RUNTIME
         .block_on(async {
             let storage = &server.player_data_storage;
-            storage.handle_player_leave(server, &player)
+            storage.handle_player_leave(server, &player).await
         })
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
