@@ -7,7 +7,7 @@ use pumpkin_data::data_component_impl::{
     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
 use pumpkin_data::item_stack::{ItemStack, client_item_name};
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -19,6 +19,7 @@ pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
     pub item: Mutex<Option<ItemStack>>,
+    closed: Closed,
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
     pub dirty: AtomicBool,
@@ -56,6 +57,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         Self {
             position,
             decorations: Mutex::new(decorations),
+            closed: Closed::new(),
             item: Mutex::new(item),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
@@ -219,6 +221,7 @@ impl DecoratedPotBlockEntity {
         Self {
             position,
             decorations: Mutex::new(PotDecorationsImpl::EMPTY),
+            closed: Closed::new(),
             item: Mutex::new(None),
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
@@ -424,6 +427,10 @@ impl Inventory for DecoratedPotBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot != 0 {
             return false;
@@ -433,6 +440,9 @@ impl Inventory for DecoratedPotBlockEntity {
             .item
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.closed.is_closed() {
+            return false;
+        }
         let mut stack = guard.take().unwrap_or_else(|| ItemStack::EMPTY.clone());
         let changed = update(&mut stack);
         *guard = (!stack.is_empty()).then_some(stack);

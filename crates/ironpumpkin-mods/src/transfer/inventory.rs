@@ -32,7 +32,7 @@ use pumpkin_data::{
     potion_brewing::BREWING_RECIPES,
     tag::{self, Taggable},
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Closed, Inventory};
 use tracing::warn;
 
 use super::{
@@ -304,6 +304,14 @@ impl Journal for Slot {
                 .max_stack_size(self.inventory.as_ref())
                 .min(kind.max_stack_size().unwrap_or(u32::MAX)),
         );
+        if self.inventory.closed().is_some_and(Closed::is_closed) {
+            warn!(
+                "transaction rollback loses {} items of slot {}: the block entity left its block",
+                (-undo).max(0),
+                self.index
+            );
+            return;
+        }
         change_slot(
             self.inventory.as_ref(),
             self.kind,

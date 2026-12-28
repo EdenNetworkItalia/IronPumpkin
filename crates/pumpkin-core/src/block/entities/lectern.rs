@@ -12,11 +12,12 @@ use std::{
 
 use crate::block::entities::BlockEntity;
 use crate::world::World;
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 
 pub struct LecternBlockEntity {
     pub position: BlockPos,
     pub book: Arc<Mutex<ItemStack>>,
+    closed: Closed,
     pub page: AtomicUsize,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
@@ -50,6 +51,7 @@ impl BlockEntity for LecternBlockEntity {
         Self {
             position,
             book,
+            closed: Closed::default(),
             page: AtomicUsize::new(page),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -129,6 +131,7 @@ impl LecternBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: Closed::default(),
             book: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
             page: AtomicUsize::new(0),
             dirty: AtomicBool::new(false),
@@ -238,6 +241,10 @@ impl Inventory for LecternBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot != 0 {
             return false;
@@ -247,7 +254,7 @@ impl Inventory for LecternBlockEntity {
             .book
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !update(&mut book) {
+        if self.closed.is_closed() || !update(&mut book) {
             return false;
         }
         drop(book);

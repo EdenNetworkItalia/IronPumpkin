@@ -8,6 +8,8 @@ use std::{
     sync::Arc,
 };
 
+use super::Closed;
+
 pub trait Inventory: Send + Sync + Clearable {
     fn size(&self) -> usize;
 
@@ -38,6 +40,11 @@ pub trait Inventory: Send + Sync + Clearable {
             self.set_stack(slot, stack);
         }
         changed
+    }
+
+    /// The mark of a block entity that left its block: [`Self::update_stack`] refuses each change.
+    fn closed(&self) -> Option<&Closed> {
+        None
     }
 
     fn on_open(&self) {}

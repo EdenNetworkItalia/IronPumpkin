@@ -15,7 +15,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -36,6 +36,7 @@ const TRANSFER_COOLDOWN_TAG: &str = "TransferCooldown";
 pub struct HopperBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub cooldown_time: AtomicI32,
@@ -81,6 +82,7 @@ impl BlockEntity for HopperBlockEntity {
     {
         let mut hopper = Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -231,6 +233,7 @@ impl HopperBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -600,20 +603,22 @@ impl HopperBlockEntity {
         let direction = to_direction(facing);
         let opposite_dir = direction.opposite();
         let target_pos = self.position.offset(direction.to_offset());
-        let target_state = world.get_block_and_state(&target_pos);
         let center = target_pos.to_centered_f64();
-        let container = match Self::container_or_handler_at(
-            world,
-            &target_pos,
-            opposite_dir,
-            target_state,
-            center.x,
-            center.y,
-            center.z,
-        ) {
+        let find_target = || {
+            Self::container_or_handler_at(
+                world,
+                &target_pos,
+                opposite_dir,
+                world.get_block_and_state(&target_pos),
+                center.x,
+                center.y,
+                center.z,
+            )
+        };
+        let mut container = match find_target() {
             Some(ContainerOrHandler::Container(container)) => container,
             Some(ContainerOrHandler::Handler(handler)) => {
-                return self.insert_into_handler(world, &target_pos, handler.as_ref());
+                return self.insert_into_handler(world, &target_pos, opposite_dir, handler);
             }
             None => return false,
         };
@@ -625,7 +630,9 @@ impl HopperBlockEntity {
             if item.is_empty() {
                 continue;
             }
+            let mut is_fired = false;
             if world.cancelled_by_plugin(|| {
+                is_fired = true;
                 InventoryMoveItemEvent::new(
                     world.clone(),
                     self.position,
@@ -635,6 +642,13 @@ impl HopperBlockEntity {
                 )
             }) {
                 continue;
+            }
+            // A handler can give the target another block entity.
+            if is_fired {
+                let Some(ContainerOrHandler::Container(found)) = find_target() else {
+                    return false;
+                };
+                container = found;
             }
             // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
             let Some(one_item) = Self::take_one(self, slot, &item) else {
@@ -704,6 +718,9 @@ impl HopperBlockEntity {
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
             let mut items = hopper.write_items();
             let was_empty = items.iter().all(ItemStack::is_empty);
+            if hopper.closed.is_closed() {
+                return;
+            }
             let Some(dst) = items.get_mut(slot) else {
                 return;
             };
@@ -818,8 +835,12 @@ impl Inventory for HopperBlockEntity {
         }
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.closed.update(&self.items, slot, update)
     }
 
     fn mark_dirty(&self) {

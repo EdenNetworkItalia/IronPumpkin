@@ -1,4 +1,5 @@
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::Closed;
 use pumpkin_inventory::Inventory;
 
 use std::{
@@ -35,6 +36,7 @@ pub struct BlastingFurnaceBlockEntity {
     pub speed_multiplier: AtomicU32,
 
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
 
     /// Tracks recipes used for XP calculation (vanilla `RecipesUsed` NBT format)
     /// Maps result item ID -> craft count
@@ -54,6 +56,7 @@ impl BlastingFurnaceBlockEntity {
             position,
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             cooking_total_time: AtomicU16::new(0),
             cooking_time_spent: AtomicU16::new(0),

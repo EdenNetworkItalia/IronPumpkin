@@ -8294,6 +8294,10 @@ impl World {
                                 }
                                 Some(entity)
                             });
+                            // Before the loot: a hopper that still holds it keeps its item.
+                            if let Some(entity) = &outgoing_entity {
+                                entity.clone().close();
+                            }
                             self.custom_block_entity_data.remove(position);
                         }
                         true
@@ -10502,6 +10506,7 @@ impl World {
             crate::plugin::capabilities::invalidate_block(self, block_pos);
         }
         if let Some(entity) = detached {
+            entity.clone().close();
             entity.set_removed(self);
         }
         self.moving_blocks.untrack(block_pos);

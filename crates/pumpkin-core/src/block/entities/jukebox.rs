@@ -25,7 +25,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 
 const RECORD_ITEM_NBT_KEY: &str = "RecordItem";
 const TICKS_SINCE_SONG_STARTED_NBT_KEY: &str = "ticks_since_song_started";
@@ -85,6 +85,7 @@ pub struct JukeboxBlockEntity {
     world: OnceLock<Weak<World>>,
     /// The record item stored in the jukebox (`RecordItem` in NBT)
     item: Mutex<ItemStack>,
+    closed: Closed,
     song_player: Mutex<SongPlayer>,
     playlist_position: AtomicCell<Option<i32>>,
     /// The effects of the item changes, in storage order. One drainer applies them with no lock
@@ -130,6 +131,7 @@ impl BlockEntity for JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            closed: Closed::default(),
             item: Mutex::new(item),
             song_player: Mutex::new(song_player),
             playlist_position: AtomicCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
@@ -262,6 +264,7 @@ impl JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            closed: Closed::default(),
             item: Mutex::new(ItemStack::EMPTY.clone()),
             song_player: Mutex::new(SongPlayer::default()),
             playlist_position: AtomicCell::new(None),
@@ -319,10 +322,12 @@ impl JukeboxBlockEntity {
         self.replace_the_item(world, stack);
     }
 
-    /// Puts a record in an empty jukebox. `false` when it holds one.
+    /// Puts a record in an empty jukebox. `false` when it holds one, or left its block.
     pub fn insert_the_item(&self, world: &Arc<World>, stack: ItemStack) -> bool {
-        self.change_the_item(world, stack, ItemStack::is_empty)
-            .is_some()
+        self.change_the_item(world, stack, |held| {
+            held.is_empty() && !self.closed.is_closed()
+        })
+        .is_some()
     }
 
     fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
@@ -712,6 +717,10 @@ impl Inventory for JukeboxBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     /// The default reads the item, then sets it: a hopper and a player could both take the record.
     /// This one updates the item under its lock and queues the change of vanilla `setTheItem`.
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
@@ -724,7 +733,7 @@ impl Inventory for JukeboxBlockEntity {
                 .item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let updated = update(&mut item);
+            let updated = !self.closed.is_closed() && update(&mut item);
             if updated && world.is_some() {
                 self.queue_change(ItemChange {
                     inserted: !item.is_empty(),

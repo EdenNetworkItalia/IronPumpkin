@@ -1,11 +1,13 @@
 use pumpkin_data::item_stack::ItemStack;
 use std::sync::RwLock;
 
+mod closed;
 #[expect(clippy::module_inception)]
 mod inventory;
 mod simple_inventory;
 mod unread_slots;
 
+pub use closed::Closed;
 pub use inventory::*;
 pub use simple_inventory::*;
 pub use unread_slots::{UnreadSlots, read_slot_list};

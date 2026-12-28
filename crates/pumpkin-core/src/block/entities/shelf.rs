@@ -2,7 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots, sync_write_items_to_nbt};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots, sync_write_items_to_nbt};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 pub struct ShelfBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub align_items_to_bottom: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
@@ -40,6 +41,7 @@ impl BlockEntity for ShelfBlockEntity {
         let align_items_to_bottom = nbt.get_bool("align_items_to_bottom").unwrap_or(false);
         let mut shelf = Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(align_items_to_bottom),
             dirty: AtomicBool::new(false),
@@ -149,6 +151,7 @@ impl ShelfBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             align_items_to_bottom: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
@@ -244,8 +247,12 @@ impl Inventory for ShelfBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.closed.update(&self.items, slot, update)
     }
 
     fn mark_dirty(&self) {

@@ -18,12 +18,13 @@ use crate::{
     block::entities::BlockEntity,
     world::{BlockFlags, World},
 };
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots, sync_write_items_to_nbt};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots, sync_write_items_to_nbt};
 
 pub struct ChiseledBookshelfBlockEntity {
     pub position: BlockPos,
     world: std::sync::OnceLock<std::sync::Weak<World>>,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub last_interacted_slot: AtomicI8,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
@@ -48,6 +49,7 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
         let mut bookshelf = Self {
             position,
             world: std::sync::OnceLock::new(),
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
@@ -163,6 +165,7 @@ impl ChiseledBookshelfBlockEntity {
         Self {
             position,
             world: std::sync::OnceLock::new(),
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI8::new(-1),
             dirty: AtomicBool::new(false),
@@ -362,8 +365,12 @@ impl Inventory for ChiseledBookshelfBlockEntity {
         })
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
+        let changed = self.closed.update(&self.items, slot, update);
         // The lock is released, like `set_stack` the block state follows the slot.
         if changed {
             self.sync_state_if_attached(slot);
