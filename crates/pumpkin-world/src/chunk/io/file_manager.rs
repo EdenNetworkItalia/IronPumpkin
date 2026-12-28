@@ -963,26 +963,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
         let mut entries = self.entries();
         entries.retain(|entry| all || regions.contains(&entry.region));
+        // The first error stays the same while the same files do not write.
+        entries.sort_unstable_by_key(|entry| (entry.region.x, entry.region.y));
         let saves = entries
             .iter()
             .map(|entry| entry.save_pending(self.config.clone()));
         let saved = join_all(saves).await;
-        for (entry, saved) in entries.iter().zip(&saved) {
-            if saved.is_ok() {
-                entry.logged().region = None;
-            }
-        }
-        let saved = saved.into_iter().find(Result::is_err);
-        let flushed = run_io(move || {
+        run_io(move || {
             // Each entry flushes, also after an error.
-            let flushes = entries.iter().map(|entry| entry.flush(true, false));
-            flushes.fold(Ok(()), std::io::Result::and)
+            let flushes = entries.iter().zip(&saved).map(|(entry, saved)| {
+                let flushed = entry.flush(true, false);
+                if saved.is_ok() && flushed.is_ok() {
+                    entry.logged().region = None;
+                }
+                flushed
+            });
+            let flushed = flushes.fold(Ok(()), std::io::Result::and);
+            let saved = saved.into_iter().find(Result::is_err);
+            saved
+                .unwrap_or(Ok(()))
+                .and(flushed.map_err(ChunkWritingError::IoError))
         })
         .await
-        .unwrap_or_else(|err| Err(std::io::Error::other(err)));
-        saved
-            .unwrap_or(Ok(()))
-            .and(flushed.map_err(ChunkWritingError::IoError))
+        .unwrap_or_else(|err| Err(ChunkWritingError::IoError(std::io::Error::other(err))))
     }
 
     async fn flush_entries(
@@ -997,7 +1000,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
                 Err(err) => {
-                    error!("Failed writing region file: {err}");
+                    entry.log_region_error(format!("its changes are not on the disk: {err}"));
                     false
                 }
             });
@@ -1494,6 +1497,38 @@ mod tests {
         manager.flush_due().await;
         assert!(manager.entries().is_empty());
         assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
+    }
+
+    /// The flush of each second finds a region that does not write again and again. The region
+    /// remembers its error until a save has written it, so the log has it once.
+    #[tokio::test]
+    async fn a_region_that_does_not_write_keeps_its_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
+        manager.entry(pos, path.clone()).open().await.unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let chunks = vec![(pos, Arc::new(entity_chunk(0)))];
+        assert!(manager.save_chunks(&folder, chunks).await.is_err());
+
+        let entry = manager.entries().remove(0);
+        let logged = || entry.logged().region.clone();
+        manager.flush_due().await;
+        let first = logged();
+        assert!(first.is_some());
+        for _ in 0..2 {
+            assert!(manager.sync_regions(&[], true).await.is_err());
+            assert_eq!(logged(), first);
+            manager.flush_due().await;
+            assert_eq!(logged(), first);
+        }
+
+        std::fs::remove_dir(&path).unwrap();
+        manager.sync_regions(&[], true).await.unwrap();
+        assert_eq!(logged(), None);
     }
 
     #[tokio::test]
