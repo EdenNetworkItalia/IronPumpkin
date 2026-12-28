@@ -265,6 +265,15 @@ fn everywhere(players: &[Arc<Player>], item: &Item) -> u32 {
     on_ground(item) + players.iter().map(|p| held_by(p, item)).sum::<u32>()
 }
 
+/// Starts the short side of a race later in some rounds: a slot empties in less than a microsecond
+/// and a use takes tens, so with equal starts the use hardly ever wins.
+fn spread_start(round: u32) {
+    let start = Instant::now() + Duration::from_micros(u64::from(round % 16) * 20);
+    while Instant::now() < start {
+        std::hint::spin_loop();
+    }
+}
+
 /// Runs `action` for both players at the same time.
 fn race(players: &[Arc<Player>; 2], action: impl Fn(&Arc<Player>) + Sync) {
     let start = Barrier::new(2);
@@ -2111,7 +2120,7 @@ fn a_map_taken_during_its_use_is_drawn_or_taken() {
     let players = two_players(pos);
     let owner = &players[0];
     let (mut wrong, mut drawn) = (Vec::new(), 0);
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         clear_ground();
         owner.inventory().clear();
         owner.inventory().set_selected_slot(0);
@@ -2124,6 +2133,7 @@ fn a_map_taken_during_its_use_is_drawn_or_taken() {
                     .item_registry
                     .on_use(&map, player, Hand::Right);
             } else {
+                spread_start(round);
                 *taken.lock().unwrap() = owner.inventory().remove_stack(0);
             }
         });
@@ -2605,7 +2615,7 @@ fn a_key_taken_during_its_use_opens_no_vault() {
     props.vault_state = VaultState::Active;
     let vault = props.to_state_id(&Block::VAULT);
     let (mut opened, mut wrong) = (0, Vec::new());
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         clear_ground();
         set(pos, Block::AIR.default_state.id);
         set(pos, vault);
@@ -2619,6 +2629,7 @@ fn a_key_taken_during_its_use_opens_no_vault() {
             if Arc::ptr_eq(player, owner) {
                 use_block(player, pos);
             } else {
+                spread_start(round);
                 let key = owner.inventory().remove_stack(0);
                 *taken.lock().unwrap() = matching(&key, &Item::TRIAL_KEY);
             }
