@@ -410,6 +410,7 @@ impl Saves {
         let _pass = lock(&self.pass);
         if catch_unwind(AssertUnwindSafe(|| job(parallel))).is_err() {
             error!("A snapshot panicked, so its save failed");
+            self.asked.store(true, Ordering::Release);
         }
         true
     }
@@ -455,7 +456,7 @@ impl Saves {
         }
     }
 
-    /// Whether a player that left or an unloaded chunk waits for a save.
+    /// Whether a player that left, an unloaded chunk or a part of a failed save waits for a save.
     pub(crate) fn is_asked(&self) -> bool {
         self.asked.load(Ordering::Acquire)
     }
@@ -800,7 +801,14 @@ impl Saves {
             };
             let players = snapshot.saved_players.take();
             let is_save = snapshot.is_save;
-            let outcome = snapshot.write().await;
+            let written = AssertUnwindSafe(snapshot.write()).catch_unwind().await;
+            let outcome = written.unwrap_or_else(|_| {
+                error!("The write of a snapshot panicked");
+                Outcome::failed()
+            });
+            if outcome.result().is_err() {
+                saves.asked.store(true, Ordering::Release);
+            }
             let events = players.map(|players| players.finish(&outcome));
             drop(writer);
             // A handler can save, so nothing is held.
