@@ -38,6 +38,9 @@ pub(crate) mod test_support {
         configure: impl FnOnce(&mut AdvancedConfiguration),
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
+            // The seed picks the world spawn. A random one puts the blocks of a test inside the
+            // spawn protection in some runs.
+            seed: Seed(0),
             default_level_name: folder.path().to_string_lossy().into_owned(),
             allow_nether: false,
             allow_end: false,
