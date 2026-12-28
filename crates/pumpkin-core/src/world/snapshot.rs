@@ -2326,7 +2326,7 @@ impl Saved {
         second.map_or(Self::Own, Self::Second)
     }
 
-    fn error(&self) -> Option<&String> {
+    const fn error(&self) -> Option<&String> {
         match self {
             Self::Own => None,
             Self::Second(error) | Self::Nowhere(error) => Some(error),
