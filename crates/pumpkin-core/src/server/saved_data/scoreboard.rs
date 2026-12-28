@@ -291,20 +291,22 @@ fn slot_by_name(name: &str) -> Option<ScoreboardDisplaySlot> {
 }
 
 impl ScoreboardFile {
+    pub(super) fn new(file: NbtCompound) -> Self {
+        Self {
+            file,
+            ..Self::default()
+        }
+    }
+
     /// Puts the content of the file into `scoreboard`, in the order of vanilla
     /// `ServerScoreboard.load`: objectives, scores, display slots, teams. It sends no packet:
     /// no player is there yet.
-    pub(super) fn load(file: NbtCompound, scoreboard: &mut Scoreboard) -> Self {
-        let mut saved = Self {
-            file,
-            ..Self::default()
-        };
-        saved.load_objectives(scoreboard);
-        saved.load_scores(scoreboard);
-        saved.load_slots(scoreboard);
-        saved.load_teams(scoreboard);
+    pub(super) fn load(&mut self, scoreboard: &mut Scoreboard) {
+        self.load_objectives(scoreboard);
+        self.load_scores(scoreboard);
+        self.load_slots(scoreboard);
+        self.load_teams(scoreboard);
         scoreboard.track_removals();
-        saved
     }
 
     fn entries(&self, key: &str) -> Vec<NbtTag> {

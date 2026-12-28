@@ -8,7 +8,7 @@ use crate::net::bedrock::nethernet::{test_client, test_packets};
 use crate::net::{ClientPlatform, GameProfile, PlayerConfig};
 use crate::server::Server;
 use crate::world::World;
-use crate::world::scoreboard::{NoTarget, ObjectiveCriterion};
+use crate::world::scoreboard::{NoTarget, ObjectiveCriterion, Scoreboard};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::dynamic::BlockDefinition;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
@@ -1458,9 +1458,11 @@ async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResul
         ]),
     )?;
     // Without a server: its start freezes the registry.
-    let (_, loaded) = crate::server::saved_data::load(folder.path())?;
-    assert!(loaded.scoreboard.get_objective("ore").is_none());
-    assert!(loaded.scoreboard.holds_inactive_objective("ore"));
+    let (saved_data, _) = crate::server::saved_data::load(folder.path())?;
+    let mut scoreboard = Scoreboard::default();
+    saved_data.load_scoreboard(&mut scoreboard);
+    assert!(scoreboard.get_objective("ore").is_none());
+    assert!(scoreboard.holds_inactive_objective("ore"));
 
     pumpkin_data::dynamic::register_block(BlockDefinition {
         name: "mymod:ore".to_string(),

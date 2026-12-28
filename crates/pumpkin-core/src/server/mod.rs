@@ -485,7 +485,7 @@ impl Server {
         };
 
         let (saved_data, loaded) = saved_data::load(&world_path)?;
-        let mut scoreboard = loaded.scoreboard.track_displayed_objectives();
+        let mut scoreboard = Scoreboard::default().track_displayed_objectives();
         let tracked_criteria = scoreboard.track_criteria();
         let server = Self {
             basic_config,
@@ -621,6 +621,12 @@ impl Server {
             error!("{error}");
             std::process::exit(1);
         }
+        server.saved_data.load_scoreboard(
+            &mut server
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         crate::plugin::startup::fire_about_to_start(&server).await;
 
