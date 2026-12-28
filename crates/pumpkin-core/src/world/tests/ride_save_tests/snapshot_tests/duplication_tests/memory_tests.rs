@@ -303,23 +303,12 @@ fn memory_of_a_copy(chunks: &[SyncChunk], count: usize) -> usize {
     bytes / count
 }
 
-/// Prints the memory and the write of 4096 chunks of real terrain, and then how many unloaded chunks
-/// wait for a save while players fly in straight lines with an elytra and rockets. The world of the
-/// flight is empty: it loads as fast as they fly, which real terrain does not. As a client, a player
-/// waits at the border of a chunk that is not loaded. Run it alone in an optimized build.
+/// Prints the memory and the write of 4096 chunks of real terrain. Run it alone in an optimized build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
-async fn memory_of_the_waiting_chunks_of_a_flight() -> TestResult {
-    const PLAYERS: usize = 50;
-    const VIEW: u8 = 10;
-    const BLOCKS_PER_SECOND: f64 = 33.5;
+async fn memory_and_write_of_real_terrain() -> TestResult {
     const REAL: i32 = 4096;
-    let flight = Duration::from_secs(20);
-    let level_of_view = ChunkLoading::get_level_from_view_distance(VIEW);
-    // The areas of two players do not touch.
-    let place = |player: usize, chunk: i32| Vector2::new(chunk, player as i32 * 32);
-
     let (_folder, server, world) = started(&[]).await?;
     let mut terrain = Vec::new();
     for index in 0..16 {
@@ -343,8 +332,25 @@ async fn memory_of_the_waiting_chunks_of_a_flight() -> TestResult {
         bytes / 1024,
         start.elapsed()
     );
-    drop(chunks);
     server.shutdown().await;
+    Ok(())
+}
+
+/// Prints how many unloaded chunks wait for a save while players fly in straight lines with an elytra
+/// and rockets. The world is empty: it loads as fast as they fly, which real terrain does not. As a
+/// client, a player waits at the border of a chunk that is not loaded. Run it alone in an optimized
+/// build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+#[expect(clippy::print_stdout, reason = "the measurement is the output")]
+async fn waiting_chunks_of_a_flight() -> TestResult {
+    const PLAYERS: usize = 50;
+    const VIEW: u8 = 10;
+    const BLOCKS_PER_SECOND: f64 = 33.5;
+    let flight = Duration::from_secs(20);
+    let level_of_view = ChunkLoading::get_level_from_view_distance(VIEW);
+    // The areas of two players do not touch.
+    let place = |player: usize, chunk: i32| Vector2::new(chunk, player as i32 * 32);
 
     for held in [false, true] {
         let (_folder, server, _) = started(&[]).await?;

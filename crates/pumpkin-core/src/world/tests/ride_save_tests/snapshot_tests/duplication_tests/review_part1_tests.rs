@@ -6,7 +6,7 @@ use super::*;
 use crate::plugin::api::events::player::player_change_world::PlayerChangeWorldEvent;
 use std::sync::atomic::Ordering::SeqCst;
 
-fn void_world(
+pub(super) fn void_world(
     server: &Arc<Server>,
     name: &str,
     dimension: Dimension,

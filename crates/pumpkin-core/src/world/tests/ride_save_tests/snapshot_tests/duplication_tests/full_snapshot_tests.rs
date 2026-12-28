@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
+use crate::plugin::api::events::level::entity::EntityLeaveLevelEvent;
+use crate::server::ironpumpkin::survives;
 
 /// Holds the first event until the test releases it.
 struct HoldsFirst {
@@ -48,7 +50,7 @@ impl EventRwHandler<WorldSaveEvent> for HoldsFirst {
 
 /// Puts a full folder in the place of the file of the player and of its older copy, until the
 /// result runs.
-fn block_file(
+pub(super) fn block_file(
     server: &Arc<Server>,
     player: Uuid,
 ) -> Result<impl FnOnce() -> std::io::Result<()>, std::io::Error> {
@@ -174,7 +176,8 @@ async fn an_unload_beside_a_long_tick_does_not_copy_a_stack() -> TestResult {
     Ok(())
 }
 
-/// The file of a player does not write, and the server crashes before the next save.
+/// The file of a player does not write, and the server crashes before the next save. The second place
+/// has the state of the player, so the file and the chest are both from the failed save.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_player_file_and_the_chest_have_one_moment() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
@@ -194,7 +197,7 @@ async fn a_failed_player_file_and_the_chest_have_one_moment() -> TestResult {
     .await?;
     server.shutdown().await;
     assert!(failed.is_err());
-    assert_eq!(counts, (5, 0), "(player file, chest)");
+    assert_eq!(counts, (0, 5), "(player file, chest)");
     Ok(())
 }
 
@@ -393,5 +396,183 @@ async fn a_join_waits_for_a_leave_that_a_mod_breaks() -> TestResult {
     assert_eq!(in_inventory(joined.inventory().as_ref()), 2);
     drop(online);
     server.shutdown().await;
+    Ok(())
+}
+
+/// Panics in the first event.
+struct PanicsOnce(AtomicBool);
+
+impl EventRwHandler<EntityLeaveLevelEvent> for PanicsOnce {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut EntityLeaveLevelEvent,
+    ) -> BoxFuture<'a, ()> {
+        assert!(self.0.swap(true, Ordering::Relaxed), "a mod in the leave");
+        Box::pin(async {})
+    }
+}
+
+/// The packet loop panics, and then a mod panics in the leave: the player is out of the world, and
+/// its next session has the state of the first one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_panics_leaves_with_its_state() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (first, _peer) = test_support::java_sound_recipient(&server, &world, "Unlucky")?;
+    first.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    first.inventory().set_stack(0, diamonds(2));
+    server
+        .plugin_manager
+        .register_blocking::<EntityLeaveLevelEvent, _>(
+            Arc::new(PanicsOnce(AtomicBool::new(false))),
+            EventPriority::Normal,
+            None,
+        );
+    let packets = survives(async { panic!("a packet handler") }).await;
+    assert!(packets.is_none());
+    first.end_session(&server, true).await;
+    assert!(world.players.load().is_empty());
+
+    let (second, _, online) = server
+        .add_player(first.client.clone(), first.gameprofile.clone(), None)
+        .ok_or("the player did not join")?;
+    let id = second.gameprofile.id;
+    assert_eq!(in_inventory(second.inventory().as_ref()), 2);
+    second.inventory().set_stack(0, diamonds(7));
+    server.save_all().await?;
+    let count = crashed(&folder, async |server: Arc<Server>, _| in_file(&server, id)).await?;
+    drop(online);
+    server.shutdown().await;
+    assert_eq!(count, 7);
+    Ok(())
+}
+
+/// A client that reads nothing holds its player between the change of the world and the end of the
+/// teleport. A save there has the new dimension with the new position.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_during_a_teleport_has_the_position_of_the_new_world() -> TestResult {
+    let place = Vector3::new(100.5, 70.0, 100.5);
+    let (folder, server, world) = started(&[HERE]).await?;
+    let nether = review_part1_tests::void_world(&server, "vault", Dimension::THE_NETHER)?;
+    let (player, mut peer) = test_support::java_sound_recipient(&server, &world, "Traveller")?;
+    player.get_entity().set_pos(POS);
+    let id = player.gameprofile.id;
+    // More than the connection of the test holds.
+    let client = player.client.java().ok_or("no Java client")?;
+    client.enqueue_packet_data(vec![0; 200_000].into()).await;
+    let teleport = tokio::spawn({
+        let (player, nether) = (player.clone(), nether.clone());
+        async move { player.teleport_world(nether, place, None, None).await }
+    });
+    wait_until("the player changes its world", || {
+        player.world().uuid == nether.uuid
+    })
+    .await;
+    server.save_all().await?;
+    assert!(!teleport.is_finished());
+    let saved = crashed(&folder, async |server: Arc<Server>, _| {
+        let data = server.player_data_storage.load_data(&id)?;
+        let data = data.ok_or("no player file")?;
+        let pos = data.get_list("Pos").ok_or("no position")?;
+        let dimension = data.get_string("Dimension").ok_or("no dimension")?;
+        Ok((dimension.to_string(), pos[0].extract_double()))
+    })
+    .await?;
+    tokio::spawn(async move { tokio::io::copy(&mut peer, &mut tokio::io::sink()).await });
+    teleport.await?;
+    server.shutdown().await;
+    assert_eq!(saved, ("minecraft:the_nether".to_string(), Some(place.x)));
+    Ok(())
+}
+
+/// A plugin deletes a chunk with a chest under `/save-off`. The chunk is missing in the memory at
+/// once, and on the disk from the next save on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deleted_chunk_leaves_the_disk_with_the_next_save() -> TestResult {
+    let (folder, server, _) = started(&[]).await?;
+    let world = empty_world(&server)?;
+    load_here(&world).await;
+    chest_at(&world, AT).set_stack(0, diamonds(3));
+    server.save_all().await?;
+    assert!(!world.delete_chunk(HERE).await, "a loaded chunk stays");
+    unload_here(&world).await;
+    let on_disk = async |server: Arc<Server>, _: Arc<World>| {
+        Ok(empty_world(&server)?.level.is_chunk_stored(HERE).await)
+    };
+
+    server.set_saving_off(true);
+    assert!(world.delete_chunk(HERE).await);
+    assert!(!world.delete_chunk(HERE).await, "the chunk is gone");
+    let held = crashed(&folder, on_disk).await?;
+    server.set_saving_off(false);
+    server.save_all().await?;
+    let saved = crashed(&folder, on_disk).await?;
+    load_here(&world).await;
+    let chest = world.get_block_entity(&AT);
+    server.shutdown().await;
+    assert_eq!((held, saved), (true, false));
+    assert!(chest.is_none());
+    Ok(())
+}
+
+/// A player has a place on the disk neither for its file nor for its second file, so the save changes
+/// no file at all, also not the one of another player. The other files keep their marks, and the next
+/// save writes them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_that_ends_at_the_players_keeps_every_change() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+    let (other, _other_peer) = test_support::java_sound_recipient(&server, &world, "Other")?;
+    let other_id = other.gameprofile.id;
+    let chest = chest_at(&world, AT);
+    let portal = |index: i32| BlockPos::new(5000 + index, 64, 5000);
+    let change = |index: u8| {
+        let value = i32::from(index);
+        other.inventory().set_stack(0, diamonds(index));
+        chest.set_stack(0, diamonds(index));
+        chest.mark_dirty();
+        world.set_custom_data("plugin", "value", NbtTag::Int(value));
+        world.portal_poi.lock().unwrap().add_portal(portal(value));
+        world.level_info.rcu(|info| {
+            let mut info = pumpkin_world::world_info::LevelData::clone(info);
+            info.set_pos(value, value);
+            info
+        });
+    };
+    let on_disk = async |server: Arc<Server>, world: Arc<World>| {
+        let has_second_portal = {
+            let mut portals = world.portal_poi.lock().unwrap();
+            portals.get_type(&portal(2)).is_some()
+        };
+        Ok((
+            in_file(&server, other_id)?,
+            in_terrain(&world).await,
+            in_entities(&world).await,
+            world.get_custom_data("plugin", "value"),
+            has_second_portal,
+            world.level_info.load().spawn_x,
+        ))
+    };
+    change(1);
+    server.save_all().await?;
+    let before = crashed(&folder, on_disk).await?;
+    change(2);
+    item_at(&world, diamonds(3));
+
+    let unblock = block_file(&server, player.gameprofile.id)?;
+    let second = server.player_data_storage.data_path().join("unwritten");
+    std::fs::write(&second, b"")?;
+    let failed = server.save_all().await;
+    unblock()?;
+    std::fs::remove_file(&second)?;
+    let after_failure = crashed(&folder, on_disk).await?;
+    let next = server.save_all().await;
+    let after_next = crashed(&folder, on_disk).await?;
+    server.shutdown().await;
+    assert!(failed.is_err() && next.is_ok(), "{failed:?}, {next:?}");
+    assert_eq!(before, (1, 1, 0, Some(NbtTag::Int(1)), false, 1));
+    assert_eq!(after_failure, before);
+    assert_eq!(after_next, (2, 2, 3, Some(NbtTag::Int(2)), true, 2));
     Ok(())
 }
