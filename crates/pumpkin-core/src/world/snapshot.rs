@@ -386,10 +386,8 @@ impl Saves {
         if wait != Wait::Short {
             return result.await.map_err(failed);
         }
-        match tokio::time::timeout(STUCK_TICK, &mut result).await {
-            Ok(result) => result.map_err(failed),
-            Err(_) => Err(SaveError::Later),
-        }
+        let result = tokio::time::timeout(STUCK_TICK, &mut result).await;
+        result.map_or(Err(SaveError::Later), |result| result.map_err(failed))
     }
 
     /// `false` when the job has to wait for a step.
@@ -423,6 +421,8 @@ impl Saves {
         let _inside = InsideMark::set();
         let _pass = lock(&self.pass);
         f()
+    }
+
     /// Runs `f` once when no save writes its files and no snapshot waits for its write.
     pub(super) async fn between_saves<R>(&self, f: impl FnOnce() -> R) -> R {
         let mut f = Some(f);
@@ -437,8 +437,6 @@ impl Saves {
                 return result;
             }
         }
-    }
-
     }
 
     /// Runs `f`, which moves an item between a player and the world outside the tick: a snapshot
@@ -829,7 +827,7 @@ impl Saves {
                 error!("The write of a snapshot panicked");
                 Outcome::failed()
             });
-            if outcome.result().is_err() {
+            if outcome.retried().is_err() {
                 saves.asked.store(true, Ordering::Release);
             }
             let events = players.map(|players| players.finish(&outcome));
@@ -1888,6 +1886,7 @@ impl WorldPart {
         WorldOutcome {
             world: key(&world),
             result: all_of(results),
+            lasting: world.check_custom_data(),
             refused,
         }
     }
@@ -2107,6 +2106,7 @@ impl Snapshot {
                 WorldOutcome {
                     world,
                     result: Err("The save of the world panicked".to_owned()),
+                    lasting: Ok(()),
                     refused: Vec::new(),
                 }
             }));
@@ -2245,8 +2245,7 @@ fn prepare_player(
     storage: Option<&PlayerDataStorage>,
     files: PlayerFiles,
 ) -> Result<ReadyPlayer, NoPlace> {
-    let mut data = None;
-    if let (Some(storage), Some(mut part)) = (storage, files.part) {
+    let data = if let (Some(storage), Some(mut part)) = (storage, files.part) {
         let file = part.data.take().map_or_else(
             || Ok(Err(UNWRITABLE_PLAYER.to_owned())),
             |mut data| {
@@ -2256,8 +2255,10 @@ fn prepare_player(
                 ready_file("a player", || storage.prepare_player_data(&part.uuid, data))
             },
         )?;
-        data = Some((part, file));
-    }
+        Some((part, file))
+    } else {
+        None
+    };
     // Vanilla `PlayerList.save`: after the data. The two of a player whose data does not write stay
     // old together: a reward is in the one, and its advancement in the other.
     let is_old = matches!(data, Some((_, Err(_))));
@@ -2381,6 +2382,8 @@ async fn on_writers<T: Send + 'static, R: Send + 'static>(
 struct WorldOutcome {
     world: usize,
     result: Result<(), String>,
+    /// An error that every later save has too, so it asks for none.
+    lasting: Result<(), String>,
     /// The chunks whose stored entities do not load. Their live entities are not saved.
     refused: Vec<Vector2<i32>>,
 }
@@ -2452,6 +2455,12 @@ impl Outcome {
 
     /// The errors of all parts.
     pub(crate) fn result(&self) -> Result<(), String> {
+        let lasting = self.worlds.iter().map(|world| world.lasting.clone());
+        all_of(std::iter::once(self.retried()).chain(lasting))
+    }
+
+    /// The errors of the parts that a later save can write.
+    fn retried(&self) -> Result<(), String> {
         self.error()?;
         let players = self.players.iter().map(|(player, result)| {
             let result = result.as_ref();
@@ -2475,6 +2484,8 @@ impl Outcome {
             .worlds
             .iter()
             .find(|outcome| outcome.world == key(world));
-        outcome.map_or(Ok(()), |outcome| outcome.result.clone())
+        outcome.map_or(Ok(()), |outcome| {
+            all_of([outcome.result.clone(), outcome.lasting.clone()])
+        })
     }
 }
