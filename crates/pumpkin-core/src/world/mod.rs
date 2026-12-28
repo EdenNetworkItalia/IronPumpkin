@@ -5920,6 +5920,13 @@ impl World {
             self.add_block_entity(entity);
         }
 
+        if !is_new_block && new_block == &Block::CREAKING_HEART {
+            self.level
+                .read_chunk_sync(&position.chunk_position(), |chunk| {
+                    self.refresh_heart_ticker(chunk, *position);
+                });
+        }
+
         if !captured {
             self.notify_block_state_set(position, replaced_block_state_id, block_state_id, flags);
         }
@@ -7187,9 +7194,18 @@ impl World {
                     .insert(*block_pos, custom_data.clone());
             }
             live.insert(*block_pos, entity.clone());
-            self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+            let heart = entity
+                .as_any()
+                .is::<crate::block::entities::creaking_heart::CreakingHeartBlockEntity>();
+            if !heart {
+                self.track_ticking_block_entity(chunk_pos, *block_pos, &entity);
+            }
             // MovingBlocks::tick holds the order lock while it reads block_entities.
             drop(live);
+            drop(pending);
+            if heart {
+                self.refresh_heart_ticker(chunk, *block_pos);
+            }
             if MovingBlocks::is_moving_block(entity.as_ref()) {
                 self.moving_blocks.track_restored(*block_pos);
             }
@@ -7266,6 +7282,35 @@ impl World {
                     .or_else(|| block_entity_from_nbt(nbt)?.bedrock_block_actor_data(state_id))
             }))
             .collect()
+    }
+
+    fn refresh_heart_ticker(&self, chunk: &ChunkData, pos: BlockPos) {
+        use pumpkin_data::block_properties::{CreakingHeartLikeProperties, CreakingHeartState};
+
+        // Keep the same lock order as block replacement: section, live entities, tickers.
+        chunk.section.with_blocks(|sections| {
+            let y = (pos.0.y - chunk.section.min_y) as usize;
+            let Some(section) = sections.get(y / pumpkin_world::chunk::CHUNK_WIDTH) else {
+                return;
+            };
+            let local = pos.section_relative_position();
+            let state = section.get(local.x as usize, local.y as usize, local.z as usize);
+            if state.to_block() != &Block::CREAKING_HEART {
+                return;
+            }
+            let chunk_pos = pos.chunk_position();
+            if let Some(live) = self.block_entities.get(&chunk_pos)
+                && let Some(entity) = live.get(&pos)
+            {
+                if CreakingHeartLikeProperties::from_state_id(state).creaking_heart_state
+                    == CreakingHeartState::Uprooted
+                {
+                    self.untrack_ticking_block_entity(chunk_pos, &pos);
+                } else {
+                    self.track_ticking_block_entity(chunk_pos, pos, entity);
+                }
+            }
+        });
     }
 
     fn track_ticking_block_entity(
@@ -7377,9 +7422,17 @@ impl World {
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         let mut live = self.block_entities.entry(chunk_pos).or_default();
-        self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        let heart = state.id.to_block() == &Block::CREAKING_HEART;
+        if !heart {
+            self.track_ticking_block_entity(chunk_pos, block_pos, &block_entity);
+        }
         live.insert(block_pos, block_entity);
         drop(live);
+        if heart {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                self.refresh_heart_ticker(chunk, block_pos);
+            });
+        }
         if moving {
             self.moving_blocks.track(block_pos);
         }
