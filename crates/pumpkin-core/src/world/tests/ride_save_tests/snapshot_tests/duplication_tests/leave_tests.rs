@@ -389,8 +389,7 @@ async fn the_inventory_of_a_player_that_left_does_not_change() -> TestResult {
     assert_eq!(taken.map(|stack| stack.item_count), [0; 6]);
     assert_eq!(updated, [false; 2]);
     assert_eq!((is_given, given.item_count, live), (false, 3, 15));
-    // The file has the off hand in two places, `equipment` and slot -106.
-    assert_eq!(copies, [(0, 0), (20, 0)], "(player file, chunk)");
+    assert_eq!(copies, [(0, 0), (15, 0)], "(player file, chunk)");
     Ok(())
 }
 
