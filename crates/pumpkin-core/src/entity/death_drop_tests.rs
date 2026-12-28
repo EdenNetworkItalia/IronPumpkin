@@ -413,6 +413,27 @@ async fn a_player_that_keeps_its_levels_drops_no_experience() -> TestResult {
     Ok(())
 }
 
+/// Vanilla `ServerPlayer.restoreFrom` with `restoreAll`: a player that did not die keeps
+/// everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_respawn_of_a_living_player_keeps_its_items_and_experience() -> TestResult {
+    let scene = scene().await?;
+    scene.game_rules(|data| data.game_rules.keep_inventory = false);
+    let (player, _peer) = scene.player("Returns")?;
+    equip(&player);
+
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        scene.world.respawn_player(&player, true),
+    )
+    .await;
+
+    assert_eq!(carried(&player), equipped());
+    assert_eq!(levels(&player), 10);
+    scene.server.shutdown().await;
+    Ok(())
+}
+
 /// A dead player leaves and joins again: the respawn still follows the decision of its death.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dead_player_that_joins_again_respawns_with_what_its_death_kept() -> TestResult {
