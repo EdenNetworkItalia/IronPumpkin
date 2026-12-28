@@ -4,15 +4,17 @@ use std::sync::atomic::{
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, TryLockResult};
+use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
+use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::potion::Effect;
-use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
@@ -48,6 +50,7 @@ use uuid::Uuid;
 
 use crate::entity::attributes::{is_living_for, syncable_properties};
 use crate::entity::decoration::item_frame::ItemFrameEntity;
+use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
@@ -278,12 +281,22 @@ fn unless_held<T>(lock: TryLockResult<T>) -> Option<T> {
     }
 }
 
+/// How long a pairing waits for the effects and the riders. Another pairing holds them for less. The
+/// caller can hold them itself, for example in the event of a mount.
+const BUSY_PAIRING: Duration = Duration::from_millis(10);
+
+/// How often a pairing compares the equipment that it serialized with the equipment of now. A stack
+/// with a NaN in a component never equals itself.
+const EQUIPMENT_TRIES: u32 = 16;
+
 struct TrackingViewer {
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
     /// Set before the removal packet of a Java viewer is queued. A pairing that a guest call
     /// deferred must not follow that packet.
     java_removal_queued: Arc<Mutex<bool>>,
+    /// The pairing went out without the effects or the riders, because their lock was held.
+    is_incomplete: AtomicBool,
     player: Arc<Player>,
 }
 
@@ -293,6 +306,7 @@ impl TrackingViewer {
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
             java_removal_queued: Arc::default(),
+            is_incomplete: AtomicBool::new(false),
             player: player.clone(),
         })
     }
@@ -302,11 +316,23 @@ impl TrackingViewer {
 enum JavaPairing {
     /// The viewer stopped to track the entity. Nothing is queued.
     Stopped,
-    /// Another thread changes the equipment. Nothing is queued.
-    EquipmentBusy,
-    /// The bundle is queued. `complete` is false when it lacks the effects or the riders, because
-    /// their lock was held.
+    /// Another thread changes the equipment, or changed it since the pairing read it. Nothing is
+    /// queued.
+    EquipmentChanged,
+    /// The lock of the effects or of the riders is held. Nothing is queued.
+    Busy,
+    /// The bundle is queued. `complete` is false when it lacks the effects or the riders.
     Queued { complete: bool },
+}
+
+/// The slots of a living entity that hold an item, and the packet with them.
+struct WornItems {
+    /// The one of a player.
+    selected_slot: Option<u8>,
+    /// The pairing sends them without a comparison.
+    is_last_try: bool,
+    stacks: Vec<(i8, ItemStack)>,
+    packet: Option<Bytes>,
 }
 
 pub struct TrackedEntity {
@@ -329,6 +355,8 @@ pub struct TrackedEntity {
     sends: AtomicU32,
     /// A pairing ran during a send, so the next send gives the whole state.
     resync: AtomicBool,
+    /// There is a viewer with [`TrackingViewer::is_incomplete`].
+    has_incomplete_viewer: AtomicBool,
     /// The last [`Self::get_effective_range`] that saw all passengers.
     effective_range: AtomicU32,
     bedrock_was_riding: AtomicBool,
@@ -379,6 +407,7 @@ impl TrackedEntity {
             was_riding: AtomicBool::new(false),
             sends: AtomicU32::new(0),
             resync: AtomicBool::new(false),
+            has_incomplete_viewer: AtomicBool::new(false),
             effective_range: AtomicU32::new(range),
             bedrock_was_riding: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
@@ -411,6 +440,7 @@ impl TrackedEntity {
     /// Vanilla `ServerEntity.sendChanges`.
     pub fn send_changes(&self, world: &World) {
         self.sends.fetch_add(1, Ordering::SeqCst);
+        self.complete_pairings();
         self.send_changes_to_viewers(world);
         self.sends.fetch_add(1, Ordering::SeqCst);
     }
@@ -1029,33 +1059,118 @@ impl TrackedEntity {
         self.entity
             .send_java_spawn_packets(client, &mut |data| spawn.push(data));
         let entity = self.entity.get_entity();
+        let start = Instant::now();
+        let mut tries = 0;
         loop {
+            tries += 1;
+            // Vanilla always sends the equipment. No other lock is held while this waits for it: the
+            // viewer guard would block writers of `seen_by`.
+            let worn = self.entity.get_living_entity().map(|living| {
+                let player = self.entity.get_player();
+                let selected_slot = player.map(|player| player.inventory.get_selected_slot());
+                let stacks = self.worn_items(living, true).map(|(_, stacks)| stacks);
+                let stacks = stacks.unwrap_or_default();
+                // A mod writes its data components.
+                let packet = self.java_equipment_packet(client, &stacks);
+                WornItems {
+                    selected_slot,
+                    is_last_try: tries >= EQUIPMENT_TRIES,
+                    stacks,
+                    packet,
+                }
+            });
+            let waits = start.elapsed() < BUSY_PAIRING;
             let mut pairing = JavaPairing::Stopped;
             crate::plugin::attachments::sync_entity(entity, &viewer.player, &mut |payload| {
                 let attachments = payload.and_then(|p| client.serialize_packet(&p).ok());
-                pairing = self.queue_java_pairing(viewer, client, &spawn, attachments);
+                pairing = self.queue_java_pairing(
+                    viewer,
+                    client,
+                    &spawn,
+                    worn.as_ref(),
+                    attachments,
+                    waits,
+                );
             });
             match pairing {
                 JavaPairing::Stopped => return false,
-                JavaPairing::EquipmentBusy => {
-                    // Vanilla always sends the equipment. No other lock is held while waiting: the
-                    // viewer guard would block writers of `seen_by`.
-                    if let Some(living) = self.entity.get_living_entity() {
-                        drop(
-                            living
-                                .entity_equipment
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner),
-                        );
-                    }
-                }
+                JavaPairing::EquipmentChanged => {}
+                JavaPairing::Busy => std::thread::sleep(Duration::from_micros(50)),
                 JavaPairing::Queued { complete } => {
                     if !complete {
-                        self.send_java_effects_and_riders(viewer, client);
+                        viewer.is_incomplete.store(true, Ordering::SeqCst);
+                        self.has_incomplete_viewer.store(true, Ordering::SeqCst);
                     }
+                    self.send_new_selection(viewer, client, worn.as_ref());
                     return true;
                 }
             }
+        }
+    }
+
+    /// `LivingEntity.getItemBySlot` for each slot with an item, and the locks that keep it so.
+    /// `None` when another thread changes the equipment and this does not wait.
+    fn worn_items<'a>(
+        &'a self,
+        living: &'a LivingEntity,
+        waits: bool,
+    ) -> Option<(impl Sized + 'a, Vec<(i8, ItemStack)>)> {
+        let inventory = self.entity.get_player().map(|player| &player.inventory);
+        let main = match inventory.map(|inventory| &inventory.main_inventory) {
+            Some(main) if waits => Some(main.read().unwrap_or_else(PoisonError::into_inner)),
+            Some(main) => Some(unless_held(main.try_read())?),
+            None => None,
+        };
+        let equipment = if waits {
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        } else {
+            unless_held(living.entity_equipment.try_lock())?
+        };
+        let main_hand = EquipmentSlot::MAIN_HAND.discriminant();
+        let mut stacks: Vec<_> = equipment
+            .equipment
+            .iter()
+            .map(|(slot, stack)| (slot.discriminant(), stack))
+            .filter(|(slot, _)| main.is_none() || *slot != main_hand)
+            .chain(main.as_ref().zip(inventory).map(|(main, inventory)| {
+                (main_hand, &main[usize::from(inventory.get_selected_slot())])
+            }))
+            .filter(|(_, stack)| !stack.is_empty())
+            .map(|(slot, stack)| (slot, stack.clone()))
+            .collect();
+        stacks.sort_unstable_by_key(|(slot, _)| *slot);
+        Some(((main, equipment), stacks))
+    }
+
+    /// No lock covers the selected slot of a player, so it can change before the bundle is queued.
+    fn send_new_selection(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &JavaClient,
+        worn: Option<&WornItems>,
+    ) {
+        let Some(player) = self.entity.get_player() else {
+            return;
+        };
+        let mut sent = worn.and_then(|worn| worn.selected_slot);
+        loop {
+            let selected = Some(player.inventory.get_selected_slot());
+            if selected == sent {
+                return;
+            }
+            let main_hand = EquipmentSlot::MAIN_HAND.discriminant();
+            let packet =
+                self.java_equipment_packet(client, &[(main_hand, player.inventory.held_item())]);
+            let Some(_viewer) = self.lock_current_viewer(viewer) else {
+                return;
+            };
+            if let Some(packet) = packet {
+                self.enqueue_java_bundle(client, viewer, vec![packet]);
+            }
+            sent = selected;
         }
     }
 
@@ -1069,20 +1184,30 @@ impl TrackedEntity {
         viewer: &Arc<TrackingViewer>,
         client: &JavaClient,
         spawn: &[Bytes],
+        worn: Option<&WornItems>,
         attachments: Option<Bytes>,
+        waits: bool,
     ) -> JavaPairing {
-        use std::sync::TryLockError::{Poisoned, WouldBlock};
-
         let Some(_viewer) = self.lock_current_viewer(viewer) else {
             return JavaPairing::Stopped;
         };
         let entity = self.entity.get_entity();
         let living = self.entity.get_living_entity();
-        let equipment = match living.map(|living| living.entity_equipment.try_lock()) {
-            None => None,
-            Some(Ok(equipment)) => Some(equipment),
-            Some(Err(Poisoned(err))) => Some(err.into_inner()),
-            Some(Err(WouldBlock)) => return JavaPairing::EquipmentBusy,
+        let equipment = if let Some((living, worn)) = living.zip(worn) {
+            let Some((locks, stacks)) = self.worn_items(living, false) else {
+                return JavaPairing::EquipmentChanged;
+            };
+            let is_same = stacks.len() == worn.stacks.len()
+                && stacks
+                    .iter()
+                    .zip(&worn.stacks)
+                    .all(|((slot, stack), (other, sent))| slot == other && stack.are_equal(sent));
+            if !worn.is_last_try && !is_same {
+                return JavaPairing::EquipmentChanged;
+            }
+            Some(locks)
+        } else {
+            None
         };
         let attributes = living.map(|living| {
             living
@@ -1095,20 +1220,22 @@ impl TrackedEntity {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         // The caller can hold one of these, for example in the event of a mount.
-        let effects = living.map(|living| living.active_effects.try_lock());
-        let riders = entity.passengers.try_lock();
-        let vehicle_guard = entity.vehicle.try_lock();
+        let effects = living.map(|living| unless_held(living.active_effects.try_lock()));
+        let riders = unless_held(entity.passengers.try_lock());
+        let vehicle_guard = unless_held(entity.vehicle.try_lock());
         let vehicle = vehicle_guard
             .as_ref()
-            .ok()
             .and_then(|vehicle| vehicle.as_ref()?.upgrade());
         let vehicle_riders = vehicle
             .as_ref()
-            .map(|vehicle| vehicle.get_entity().passengers.try_lock());
-        let complete = !matches!(effects, Some(Err(_)))
-            && riders.is_ok()
-            && vehicle_guard.is_ok()
-            && !matches!(vehicle_riders, Some(Err(_)));
+            .map(|vehicle| unless_held(vehicle.get_entity().passengers.try_lock()));
+        let complete = !matches!(effects, Some(None))
+            && riders.is_some()
+            && vehicle_guard.is_some()
+            && !matches!(vehicle_riders, Some(None));
+        if waits && !complete {
+            return JavaPairing::Busy;
+        }
 
         entity
             .synched_data
@@ -1125,16 +1252,14 @@ impl TrackedEntity {
                         packets.extend(client.serialize_packet(&packet));
                     }
                 }
-                if let Some(equipment) = &equipment {
-                    packets.extend(self.java_equipment_packet(client, equipment));
-                }
-                if let Some(Ok(effects)) = &effects {
+                packets.extend(worn.and_then(|worn| worn.packet.clone()));
+                if let Some(Some(effects)) = &effects {
                     self.add_java_effects(client, effects, &mut packets);
                 }
-                if let Ok(riders) = &riders {
+                if let Some(riders) = &riders {
                     packets.extend(self.java_riders_packet(client, entity, riders));
                 }
-                if let (Some(vehicle), Some(Ok(riders))) = (&vehicle, &vehicle_riders) {
+                if let (Some(vehicle), Some(Some(riders))) = (&vehicle, &vehicle_riders) {
                     packets.extend(self.java_riders_packet(client, vehicle.get_entity(), riders));
                 }
                 if let Some(link) = entity.java_link_packet(leashed_to.as_ref()) {
@@ -1143,6 +1268,7 @@ impl TrackedEntity {
                 packets.extend(attachments);
                 self.enqueue_java_bundle(client, viewer, packets);
             });
+        drop(equipment);
         JavaPairing::Queued { complete }
     }
 
@@ -1186,18 +1312,11 @@ impl TrackedEntity {
     fn java_equipment_packet(
         &self,
         client: &JavaClient,
-        equipment: &EntityEquipment,
+        stacks: &[(i8, ItemStack)],
     ) -> Option<Bytes> {
-        let stacks: Vec<_> = equipment
-            .equipment
+        let stacks: Vec<_> = stacks
             .iter()
-            .filter(|(_, stack)| !stack.is_empty())
-            .map(|(slot, stack)| {
-                (
-                    slot.discriminant(),
-                    ItemStackSerializer::from(stack.clone()),
-                )
-            })
+            .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
             .collect();
         if stacks.is_empty() {
             return None;
@@ -1243,33 +1362,67 @@ impl TrackedEntity {
         client.serialize_packet(&packet).ok()
     }
 
-    /// Sends the state whose lock was held when the bundle was queued. A lock that is still held
-    /// belongs to a change that sends its own packet, after the bundle.
-    fn send_java_effects_and_riders(&self, viewer: &Arc<TrackingViewer>, client: &JavaClient) {
-        let Some(_viewer) = self.lock_current_viewer(viewer) else {
+    /// Gives the viewers the effects and the riders that their pairing could not read.
+    fn complete_pairings(&self) {
+        if !self.has_incomplete_viewer.swap(false, Ordering::SeqCst) {
             return;
+        }
+        let viewers: Vec<_> = {
+            let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+            let incomplete =
+                |viewer: &&Arc<TrackingViewer>| viewer.is_incomplete.swap(false, Ordering::SeqCst);
+            seen_by.values().filter(incomplete).cloned().collect()
         };
-        if let Some(living) = self.entity.get_living_entity()
-            && let Ok(effects) = living.active_effects.try_lock()
-        {
-            let mut packets = Vec::new();
-            self.add_java_effects(client, &effects, &mut packets);
-            if !packets.is_empty() {
-                self.enqueue_java_bundle(client, viewer, packets);
+        for viewer in viewers {
+            if let ClientPlatform::Java(client) = viewer.player.client.as_ref()
+                && !self.send_java_effects_and_riders(&viewer, client)
+            {
+                viewer.is_incomplete.store(true, Ordering::SeqCst);
+                self.has_incomplete_viewer.store(true, Ordering::SeqCst);
             }
         }
-        let entity = self.entity.get_entity();
-        let send_riders = |vehicle: &Entity| {
-            if let Ok(riders) = vehicle.passengers.try_lock()
-                && let Some(packet) = self.java_riders_packet(client, vehicle, &riders)
-            {
+    }
+
+    /// Returns `false` when a lock is held, so a part is missing.
+    fn send_java_effects_and_riders(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &JavaClient,
+    ) -> bool {
+        let Some(_viewer) = self.lock_current_viewer(viewer) else {
+            return true;
+        };
+        let mut complete = true;
+        if let Some(living) = self.entity.get_living_entity() {
+            if let Some(effects) = unless_held(living.active_effects.try_lock()) {
+                let mut packets = Vec::new();
+                self.add_java_effects(client, &effects, &mut packets);
+                if !packets.is_empty() {
+                    self.enqueue_java_bundle(client, viewer, packets);
+                }
+            } else {
+                complete = false;
+            }
+        }
+        let mut send_riders = |vehicle: &Entity| {
+            let Some(riders) = unless_held(vehicle.passengers.try_lock()) else {
+                complete = false;
+                return;
+            };
+            if let Some(packet) = self.java_riders_packet(client, vehicle, &riders) {
                 self.enqueue_java_bundle(client, viewer, vec![packet]);
             }
         };
+        let entity = self.entity.get_entity();
         send_riders(entity);
-        if let Some(vehicle) = Self::try_vehicle(entity) {
-            send_riders(vehicle.get_entity());
+        if let Some(vehicle) = unless_held(entity.vehicle.try_lock()) {
+            if let Some(vehicle) = vehicle.as_ref().and_then(std::sync::Weak::upgrade) {
+                send_riders(vehicle.get_entity());
+            }
+        } else {
+            complete = false;
         }
+        complete
     }
 
     fn try_vehicle(entity: &Entity) -> Option<Arc<dyn EntityBase>> {
