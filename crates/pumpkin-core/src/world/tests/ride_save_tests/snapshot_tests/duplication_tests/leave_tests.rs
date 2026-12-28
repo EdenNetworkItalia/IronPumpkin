@@ -137,8 +137,13 @@ async fn an_unloaded_stack_waits_for_the_save_with_its_player() -> TestResult {
     Ok(())
 }
 
-/// Holds the death until the leave keeps the state of the player, at most for the time.
-struct HoldsDeath(Duration, Mutex<Option<oneshot::Sender<()>>>);
+/// Holds the death until the leave keeps the state of the player or has returned, at most for the
+/// time.
+struct HoldsDeath {
+    limit: Duration,
+    started: Mutex<Option<oneshot::Sender<()>>>,
+    has_left: Arc<AtomicBool>,
+}
 
 impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
     fn handle<'a>(
@@ -146,12 +151,13 @@ impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
         server: &'a Arc<Server>,
         _event: &'a mut PlayerDeathEvent,
     ) -> BoxFuture<'a, ()> {
-        if let Some(started) = self.1.lock().unwrap().take() {
+        if let Some(started) = self.started.lock().unwrap().take() {
             let _ = started.send(());
         }
         Box::pin(async move {
             let start = Instant::now();
-            while start.elapsed() < self.0
+            while start.elapsed() < self.limit
+                && !self.has_left.load(Ordering::SeqCst)
                 && server
                     .player_data_storage
                     .players_of_save(server)
@@ -177,13 +183,15 @@ async fn killed_beside_its_leave(
     player.inventory().set_stack(0, diamonds(5));
     server.save_all().await?;
     let (started, has_started) = oneshot::channel();
+    let has_left = Arc::new(AtomicBool::new(false));
+    let handler = HoldsDeath {
+        limit: hold,
+        started: Mutex::new(Some(started)),
+        has_left: has_left.clone(),
+    };
     server
         .plugin_manager
-        .register_blocking::<PlayerDeathEvent, _>(
-            Arc::new(HoldsDeath(hold, Mutex::new(Some(started)))),
-            EventPriority::Normal,
-            None,
-        );
+        .register_blocking::<PlayerDeathEvent, _>(Arc::new(handler), EventPriority::Normal, None);
     let kill = tokio::task::spawn_blocking({
         let (server, player) = (server.clone(), player.clone());
         move || {
@@ -194,6 +202,7 @@ async fn killed_beside_its_leave(
     has_started.await?;
     fault_tests::break_entity(is_broken.then_some(player.get_entity().entity_uuid));
     leave(&server, &player).await;
+    has_left.store(true, Ordering::SeqCst);
     kill.await?;
     fault_tests::break_entity(None);
     let copies = file_and_ground(&folder, &server, &player).await?;
@@ -229,7 +238,7 @@ async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResul
 /// makes another one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_beside_a_leave_that_a_mod_breaks_takes_nothing() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(Duration::from_secs(5), true).await?;
+    let (copies, health) = killed_beside_its_leave(DEADLINE, true).await?;
     assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
     assert!(health > 0.0, "{health}");
     Ok(())
