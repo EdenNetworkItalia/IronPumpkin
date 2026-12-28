@@ -30,6 +30,7 @@ use pumpkin_core::{
         entities::{
             BlockEntity, brushable_block::BrushableBlockBlockEntity, furnace::FurnaceBlockEntity,
             furnace_like_block_entity::CookingBlockEntityBase, lectern::LecternBlockEntity,
+            sculk_catalyst::SculkCatalystBlockEntity,
         },
     },
     command::CommandSender,
@@ -48,10 +49,10 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         block::{
-            block_cook::BlockCookEvent, block_dispense::BlockDispenseEvent,
-            block_drop_item::BlockDropItemEvent, block_fertilize::BlockFertilizeEvent,
-            block_place::BlockPlaceEvent, crafter_craft::CrafterCraftEvent,
-            entity_block_form::EntityBlockFormEvent,
+            BlockDispenseLootEvent, SculkBloomEvent, block_cook::BlockCookEvent,
+            block_dispense::BlockDispenseEvent, block_drop_item::BlockDropItemEvent,
+            block_fertilize::BlockFertilizeEvent, block_place::BlockPlaceEvent,
+            crafter_craft::CrafterCraftEvent, entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_resurrect::EntityResurrectEvent,
@@ -66,7 +67,7 @@ use pumpkin_core::{
         vehicle::vehicle_destroy::VehicleDestroyEvent,
     },
     server::Server,
-    world::ExplosionInteraction,
+    world::{ExplosionInteraction, fire_deferral::FireDeferral},
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Enchantment,
@@ -605,14 +606,122 @@ fn a_broken_furnace_gives_its_experience() {
     world.add_block_entity(Arc::new(FurnaceBlockEntity::from_nbt(&nbt, pos)));
     player.break_block(&world, &pos);
 
-    let given: i32 = world
-        .entities
-        .load()
+    assert_eq!(take_orbs(), stored);
+}
+
+/// Removes the experience orbs of the world and returns their experience.
+fn take_orbs() -> i32 {
+    let entities = support::world().entities.load_full();
+    entities
         .iter()
-        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
-        .map(|orb| orb.value() * orb.count())
-        .sum();
-    assert_eq!(given, stored);
+        .filter(|entity| !entity.get_entity().is_removed())
+        .filter_map(|entity| {
+            let orb = entity.cast_any().downcast_ref::<ExperienceOrbEntity>()?;
+            entity.get_entity().remove();
+            Some(orb.value() * orb.count())
+        })
+        .sum()
+}
+
+/// `SculkCatalystBlockEntity.CatalystListener`: a death next to catalysts gives its experience
+/// once, as charge or as orbs, and gives none again after a reload.
+#[test]
+fn a_death_next_to_catalysts_gives_its_experience_once() {
+    fn saved(pos: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        if let Some(entity) = support::world().get_block_entity(&pos) {
+            entity.write_nbt(&mut nbt);
+        }
+        nbt
+    }
+    fn charge(nbt: &NbtCompound) -> i32 {
+        let cursors = nbt.get_list("cursors").unwrap_or_default().iter();
+        cursors
+            .map(|cursor| {
+                cursor
+                    .extract_compound()
+                    .unwrap()
+                    .get_int("charge")
+                    .unwrap()
+            })
+            .sum()
+    }
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_512, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let player = player_at("CatalystKiller", pos);
+    let places = [pos.add(-2, 0, 0), pos.add(0, 0, 3)];
+    let refusals = Arc::new(Mutex::new(0));
+    let left = refusals.clone();
+    on::<SculkBloomEvent, _>(move |event| {
+        let mut left = left.lock().unwrap();
+        event.cancelled |= *left > 0;
+        *left -= i32::from(*left > 0);
+    });
+    let mut wrong = Vec::new();
+    for (catalysts, refused, deferred, as_charge) in [
+        (0, 0, false, false),
+        (1, 0, false, true),
+        (2, 0, false, true),
+        (2, 1, false, true),
+        (2, 2, false, false),
+        (2, 0, true, false),
+    ] {
+        take_orbs();
+        for (index, place) in places.iter().enumerate() {
+            set(*place, Block::AIR.default_state.id);
+            if index < catalysts {
+                set(*place, Block::SCULK_CATALYST.default_state.id);
+            }
+        }
+        *refusals.lock().unwrap() = refused;
+        let mob = spawn(&EntityType::ZOMBIE, pos);
+        let reward = i32::try_from(mob.get_experience_reward(None)).unwrap();
+        assert!(reward > 0);
+        {
+            let _fires = deferred.then(FireDeferral::start);
+            hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
+        }
+        assert!(mob.get_living_entity().unwrap().health.load() <= 0.0);
+        let charges = places.map(|place| charge(&saved(place)));
+        let given = (charges.iter().sum::<i32>(), take_orbs());
+        let expected = if as_charge { (reward, 0) } else { (0, reward) };
+
+        // The world stops during the death animation and starts again.
+        let mut nbt = NbtCompound::new();
+        mob.write_nbt(&mut nbt);
+        mob.get_entity().remove();
+        for place in places.iter().take(catalysts) {
+            let reloaded = SculkCatalystBlockEntity::from_nbt(&saved(*place), *place);
+            world.add_block_entity(Arc::new(reloaded));
+        }
+        let mob = from_type(
+            &EntityType::ZOMBIE,
+            pos.to_centered_f64(),
+            &world,
+            Uuid::new_v4(),
+        );
+        mob.read_nbt_non_mut(&nbt);
+        assert!(world.spawn_entity(mob.clone()));
+        hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
+        for _ in 0..25 {
+            mob.tick(mob.as_ref(), support::server());
+        }
+        let again = places.map(|place| charge(&saved(place)));
+        let after = (again == charges, take_orbs());
+        mob.get_entity().remove();
+        if given != expected || after != (true, 0) {
+            wrong.push((catalysts, refused, deferred, reward, given, after));
+        }
+    }
+    for place in places {
+        set(place, Block::AIR.default_state.id);
+    }
+    assert!(
+        wrong.is_empty(),
+        "(catalysts, refusals, deferred, reward, (charge, orbs), after the reload): {wrong:?}"
+    );
 }
 
 /// `FlowerPotBlock.useWithoutItem`: one plant leaves the pot.
@@ -2634,15 +2743,86 @@ fn a_key_taken_during_its_use_opens_no_vault() {
                 *taken.lock().unwrap() = matching(&key, &Item::TRIAL_KEY);
             }
         });
-        let loot = u32::from(live_entities(&EntityType::ITEM) > 0);
+        let loot = u32::from(support::world().get_block_state_id(&pos) != vault);
         let keys = *taken.lock().unwrap() + held_by(owner, &Item::TRIAL_KEY);
         opened += loot;
-        if keys + loot != 1 || support::world().get_block_state_id(&pos) != vault {
+        let (rewarded, items) = vault_rewards(pos);
+        if keys + loot != 1 || rewarded != loot || (items > 0) != (loot > 0) {
             wrong.push((keys, loot));
         }
     }
     assert!(opened > 0, "no round opened the vault");
     assert!(wrong.is_empty(), "(keys, vault opened): {wrong:?}");
+}
+
+/// The players that the vault rewarded and the number of its stacks to eject.
+fn vault_rewards(pos: BlockPos) -> (u32, usize) {
+    let mut nbt = NbtCompound::new();
+    let vault = support::world().get_block_entity(&pos).unwrap();
+    vault.write_nbt(&mut nbt);
+    let server = nbt.get_compound("server_data");
+    let count = |key| {
+        server
+            .and_then(|data| data.get_list(key))
+            .map_or(0, <[_]>::len)
+    };
+    (
+        u32::try_from(count("rewarded_players")).unwrap(),
+        count("items_to_eject"),
+    )
+}
+
+/// Two players put their keys in one vault in one tick: one key is used and one reward exists. A
+/// refused reward keeps both keys.
+#[test]
+fn two_players_open_a_vault_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_600, 150, 8);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let mut props = VaultLikeProperties::default(&Block::VAULT);
+    props.vault_state = VaultState::Active;
+    let vault = props.to_state_id(&Block::VAULT);
+    let refuses = Arc::new(AtomicBool::new(false));
+    let rolls = Arc::new(Mutex::new(0));
+    let (refuse, count) = (refuses.clone(), rolls.clone());
+    on::<BlockDispenseLootEvent, _>(move |event| {
+        if event.block_pos == pos {
+            *count.lock().unwrap() += 1;
+            event.cancelled |= refuse.load(Ordering::Relaxed);
+        }
+    });
+    let mut wrong = Vec::new();
+    for round in 0..ROUNDS {
+        let refused = round % 4 == 0;
+        refuses.store(refused, Ordering::Relaxed);
+        set(pos, Block::AIR.default_state.id);
+        set(pos, vault);
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(1, &Item::TRIAL_KEY));
+        }
+        race(&players, |player| use_block(player, pos));
+        let keys: u32 = players.iter().map(|p| held_by(p, &Item::TRIAL_KEY)).sum();
+        let opened = support::world().get_block_state_id(&pos) != vault;
+        let (rewarded, items) = vault_rewards(pos);
+        let expected = u32::from(!refused);
+        if keys != 2 - expected
+            || opened == refused
+            || rewarded != expected
+            || (items > 0) == refused
+        {
+            wrong.push((refused, keys, opened, rewarded, items));
+        }
+    }
+    assert!(*rolls.lock().unwrap() >= ROUNDS, "the event ran");
+    assert!(
+        wrong.is_empty(),
+        "(refused, keys, opened, rewarded players, stacks): {wrong:?}"
+    );
 }
 
 /// `BoneMealItem.useOn` shrinks the stack, also when a handler moved it to another slot.

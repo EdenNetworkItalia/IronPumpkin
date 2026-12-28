@@ -954,9 +954,10 @@ fn a_spectator_that_closes_a_chest_vehicle_emits_container_close() {
     }
 }
 
-/// A player emits `entity_die` before every other event of its death (`ServerPlayer.die`).
+/// A player emits `entity_die` right after the damage (`Player.actuallyHurt`) and before every
+/// other event of its death (`ServerPlayer.die`).
 #[test]
-fn a_dying_player_emits_entity_die_first() {
+fn a_dying_player_emits_entity_die_right_after_the_damage() {
     let _serial = support::serial();
     let x = 35_200.0;
     let player = support::player("DieFirst");
@@ -969,9 +970,8 @@ fn a_dying_player_emits_entity_die_first() {
     player.kill();
 
     let keys: Vec<String> = taken(&seen).into_iter().map(|(key, ..)| key).collect();
-    assert_eq!(
-        keys.first().map(String::as_str),
-        Some("entity_die"),
+    assert!(
+        keys.starts_with(&["entity_damage".to_owned(), "entity_die".to_owned()]),
         "{keys:?}"
     );
 }
@@ -1445,8 +1445,8 @@ fn count_inventory_closes(name: &'static str) -> Arc<AtomicUsize> {
 /// the next player tick (`ServerPlayer.doTick` -> `AbstractContainerMenu.stillValid` ->
 /// `Container.stillValidBlockEntity`: the block entity at the position is the same object, and the
 /// player is within the block interaction range plus 4 blocks). The close fires one
-/// `InventoryCloseEvent`. A container that is still there emits `container_close` on its next
-/// tick, as for a close by the client; a removed block entity emits none
+/// `InventoryCloseEvent`. A container that is still there emits `container_close`, as for a close
+/// by the client; a removed block entity emits none
 /// (`ChestBlockEntity.stopOpen` and its siblings check `remove`).
 #[test]
 fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gone_or_far() {
@@ -1484,8 +1484,6 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         player.tick(support::server());
         assert!(has_open_screen(&player), "{name}: in reach");
         assert_eq!(closes.load(Ordering::Relaxed), closed_before, "{name}");
-        // The container sees the open on its tick, so the close shows on a later one.
-        world.get_block_entity(&pos).unwrap().tick(&world);
         taken(&seen);
 
         // Out of reach: the tick closes it and the container emits the close.
@@ -1493,7 +1491,6 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         player.tick(support::server());
         assert!(!has_open_screen(&player), "{name}: far");
         assert_eq!(closes.load(Ordering::Relaxed), closed_before + 1, "{name}");
-        world.get_block_entity(&pos).unwrap().tick(&world);
         assert_eq!(
             taken(&seen),
             [("container_close".to_owned(), Some(player_id), None)],
@@ -1505,6 +1502,7 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         assert!(open_block_screen(&world, &player, block, pos), "{name}");
         player.tick(support::server());
         assert!(has_open_screen(&player), "{name}: back in reach");
+        taken(&seen);
         world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         player.tick(support::server());
         assert!(!has_open_screen(&player), "{name}: broken");
