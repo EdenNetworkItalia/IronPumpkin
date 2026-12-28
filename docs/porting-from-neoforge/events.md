@@ -299,7 +299,7 @@ No event of the table fires under the screen-handler lock. The anvil, grindstone
 
 The contract of `StatAwardEvent`: `value` is the new total, and the server stores it in the statistic that `category` and `stat` name. `amount` is the change, that is the new total minus the total before the event. A handler that changes only `amount` has no effect, because `value` wins. To change the result, set `value`.
 
-`mapping-table.md` of the change folder (see the [index](./index.md)) lists the Pumpkin event for every other NeoForge event, with a status. The living entity events are in [the living section](#the-living-entity-events). The entity, mob and spawn events are in [their section](#the-entity-mob-and-spawn-events).
+[`mapping-table.md`](../neoforge-inventory/mapping-table.md) lists the Pumpkin event for every other NeoForge event, with a status. The living entity events are in [the living section](#the-living-entity-events). The entity, mob and spawn events are in [their section](#the-entity-mob-and-spawn-events).
 
 ## The item, enchantment and brewing events
 

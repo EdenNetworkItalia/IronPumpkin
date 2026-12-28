@@ -2,7 +2,7 @@
 
 IronPumpkin runs the server side of a mod, as Rust code in the server process. It does not run Java, it has no client code, and it has the parts of Minecraft that Pumpkin has. A mod that needs more must wait for a task of the plan, use a source patch, or leave that part out.
 
-The inventory in `design.md` of the change folder has one row for each element of the NeoForge 26.4.1 API. Each row has a status and a reason. `mapping-table.md` in the same folder gives the counterpart of each row. Read both before you port a class. The [index](./index.md) names the folder.
+[`inventory.md`](../neoforge-inventory/inventory.md) has one row for each element of the NeoForge 26.4.1 API. Each row has a status and a reason. `mapping-table.md` in the same folder gives the counterpart of each row. Read both before you port a class.
 
 ---
 

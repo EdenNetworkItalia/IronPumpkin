@@ -63,11 +63,13 @@ The table below contrasts a NeoForge 26.4 mod with an IronPumpkin native mod:
 
 ## Look up a NeoForge class
 
-The folder [`openspec/changes/neoforge-shaped-plugin-api/`](../../openspec/changes/neoforge-shaped-plugin-api/) holds the contract of the API. When the change is archived, the folder moves to `openspec/changes/archive/`. The files are:
+The folder [`docs/neoforge-inventory/`](../neoforge-inventory/) holds the contract of the API. The files are:
 
 - `mapping-table.md` lists the NeoForge class or member and its counterpart in `ironpumpkin-mods` or Pumpkin. Its status column says `supported`, `planned` or `not supported`.
-- `design.md` has the inventory that is the contract. Where the two files differ, `design.md` is right.
-- `tasks.md` names the task of each planned item.
+- `inventory.md` has the status of each element and the reason. Where the two files differ, `inventory.md` is right.
+- `modpack-usage.md` lists what the reference modpack uses.
+
+The file `openspec/changes/modded-gameplay-parity/tasks.md` names the task of each planned item.
 
 ## Worked example
 

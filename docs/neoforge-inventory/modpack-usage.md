@@ -9,7 +9,7 @@ Source: the Prism Launcher instance `FTB StoneBlock 4` (Minecraft 1.21.1, NeoFor
 The scripts live outside the repository, in the session scratchpad `stoneblock-scan/` (`scan.py`, `cf.py`, `idx.py`, `jdk.py`, `agg.py`, `ana.py`, `ana2.py`, `cov.py`, `gapdesc.py`, `report.py`). The whole pipeline reruns with `run_all.sh`, listed here in full. The scan ran on 2026-10-07. The pipeline needs about 10 s on 32 cores, with cold caches.
 
 ```sh
-# Full pipeline for openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md (issue #46).
+# Full pipeline for docs/neoforge-inventory/modpack-usage.md (issue #46).
 S=/tmp/claude-1000/-home-cappyt-Documenti-Repos-Pumpkin/b8ee3b0b-8eb9-4d18-ab4a-445ad25958ca/scratchpad/stoneblock-scan
 M="$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/FTB StoneBlock 4/.minecraft/mods"
 P=$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/libraries
@@ -24,7 +24,7 @@ python3 -I $S/idx.py $S/idx/n211.pkl universal=$P/net/neoforged/neoforge/21.1.24
 # 3. JDK supertypes of those classes, through javap
 python3 -I $S/jdk.py
 # 4. aggregation, 26.3 check, coverage against mapping-table.md, markdown
-python3 -I $S/report.py /home/cappyt/Documenti/Repos/Pumpkin/openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md
+python3 -I $S/report.py /home/cappyt/Documenti/Repos/Pumpkin/docs/neoforge-inventory/modpack-usage.md
 
 ```
 
@@ -3164,7 +3164,7 @@ Members referenced by server-side or mixed classes (27584 distinct, client owner
 
 ## 11. Coverage against the `ironpumpkin-mods` contract
 
-The contract is `mapping-table.md`: 1299 rows, 883 from the inventory of design.md (#34) and 416 from the classes of the single-mod scan (#35). Each row is matched against the scan, so the **mods** column says how many of the 414 mods need the row. Rows name 26.3 items, the scan sees 21.1 names, so the matching is by simple class name and member name. The rules:
+The contract is `mapping-table.md`: 1299 rows, 883 from the inventory (`inventory.md`, #34) and 416 from the classes of the single-mod scan (#35). Each row is matched against the scan, so the **mods** column says how many of the 414 mods need the row. Rows name 26.3 items, the scan sees 21.1 names, so the matching is by simple class name and member name. The rules:
 
 - Event and class rows: mods that reference a class with this simple name (nested classes as `Outer$Inner`). NeoForge classes win over Minecraft classes of the same simple name.
 - `Class#member` rows: mods with a member reference on an owner with this simple name and this member name. For an interface, mods that call a method with a declared name and descriptor on any owner count too (extension methods are called on `Entity`, `Level`, ...).

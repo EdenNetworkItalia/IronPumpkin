@@ -1,8 +1,8 @@
 # openspec-sync
 
 `mapping_status.py` keeps the Status column and the Coverage table of
-`openspec/changes/neoforge-shaped-plugin-api/mapping-table.md` in sync with the inventory tables of
-`design.md` in the same folder. The statuses of design.md are hand-written and win. The script never
+`docs/neoforge-inventory/mapping-table.md` in sync with the inventory tables of
+`inventory.md` in the same folder. The statuses of inventory.md are hand-written and win. The script never
 changes the counterpart, Section and Mods columns of the mapping table: they are hand-written.
 
 ## Command
@@ -13,8 +13,8 @@ python3 -I tools/openspec-sync/mapping_status.py --check    # write nothing, exi
 python3 -I -B tools/openspec-sync/test_mapping_status.py    # unit tests
 ```
 
-Run it after each change to a status in design.md. `--dir DIR` selects another folder that holds a
-`design.md` and a `mapping-table.md`. The script uses the standard library only. It was tested with
+Run it after each change to a status in inventory.md. `--dir DIR` selects another folder that holds an
+`inventory.md` and a `mapping-table.md`. The script uses the standard library only. It was tested with
 Python 3.14.
 
 Exit codes:
@@ -32,18 +32,18 @@ nothing.
 
 ## Join rule
 
-The script joins a row of design.md to a row of mapping-table.md when both have the same family and
+The script joins a row of inventory.md to a row of mapping-table.md when both have the same family and
 the same key. It never matches by suffix, by simple name or by similarity.
 
 - **Family**: the text of the nearest `###` heading above the table. The 11 server-side families
   have the same heading in both files. The headings "Summary per family" and "Client-only subsystems
-  (families with counts)" of design.md have no twin: they hold no row that the mapping table lists.
-- **Key**: the first column of the row (`Event`, `API`, `Registry`, `Package` and so on in design.md,
+  (families with counts)" of inventory.md have no twin: they hold no row that the mapping table lists.
+- **Key**: the first column of the row (`Event`, `API`, `Registry`, `Package` and so on in inventory.md,
   `NeoForge item` in mapping-table.md), after these steps:
   1. Remove the backticks around the cell.
   2. Remove a package suffix at the end: ``Gamma (`registries`)`` becomes `Gamma`. The table "Events
-     in other packages" of design.md writes the package this way.
-  3. Remove `(abstract)` at the end: design.md marks an abstract event this way, the mapping table
+     in other packages" of inventory.md writes the package this way.
+  3. Remove `(abstract)` at the end: inventory.md marks an abstract event this way, the mapping table
      does not.
   4. In the table of `neoforge.mods.toml` keys, the key is `<Section> <Key>`: the cells `[[mods]]` and
      `modId` become `[[mods]] modId`, the name that the mapping table uses.
@@ -55,7 +55,7 @@ names with `$`. They have no Status column and the script does not read them.
 
 ## What the script writes
 
-- **Status column**: a matched row takes the status of design.md. The script finds the column by
+- **Status column**: a matched row takes the status of inventory.md. The script finds the column by
   the header name `Status`. Only that cell of the line changes. The other cells stay byte for byte
   as they are.
 - **Coverage table, rows "Inventory, supported", "Inventory, planned" and "Inventory, not
@@ -76,7 +76,7 @@ The columns "Used by 1 or more mods" and "Used by 50 or more mods" count the row
 starts with a number of at least 1, or at least 50. The cell `52 (21.1 BlockEvent$BreakEvent)`
 counts as 52.
 
-After the sync, the script checks the totals. It compares the count of rows per status in design.md
+After the sync, the script checks the totals. It compares the count of rows per status in inventory.md
 with the Total row of its "Summary per family" table. It compares the three Coverage rows with the
 same Total row. A difference prints a `problem:` line and sets exit code 1.
 
@@ -87,15 +87,15 @@ reason is one of these:
 
 | Reason | What to do |
 |:--|:--|
-| `no design.md row with this key` | A mapping-table.md row has no twin. Rename the row or remove it, by hand. |
-| `no mapping-table.md row with this key` | A design.md row, not `client-only`, has no twin. Add the row to the mapping table, by hand. |
-| `duplicate key in design.md` or `in mapping-table.md` | Two rows of one family have the same key. The script cannot choose. Make one key unique. |
-| `design.md status is client-only, mapping-table.md lists no client-only row` | Remove the row from the mapping table, by hand. |
+| `no inventory.md row with this key` | A mapping-table.md row has no twin. Rename the row or remove it, by hand. |
+| `no mapping-table.md row with this key` | An inventory.md row, not `client-only`, has no twin. Add the row to the mapping table, by hand. |
+| `duplicate key in inventory.md` or `in mapping-table.md` | Two rows of one family have the same key. The script cannot choose. Make one key unique. |
+| `inventory.md status is client-only, mapping-table.md lists no client-only row` | Remove the row from the mapping table, by hand. |
 
-A `client-only` row of design.md has no row in the mapping table by design. The script counts these
+A `client-only` row of inventory.md has no row in the mapping table by design. The script counts these
 rows and does not list them.
 
-Current result: 1172 inventory rows of the mapping table, 1172 matched, 0 unmatched. design.md has
+Current result: 1172 inventory rows of the mapping table, 1172 matched, 0 unmatched. inventory.md has
 236 `client-only` rows without a mapping row:
 
 - 189 client events and 9 client-only subsystems, in tables that the mapping table does not have.
@@ -135,7 +135,7 @@ The inputs are:
 
 The script also writes the family row and the Total row of "Summary per family". It does not write
 the Coverage table: run `mapping_status.py` after it. A second run writes nothing. A `client-only`
-row goes to design.md only, in line with the join rule.
+row goes to inventory.md only, in line with the join rule.
 
 ## Safety
 

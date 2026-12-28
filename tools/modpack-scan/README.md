@@ -2,7 +2,7 @@
 
 `mixin_scan.py` reads the mixin classes of a folder of NeoForge mod jars and records every mixin
 member with its target member and injection point. Its report is section 9 of
-`openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md`.
+`docs/neoforge-inventory/modpack-usage.md`.
 
 ## Command
 

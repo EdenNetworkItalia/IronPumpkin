@@ -112,7 +112,7 @@ class Fixture:
         (root / "crates").mkdir()
         (root / "crates/lib.rs").write_text("#[test]\nfn a_test_that_exists() {}\n")
         (root / "doc").mkdir()
-        (root / "doc/design.md").write_text(DESIGN)
+        (root / "doc/inventory.md").write_text(DESIGN)
         (root / "doc/mapping-table.md").write_text(MAPPING)
         self.root = root
         self.write("rows.tsv", ROWS)
@@ -184,7 +184,7 @@ class TableTest(unittest.TestCase):
 
     def test_rows_and_counts(self):
         self.assertEqual(self.f.run(), 0)
-        design = self.f.text("design.md")
+        design = self.f.text("inventory.md")
         self.assertIn("| `IWidgetExtension#open` | abstract method | both | supported |", design)
         self.assertIn("| `IWidgetExtension#size` | default method, 2 overloads | both | planned |", design)
         self.assertIn("(target `Widget`; 5 rows: 1 supported, 3 planned, 1 client-only)", design)
@@ -205,14 +205,14 @@ class TableTest(unittest.TestCase):
 
     def test_a_second_run_changes_nothing(self):
         self.f.run()
-        first = (self.f.text("design.md"), self.f.text("mapping-table.md"))
+        first = (self.f.text("inventory.md"), self.f.text("mapping-table.md"))
         self.assertEqual(self.f.run(), 0)
         self.assertEqual(self.f.run(check=True), 0)
-        self.assertEqual((self.f.text("design.md"), self.f.text("mapping-table.md")), first)
+        self.assertEqual((self.f.text("inventory.md"), self.f.text("mapping-table.md")), first)
 
     def test_check_exits_1_and_writes_nothing(self):
         self.assertEqual(self.f.run(check=True), 1)
-        self.assertEqual(self.f.text("design.md"), DESIGN)
+        self.assertEqual(self.f.text("inventory.md"), DESIGN)
 
     def test_a_nested_interface_with_methods_fails(self):
         nested = WIDGET.replace("public static enum Mode { A, B }",

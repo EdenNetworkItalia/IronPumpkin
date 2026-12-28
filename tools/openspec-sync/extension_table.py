@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the extension interface rows of design.md and mapping-table.md, one row per method.
+"""Write the extension interface rows of inventory.md and mapping-table.md, one row per method.
 
     python3 -I tools/openspec-sync/extension_table.py --neoforge DIR            # write both files
     python3 -I tools/openspec-sync/extension_table.py --neoforge DIR --check    # write nothing
@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE))
 import extension_methods as em  # noqa: E402
 
 REPO = HERE.parents[1]
-DEFAULT_DIR = REPO / "openspec/changes/neoforge-shaped-plugin-api"
+DEFAULT_DIR = REPO / "docs/neoforge-inventory"
 HEADING = "### Extension interfaces NeoForge adds to `net.minecraft`"
 FAMILY = "Extension interfaces"
 STATUSES = ("supported", "planned", "client-only", "not supported")
@@ -261,7 +261,7 @@ def update_summary(lines, family_counts):
 def run(directory, neoforge, rows_path, demand_path, moves_path, crates, check):
     rows = build(neoforge, read_rows(rows_path), read_demand(demand_path),
                  read_moves(moves_path), test_names(crates))
-    design_path, mapping_path = Path(directory) / "design.md", Path(directory) / "mapping-table.md"
+    design_path, mapping_path = Path(directory) / "inventory.md", Path(directory) / "mapping-table.md"
     design = design_path.read_text(encoding="utf-8").split("\n")
     mapping = mapping_path.read_text(encoding="utf-8").split("\n")
     new_design = "\n".join(update_summary(replace_block(design, design_block(rows)), counts(rows)))

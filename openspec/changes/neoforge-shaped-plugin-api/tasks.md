@@ -105,7 +105,7 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [x] 2.71 (#224) No event that a mob brain behaviour fires runs under the brain lock, and a save during the tick keeps the brain memories; verify: handler tests for the melee and sensing damage that read the attacker, the #206 lock tests
 - [ ] 2.72 (#225) The other vanilla post-processing mark sources (the block `postProcess` property of mushrooms, soul sand and magma, aquifers, the blender, the template structure pieces) and the `capped` processor; verify: a test per source, a Java oracle for `capped`, the world generation benches
 - [x] 2.73 (#226) Async v0.2 imports that reach a blocking fire outside `run_blocking` run inside it or defer, and the calls on one jukebox keep their order; verify: a test per import group, `sync_fires.py --check` with no open row
-- [ ] 2.52 The inventory moves before the archive: the inventory tables of this design.md, `mapping-table.md` and `modpack-usage.md` move to `docs/neoforge-inventory/`, `tools/openspec-sync/mapping_status.py` reads that folder by default, and phase 6 (`openspec/changes/modded-gameplay-parity/`) points there; verify: `mapping_status.py --check`, the unit tests of the script, `openspec validate --all`
+- [x] 2.52 The inventory moves before the archive: the inventory tables of this design.md, `mapping-table.md` and `modpack-usage.md` move to `docs/neoforge-inventory/`, `tools/openspec-sync/mapping_status.py` reads that folder by default, and phase 6 (`openspec/changes/modded-gameplay-parity/`) points there; verify: `mapping_status.py --check`, the unit tests of the script, `openspec validate --all`
 
 ## Workflow follow-up
 
