@@ -1,6 +1,4 @@
-use super::{
-    Arc, AtomicBool, ClientPlatform, Player, PoisonError, Relaxed, TrackedEntity, TrackingViewer,
-};
+use super::{Arc, ClientPlatform, Player, PoisonError, Relaxed, TrackedEntity, TrackingViewer};
 
 impl TrackedEntity {
     /// Adds `player` to the viewers without pairing it. Returns whether it was not a viewer.
@@ -15,11 +13,7 @@ impl TrackedEntity {
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return false;
         };
-        entry.insert(Arc::new(TrackingViewer {
-            bedrock_spawn_queued: AtomicBool::new(false),
-            forgotten: AtomicBool::new(false),
-            player: player.clone(),
-        }));
+        entry.insert(TrackingViewer::new(player));
         if player.client.bedrock().is_some() {
             self.bedrock_watchers.fetch_add(1, Relaxed);
         }

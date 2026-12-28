@@ -9,6 +9,7 @@ use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::tracking::PlayerEventStartTracking;
 use crate::plugin::attachments::{ATTACHMENT_HOOKS, AttachmentHooks, Attachments};
 use crate::world::raid::Raid;
+use pumpkin_protocol::java::client::play::CCustomPayload;
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::PoisonError;
@@ -98,7 +99,14 @@ impl AttachmentHooks for BrokenMod {
     fn copy_on_conversion(&self, _: &Entity, _: &Entity) {}
     fn sync_player(&self, _: &Arc<Player>) {}
     fn sync_level(&self, _: &World, _: &Arc<Player>) {}
-    fn sync_entity(&self, _: &Entity, _: &Arc<Player>) {}
+    fn sync_entity(
+        &self,
+        _: &Entity,
+        _: &Arc<Player>,
+        queue: &mut dyn FnMut(Option<CCustomPayload<'_>>),
+    ) {
+        queue(None);
+    }
     fn sync_chunks(&self, _: &World, _: &[Vector2<i32>], _: &Arc<Player>) {}
     fn flush_block_entities(&self, _: &World) {}
 }

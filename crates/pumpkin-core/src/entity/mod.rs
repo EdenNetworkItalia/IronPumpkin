@@ -1238,7 +1238,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
-    /// Emits the entity's Java spawn packets through the caller's sender.
+    /// Emits the entity's Java spawn packets through the caller's sender: the spawn packet, the
+    /// spawn data and the entity data.
     fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
         let entity = self.get_entity();
         let metadata = self.java_spawn_metadata(client.encoding_key());
@@ -1248,7 +1249,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             send(data);
         }
         // `ServerEntity.sendPairingData`: the spawn data comes after the spawn packet and before
-        // the entity data, in the same pairing queue.
+        // the entity data, in the same bundle.
         if let Some(spawn_data) = crate::plugin::network_events::spawn_data_packet(self, client) {
             send(spawn_data);
         }
@@ -1256,19 +1257,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
                 send(meta_data);
-            }
-        }
-        let holder = entity
-            .get_leash_holder()
-            .map(|holder| holder.get_entity().entity_id);
-        if let Some(holder_id) = holder {
-            let link_packet = pumpkin_protocol::java::client::play::CSetEntityLink::new(
-                entity.entity_id,
-                holder_id,
-                true,
-            );
-            if let Ok(link_data) = client.serialize_packet(&link_packet) {
-                send(link_data);
             }
         }
     }
@@ -7036,6 +7024,19 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_some_and(|h| h.strong_count() > 0)
+    }
+
+    /// The link to the leash `holder` that a client gets when it starts to track this entity.
+    pub(crate) fn java_link_packet(
+        &self,
+        holder: Option<&Weak<dyn EntityBase>>,
+    ) -> Option<pumpkin_protocol::java::client::play::CSetEntityLink> {
+        let holder = holder?.upgrade()?;
+        Some(pumpkin_protocol::java::client::play::CSetEntityLink::new(
+            self.entity_id,
+            holder.get_entity().entity_id,
+            true,
+        ))
     }
 
     pub fn get_leash_holder(&self) -> Option<Arc<dyn EntityBase>> {

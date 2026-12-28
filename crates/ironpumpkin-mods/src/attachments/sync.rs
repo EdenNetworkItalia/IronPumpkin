@@ -97,7 +97,7 @@ pub(super) fn has_channel(player: &Player) -> bool {
     )
 }
 
-fn send(player: &Player, payload: &[u8]) {
+pub(super) fn send(player: &Player, payload: &[u8]) {
     // A client without the channel is filtered out before.
     let _ = send_to_player(player, SYNC_ATTACHMENTS_CHANNEL, payload);
 }
@@ -200,21 +200,20 @@ pub(super) fn initial_data(
     Some((synced_ids, data))
 }
 
-/// Sends the initial payload of `slot` to `to`, under the order lock of the holder and with no
-/// lock of a value held.
-pub(super) fn send_initial(
+/// Gives `queue` the initial payload of `slot` for `to`, under the order lock of the holder and
+/// with no lock of a value held.
+pub(super) fn with_initial(
     holder: &AttachmentHolder<'_>,
     slot: &Attachments,
     types: &super::types::Types,
     to: &Player,
+    queue: impl FnOnce(Option<&[u8]>),
 ) {
     if !has_channel(to) {
-        return;
+        return queue(None);
     }
     let _order = cell::order(slot);
-    if let Some(payload) = initial_payload(holder, slot, types, to) {
-        send(to, &payload);
-    }
+    queue(initial_payload(holder, slot, types, to).as_deref());
 }
 
 /// `ChunkMap#getPlayersWatching` and the entity itself when it is a player.

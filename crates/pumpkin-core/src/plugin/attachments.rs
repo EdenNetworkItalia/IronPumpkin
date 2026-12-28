@@ -15,6 +15,7 @@ use std::{
 use dashmap::DashMap;
 use pumpkin_data::dynamic::ContentTables;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::java::client::play::CCustomPayload;
 use pumpkin_util::{
     identifier::Identifier,
     math::{position::BlockPos, vector2::Vector2},
@@ -90,10 +91,17 @@ pub trait AttachmentHooks: Send + Sync {
     ///
     /// `NeoForge`: `AttachmentSync.syncInitialLevelAttachments`.
     fn sync_level(&self, world: &World, player: &Arc<Player>);
-    /// Sends the synced attachments of `entity` to `player`, which starts to track it.
+    /// Gives `queue` the payload with the synced attachments of `entity` for `player`, which starts
+    /// to track it, or `None` without one. Calls `queue` once, before a later change of an
+    /// attachment can send its own payload: `queue` puts the payload into the pairing bundle.
     ///
     /// `NeoForge`: `AttachmentSync.syncInitialEntityAttachments`.
-    fn sync_entity(&self, entity: &Entity, player: &Arc<Player>);
+    fn sync_entity(
+        &self,
+        entity: &Entity,
+        player: &Arc<Player>,
+        queue: &mut dyn FnMut(Option<CCustomPayload<'_>>),
+    );
     /// Sends the synced attachments of each chunk of `chunks` and of its block entities to
     /// `player`, which got the chunks.
     ///
@@ -391,9 +399,14 @@ pub fn sync_level(world: &World, player: &Arc<Player>) {
 }
 
 /// See [`AttachmentHooks::sync_entity`].
-pub fn sync_entity(entity: &Entity, player: &Arc<Player>) {
-    if let Some(hooks) = hooks() {
-        hooks.sync_entity(entity, player);
+pub fn sync_entity(
+    entity: &Entity,
+    player: &Arc<Player>,
+    queue: &mut dyn FnMut(Option<CCustomPayload<'_>>),
+) {
+    match hooks() {
+        Some(hooks) => hooks.sync_entity(entity, player, queue),
+        None => queue(None),
     }
 }
 

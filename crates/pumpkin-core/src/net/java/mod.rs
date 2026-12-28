@@ -115,14 +115,17 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     Some(framed.into())
 }
 
-fn can_bundle_motion_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> bool {
+/// Vanilla `BundlerInfo.BUNDLE_SIZE_LIMIT`: the packets between the two delimiters.
+const BUNDLE_SIZE_LIMIT: usize = 4096;
+
+/// Whether a plugin's extra packets can stand inside a bundle. Only the ids of the current version
+/// are known.
+fn can_bundle_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> bool {
     use pumpkin_data::packet::clientbound::play::{
         BUNDLE_DELIMITER, DISCONNECT, START_CONFIGURATION, TRANSFER,
     };
-    // Vanilla BundlerInfo limits the contents to 4096 packets including both primaries.
     extras.is_empty()
         || (version == CURRENT_MC_VERSION
-            && extras.len() <= 4096 - 2
             && extras.iter().all(|extra| {
                 extra.as_ref().get_var_int().is_ok_and(|id| {
                     ![
@@ -777,12 +780,16 @@ impl JavaClient {
         }))
     }
 
-    /// Keep a projectile's motion and power in one writer turn. A plugin can
-    /// replace the viewer during either event, invalidating both packets.
+    /// Queues the packets of one entity as one entry, in a bundle for the clients that know it, so
+    /// no other packet comes between them. Each packet still gets its own event. The event of one
+    /// packet can end the pairing, which makes `current` false and drops all of them.
+    ///
+    /// `removal_queued` belongs to the pairing. A send that a guest call defers holds it and drops
+    /// the packets when the removal of the entity is queued already.
     pub(crate) fn enqueue_entity_packets(
         &self,
-        data: Bytes,
-        power: Option<Bytes>,
+        packets: Vec<Bytes>,
+        removal_queued: Arc<std::sync::Mutex<bool>>,
         current: impl Fn() -> bool + Send + 'static,
         filter_stale: impl Fn(Bytes) -> Option<Bytes> + Send + 'static,
     ) {
@@ -790,8 +797,15 @@ impl JavaClient {
             call.defer(
                 "entity packet send",
                 Box::new(move || {
-                    if let ClientPlatform::Java(java) = player.client.as_ref() {
-                        java.enqueue_entity_packets(data, power, current, filter_stale);
+                    let ClientPlatform::Java(java) = player.client.as_ref() else {
+                        return;
+                    };
+                    let pairing = removal_queued.clone();
+                    let removed = pairing
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !*removed {
+                        java.enqueue_entity_packets(packets, removal_queued, current, filter_stale);
                     }
                 }),
             );
@@ -800,35 +814,22 @@ impl JavaClient {
         if self.close_token.is_cancelled() {
             return;
         }
-        let first = self.outgoing_transform(true);
-        if first.is_none() && power.is_none() {
-            if let Some(len) = self.reserve_bytes(data.len()) {
-                self.queue_outgoing(OutgoingPacket::normal(data), len);
-            }
-            return;
-        }
         let version = self.version.load();
-        let second = power.as_ref().and_then(|_| self.outgoing_transform(true));
-        let group = if power.is_some() {
-            PacketGroup::Bundle {
-                observed: first.is_some() || second.is_some(),
-            }
-        } else {
-            PacketGroup::Single
-        };
-        let Some(reserved) = self.reserve_bytes(data.len() + power.as_ref().map_or(0, Bytes::len))
-        else {
+        let Some(reserved) = self.reserve_bytes(packets.iter().map(Bytes::len).sum()) else {
             return;
         };
-        let transform: Transform = Box::new(move |data| {
+        let packets: Vec<_> = packets
+            .into_iter()
+            .map(|data| (data, self.outgoing_transform(true)))
+            .collect();
+        let observed = packets.iter().any(|(_, transform)| transform.is_some());
+        let transform: Transform = Box::new(move |_| {
             Box::pin(async move {
-                let mut bundle = power.is_some() && version >= JavaMinecraftVersion::V_1_19_4;
+                let mut bundle = version >= JavaMinecraftVersion::V_1_19_4;
                 let mut bundle_end = 0;
-                let mut packets = Vec::new();
+                let mut sent = Vec::with_capacity(packets.len() + 2);
                 let mut extras = Vec::new();
-                for (data, transform) in
-                    std::iter::once((data, first)).chain(power.map(|p| (p, second)))
-                {
+                for (data, transform) in packets {
                     if !current() {
                         break;
                     }
@@ -839,14 +840,17 @@ impl JavaClient {
                             extras: Vec::new(),
                         },
                     };
-                    // Motion extras must follow motion, before power. Power extras
-                    // can stay outside the closing delimiter.
-                    bundle &= result.packet.is_some()
-                        && (!packets.is_empty()
-                            || can_bundle_motion_extras(version, &result.extras));
-                    packets.extend(result.packet);
-                    bundle_end = packets.len();
-                    packets.extend(result.extras.iter().cloned());
+                    // The extras of a packet follow it, before the next one. Only those of the
+                    // last packet can stay outside the closing delimiter.
+                    bundle &= can_bundle_extras(version, &sent[bundle_end..]);
+                    let replaced =
+                        result.packet.is_none() && can_bundle_extras(version, &result.extras);
+                    sent.extend(result.packet);
+                    bundle_end = sent.len();
+                    sent.extend(result.extras.iter().cloned());
+                    if replaced {
+                        bundle_end = sent.len();
+                    }
                     extras.extend(result.extras);
                 }
                 if !current() {
@@ -860,11 +864,12 @@ impl JavaClient {
                         .collect(),
                     };
                 }
+                bundle &= (1..=BUNDLE_SIZE_LIMIT).contains(&bundle_end);
                 if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
-                    packets.insert(0, delimiter.clone());
-                    packets.insert(bundle_end + 1, delimiter);
+                    sent.insert(0, delimiter.clone());
+                    sent.insert(bundle_end + 1, delimiter);
                 }
-                let mut packets = packets.into_iter();
+                let mut packets = sent.into_iter();
                 Transformed {
                     packet: packets.next(),
                     extras: packets.collect(),
@@ -873,9 +878,9 @@ impl JavaClient {
         });
         self.queue_outgoing(
             OutgoingPacket::Data {
-                data,
+                data: Bytes::new(),
                 reserved,
-                group,
+                group: PacketGroup::Bundle { observed },
                 transform: Some(transform),
                 completion: None,
                 chunk_batch: None,

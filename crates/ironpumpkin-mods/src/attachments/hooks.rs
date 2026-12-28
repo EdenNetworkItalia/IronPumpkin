@@ -16,6 +16,7 @@ use pumpkin_data::item_stack::CLIENT_ATTACHMENT;
 use pumpkin_nbt::{
     compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes, tag::NbtTag,
 };
+use pumpkin_protocol::java::client::play::CCustomPayload;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::{
     CURRENT_MC_DATA_VERSION,
@@ -26,7 +27,7 @@ use pumpkin_world::{
 use tracing::error;
 
 use super::{
-    AttachmentHolder, sync,
+    AttachmentHolder, SYNC_ATTACHMENTS_CHANNEL, sync,
     types::{ErasedType, ReadEntries, TYPES, Types, log_replaced},
 };
 
@@ -135,7 +136,11 @@ fn initial_sync(holder: &AttachmentHolder<'_>, slot: &Attachments, to: &Player) 
     let Some(types) = types() else {
         return;
     };
-    sync::send_initial(holder, slot, types, to);
+    sync::with_initial(holder, slot, types, to, |payload| {
+        if let Some(payload) = payload {
+            sync::send(to, payload);
+        }
+    });
 }
 
 impl AttachmentHooks for Hooks {
@@ -336,12 +341,21 @@ impl AttachmentHooks for Hooks {
         );
     }
 
-    fn sync_entity(&self, entity: &Entity, player: &Arc<Player>) {
-        initial_sync(
-            &AttachmentHolder::Entity(entity),
-            &entity.attachments,
-            player,
-        );
+    fn sync_entity(
+        &self,
+        entity: &Entity,
+        player: &Arc<Player>,
+        queue: &mut dyn FnMut(Option<CCustomPayload<'_>>),
+    ) {
+        let holder = AttachmentHolder::Entity(entity);
+        match types() {
+            Some(types) => {
+                sync::with_initial(&holder, &entity.attachments, types, player, |payload| {
+                    queue(payload.map(|data| CCustomPayload::new(SYNC_ATTACHMENTS_CHANNEL, data)));
+                });
+            }
+            None => queue(None),
+        }
     }
 
     fn sync_chunks(&self, world: &World, chunks: &[Vector2<i32>], player: &Arc<Player>) {
