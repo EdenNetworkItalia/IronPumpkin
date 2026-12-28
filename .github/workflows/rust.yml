@@ -178,6 +178,9 @@ jobs:
           fetch-depth: 0
       - run: rustup target add wasm32-wasip3
       - run: python3 tools/pumpkin-api-compiler/tests/${{ matrix.scenario }}.py
+        env:
+          # The release names the toolchain `stable`, which has no wasm32-wasip3 here.
+          RUSTUP_TOOLCHAIN: ${{ env.CI_RUST_TOOLCHAIN_VER }}
 
   worldgen_c_headers:
     name: Check worldgen C header parity
