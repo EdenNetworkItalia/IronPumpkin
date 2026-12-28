@@ -53,7 +53,8 @@ impl UnreadSlots {
         let mut list = Vec::new();
         self.lock().write_into(&mut list);
         let mut stacks = Vec::new();
-        let unread = read_slot_list(&list, |slot, stack| {
+        // The list has only the entries without a slot, so slot 0 can hold an item already.
+        let unread = read_slots(&list, false, |slot, stack| {
             stacks.push((slot, stack));
             true
         });
@@ -68,21 +69,29 @@ impl UnreadSlots {
 #[must_use = "a save without these entries loses them"]
 pub fn read_slot_list(
     list: &[NbtTag],
-    mut put: impl FnMut(u8, ItemStack) -> bool,
+    put: impl FnMut(u8, ItemStack) -> bool,
 ) -> Unread<Vec<NbtTag>> {
-    let mut unread = Unread::<Vec<NbtTag>>::new();
     let has_slot_0 = list.iter().any(|tag| {
         tag.extract_compound()
             .and_then(|record| record.get_numeric_int("Slot"))
             == Some(0)
     });
-    let mut took_slot_0 = false;
+    read_slots(list, !has_slot_0, put)
+}
+
+/// `slot_0_is_free`: the first entry without a number goes into slot 0.
+fn read_slots(
+    list: &[NbtTag],
+    mut slot_0_is_free: bool,
+    mut put: impl FnMut(u8, ItemStack) -> bool,
+) -> Unread<Vec<NbtTag>> {
+    let mut unread = Unread::<Vec<NbtTag>>::new();
     for tag in list {
         let is_read = tag.extract_compound().is_some_and(|record| {
             let slot = match record.get("Slot") {
                 // `ItemStackWithSlot.CODEC` reads a missing number as 0. A second item for that
                 // slot stays in the save.
-                None => (!has_slot_0 && !std::mem::replace(&mut took_slot_0, true)).then_some(0),
+                None => std::mem::take(&mut slot_0_is_free).then_some(0),
                 Some(NbtTag::Byte(slot)) => Some(slot.cast_unsigned()),
                 tag => tag
                     .and_then(NbtTag::as_numeric_int)
