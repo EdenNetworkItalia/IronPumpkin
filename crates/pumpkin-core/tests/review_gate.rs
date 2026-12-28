@@ -28,7 +28,8 @@ use pumpkin_core::{
     net::java::neoforge::NegotiatedState,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload, guest_call,
-        level::tick::PlayerTickEventPost, world::level_tick::LevelTickEventPre,
+        inventory::InventoryMoveItemEvent, level::tick::PlayerTickEventPost,
+        world::level_tick::LevelTickEventPre,
     },
     server::{Server, TickWaitError},
     world::World,
@@ -441,6 +442,139 @@ fn a_data_merge_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count
     assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
 }
 
+/// A hopper can still hold the block entity that the command replaces.
+#[test]
+fn a_data_merge_of_a_handler_beside_hoppers_that_fill_the_barrels_keeps_the_count() {
+    let _serial = support::serial();
+    let wrong = data_merge_beside_the_hoppers("review_data_fill", Full::Hoppers);
+    assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
+}
+
+/// A handler of the move of a hopper changes the name of the container that gets the item. In
+/// `NeoForge` `/data` loads into the block entity that is there, and the hopper goes on with it.
+#[test]
+fn a_hopper_whose_target_gets_new_data_in_the_event_of_the_move_keeps_its_item() {
+    let _serial = support::serial();
+    let barrel = BlockPos::new(5_808, 100, 0);
+    let hopper = barrel.add(0, 1, 0);
+    load_chunks(barrel);
+    let armed = Arc::new(AtomicBool::new(false));
+    on::<InventoryMoveItemEvent, _>({
+        let armed = armed.clone();
+        move |event| {
+            if event.target_pos == barrel && armed.swap(false, Ordering::AcqRel) {
+                perform("data merge block 5808 100 0 {CustomName:\"named\"}");
+            }
+        }
+    });
+    let counts = [false, true].map(|with_the_command| {
+        clear(barrel);
+        let world = support::world();
+        for (pos, block) in [(barrel, &Block::BARREL), (hopper, &Block::HOPPER)] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+        }
+        armed.store(with_the_command, Ordering::Release);
+        let inventory = inventory_at(&hopper).unwrap();
+        inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        let deadline = Instant::now() + support::SLOW_RUNNER;
+        while !inventory.get_stack(0).is_empty() {
+            assert!(Instant::now() < deadline, "the hopper does not tick");
+            support::server().tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!armed.load(Ordering::Acquire), "the handler did not run");
+        diamonds_in(barrel) + diamonds_on_ground()
+    });
+    assert_eq!(counts, [1, 1], "diamonds (without, with the command)");
+}
+
+/// The content of each kind of block stays once through a change of its data and a move, and
+/// `/data` changes no block state, as `BlockEntity.loadAdditional` does not.
+#[test]
+fn the_content_of_each_block_survives_a_change_of_its_data_and_a_move() {
+    type Fill = Result<&'static Item, &'static str>;
+    let _serial = support::serial();
+    let world = support::world();
+    let at = BlockPos::new(5_808, 100, 0);
+    let to = at.add(2, 0, 0);
+    load_chunks(at);
+    let campfire = "{Items:[{Slot:0b,id:\"minecraft:diamond\",count:1}]}";
+    let lectern = "{Book:{id:\"minecraft:writable_book\",count:1}}";
+    let bees =
+        "{bees:[{entity_data:{id:\"minecraft:bee\"},min_ticks_in_hive:600,ticks_in_hive:0}]}";
+    let recipes = "{RecipesUsed:{\"minecraft:iron_ingot_from_smelting_iron_ore\":5}}";
+    let kinds: [(&Block, Fill, &str); 12] = [
+        (&Block::OAK_SHELF, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (
+            &Block::CHISELED_BOOKSHELF,
+            Ok(&Item::BOOK),
+            "minecraft:book",
+        ),
+        (
+            &Block::DECORATED_POT,
+            Ok(&Item::DIAMOND),
+            "minecraft:diamond",
+        ),
+        (
+            &Block::JUKEBOX,
+            Ok(&Item::MUSIC_DISC_13),
+            "minecraft:music_disc_13",
+        ),
+        (&Block::BREWING_STAND, Ok(&Item::POTION), "minecraft:potion"),
+        (&Block::FURNACE, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::CRAFTER, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::SHULKER_BOX, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::CAMPFIRE, Err(campfire), "minecraft:diamond"),
+        (&Block::LECTERN, Err(lectern), "minecraft:writable_book"),
+        (&Block::BEEHIVE, Err(bees), "min_ticks_in_hive"),
+        (
+            &Block::FURNACE,
+            Err(recipes),
+            "iron_ingot_from_smelting_iron_ore",
+        ),
+    ];
+    let count = |pos: &BlockPos, needle: &str| {
+        let data = world.get_block_entity_nbt(pos);
+        data.map_or(0, |data| format!("{data:?}").matches(needle).count())
+    };
+    let mut wrong = Vec::new();
+    for (block, fill, needle) in kinds {
+        clear(at);
+        world.set_block_state(&at, block.default_state.id, BlockFlags::empty());
+        match fill {
+            Ok(item) => inventory_at(&at)
+                .unwrap()
+                .set_stack(0, ItemStack::new(1, item)),
+            Err(data) => perform(&format!("data merge block 5808 100 0 {data}")),
+        }
+        let (state, filled) = (world.get_block_state_id(&at), count(&at, needle));
+        let before = world.get_block_entity(&at).unwrap();
+        perform("data merge block 5808 100 0 {review:1b}");
+        assert!(
+            !Arc::ptr_eq(&before, &world.get_block_entity(&at).unwrap()),
+            "{}: the command did not run",
+            block.name
+        );
+        let changed = (count(&at, needle), world.get_block_state_id(&at) == state);
+        perform("clone 5808 100 0 5808 100 0 5810 100 0 replace move");
+        let moved = (count(&at, needle), count(&to, needle));
+        let dropped = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.cast_any().is::<ItemEntity>())
+            .count();
+        if (filled, changed, moved, dropped) != (1, (1, true), (0, 1), 0) {
+            wrong.push((block.name, needle, filled, changed, moved, dropped));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(block, content, filled, (after /data, same state), (source, target) of /clone, on the \
+         ground): {wrong:#?}"
+    );
+}
+
 /// The gate used no timer before, so any executor could poll the call.
 #[test]
 fn a_thread_without_a_runtime_can_wait_for_the_gate() {
@@ -551,4 +685,35 @@ fn an_entity_that_a_closing_world_accepts_is_not_lost() {
         back + 1 >= accepted,
         "{accepted} items accepted, {refused} refused, {back} in the save"
     );
+}
+
+/// A caller that goes away, such as a call with a time limit, does not end the unload. The world has
+/// to load again after it.
+#[test]
+fn a_world_loads_again_after_an_unload_whose_caller_went_away() {
+    let _serial = support::serial();
+    let _runtime = support::RUNTIME.enter();
+    let name = "review_dropped";
+    let world = support::server().create_world(name.to_owned(), Dimension::OVERWORLD);
+    support::RUNTIME.block_on(async {
+        tokio::select! {
+            biased;
+            result = support::server().unload_world(name) => assert_eq!(result, Ok(())),
+            () = std::future::ready(()) => {}
+        }
+    });
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    let load = || {
+        support::server().try_create_world_with_seed(name.to_owned(), Dimension::OVERWORLD, None)
+    };
+    let again = loop {
+        match load() {
+            Ok(again) if !Arc::ptr_eq(&again, &world) => break Ok(again),
+            Err(err) if Instant::now() > deadline => break Err(err),
+            _ => assert!(Instant::now() < deadline, "the unload did not end"),
+        }
+        support::server().tick();
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(again.map(|_| ()), Ok(()));
 }
