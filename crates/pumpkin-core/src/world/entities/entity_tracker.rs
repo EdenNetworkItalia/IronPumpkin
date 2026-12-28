@@ -1174,6 +1174,38 @@ impl TrackedEntity {
         Some(((main, equipment), stacks))
     }
 
+    /// Compares `worn` with the equipment of now. Returns the locks that keep the equipment, and
+    /// whether the diff compares with the stacks of `worn` and with their hands. Returns an error
+    /// when the pairing needs another try.
+    fn compare_equipment<'a>(
+        &'a self,
+        living: &'a LivingEntity,
+        worn: &WornItems,
+        waits: bool,
+    ) -> Result<(Option<impl Sized + 'a>, (bool, bool)), JavaPairing> {
+        let current = self.worn_items(living, false);
+        if current.is_none() && waits {
+            return Err(JavaPairing::Busy);
+        }
+        let is_same = current.as_ref().is_some_and(|(_, stacks)| {
+            stacks.len() == worn.stacks.len()
+                && stacks
+                    .iter()
+                    .zip(&worn.stacks)
+                    .all(|((slot, stack), (other, sent))| {
+                        slot == other && is_same_stack(stack, sent)
+                    })
+        });
+        if current.is_some() && !is_same && !worn.is_last_try {
+            return Err(JavaPairing::EquipmentChanged);
+        }
+        let saw = |slots: &[EquipmentSlot]| {
+            is_same && living.last_diff_saw(self.entity.as_ref(), &worn.stacks, slots)
+        };
+        let diff_saw = (saw(&EQUIPMENT_SLOTS), saw(&HANDS));
+        Ok((current.map(|(locks, _)| locks), diff_saw))
+    }
+
     /// Takes the state of the entity and queues it with the `spawn` packets and the `attachments`,
     /// in the order of `ServerEntity.sendPairingData`.
     ///
@@ -1193,32 +1225,14 @@ impl TrackedEntity {
         };
         let entity = self.entity.get_entity();
         let living = self.entity.get_living_entity();
-        // Whether the diff compares with the stacks of the bundle, and with their hands.
-        let mut diff_saw = (true, true);
-        let mut equipment_locks = None;
-        if let Some((living, worn)) = living.zip(worn) {
-            let current = self.worn_items(living, false);
-            if current.is_none() && waits {
-                return JavaPairing::Busy;
-            }
-            let is_same = current.as_ref().is_some_and(|(_, stacks)| {
-                stacks.len() == worn.stacks.len()
-                    && stacks
-                        .iter()
-                        .zip(&worn.stacks)
-                        .all(|((slot, stack), (other, sent))| {
-                            slot == other && is_same_stack(stack, sent)
-                        })
-            });
-            if current.is_some() && !is_same && !worn.is_last_try {
-                return JavaPairing::EquipmentChanged;
-            }
-            let saw = |slots: &[EquipmentSlot]| {
-                is_same && living.last_diff_saw(self.entity.as_ref(), &worn.stacks, slots)
-            };
-            diff_saw = (saw(&EQUIPMENT_SLOTS), saw(&HANDS));
-            equipment_locks = current.map(|(locks, _)| locks);
-        }
+        let equipment = living
+            .zip(worn)
+            .map(|(living, worn)| self.compare_equipment(living, worn, waits))
+            .transpose();
+        let (equipment_locks, diff_saw) = match equipment {
+            Ok(equipment) => equipment.unwrap_or((None, (true, true))),
+            Err(outcome) => return outcome,
+        };
         let attributes = living.map(|living| {
             living
                 .attributes

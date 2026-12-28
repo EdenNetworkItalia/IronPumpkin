@@ -351,6 +351,7 @@ impl ReentryContext {
     /// The context of the running guest call. Host imports are polled by the Store driver
     /// outside the call's task-local scope, so there it is a child of the guest call that made
     /// the import, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
+    #[must_use]
     pub fn current() -> Option<Self> {
         REENTRY_CONTEXT
             .try_with(|scoped| scoped.map(|scoped| scoped.context))

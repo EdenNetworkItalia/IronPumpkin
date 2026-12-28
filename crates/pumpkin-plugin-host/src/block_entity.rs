@@ -407,20 +407,20 @@ impl Container {
     }
 }
 
-/// Puts `stack` in the jukebox `inventory` and returns the record that was there. The item changes
-/// at once: until the end of the guest call, a hopper could take a record that the guest has read.
-/// The game events defer, in call order with those of `start-playing` and `stop-playing`.
+/// Puts `stack` in the jukebox `inventory`. The item changes at once: until the end of the guest
+/// call, a hopper could take a record that the guest has read. The game events defer, in call order
+/// with those of `start-playing` and `stop-playing`.
 pub(crate) fn store_in_jukebox(
     inventory: &Arc<dyn pumpkin_inventory::Inventory>,
     stack: pumpkin_data::item_stack::ItemStack,
-) -> pumpkin_data::item_stack::ItemStack {
+) {
     let Some(jukebox) = inventory
         .as_any()
         .downcast_ref::<entities::jukebox::JukeboxBlockEntity>()
     else {
-        return pumpkin_data::item_stack::ItemStack::EMPTY.clone();
+        return;
     };
-    let previous = jukebox.store_stack(stack);
+    jukebox.store_stack(stack);
     let inventory = Arc::clone(inventory);
     guest::defer("jukebox item", move || {
         if let Some(jukebox) = inventory
@@ -430,7 +430,6 @@ pub(crate) fn store_in_jukebox(
             jukebox.run_effects();
         }
     });
-    previous
 }
 
 #[repr(transparent)]
@@ -495,19 +494,14 @@ impl ContainerBlockEntityView {
 
     /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
     /// an item of it too. Outside an event handler or a command, take an item with this
-    /// function: a stack from `get-stack` can be old when the plugin writes it back. The events
-    /// of a jukebox follow as for `set-stack`. For another container, every event fired during
-    /// this call reaches native handlers only: a Wasm handler does not get it.
+    /// function: a stack from `get-stack` can be old when the plugin writes it back. Inside a
+    /// guest call, every event fired during this call reaches native handlers only: a Wasm
+    /// handler does not get it. For a jukebox, these are the `generic-game-event` of
+    /// `jukebox_stop_play` and the events of the earlier jukebox calls of this guest call.
     #[must_use]
     pub fn remove_stack(&self, slot: u32) -> Option<ItemStack> {
-        if self.0.is_jukebox() {
-            let removed = store_in_jukebox(
-                &self.0.inventory,
-                pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-            );
-            return (!removed.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(removed)));
-        }
-        // A shelf fires the game event of its change here.
+        // A shelf fires the game event of its change here. A jukebox fires the one of the stop, and
+        // those of the earlier calls.
         guest_call::native_handlers_only(|| {
             crate::inventory::remove_stack(self.0.inventory.as_ref(), slot as usize)
         })
