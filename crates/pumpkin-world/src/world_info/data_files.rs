@@ -40,35 +40,6 @@ pub struct DataFileRoot<T> {
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-pub struct WeatherData {
-    #[serde(rename = "rain_time", default)]
-    pub rain_time: i32,
-    #[serde(rename = "raining", default)]
-    pub raining: bool,
-    #[serde(rename = "thundering", default)]
-    pub thundering: bool,
-    #[serde(rename = "thunder_time", default)]
-    pub thunder_time: i32,
-    #[serde(rename = "clear_weather_time", default)]
-    pub clear_weather_time: i32,
-    #[serde(rename = "DataVersion", default)]
-    pub data_version: i32,
-}
-
-impl Default for WeatherData {
-    fn default() -> Self {
-        Self {
-            rain_time: 0,
-            raining: false,
-            thundering: false,
-            thunder_time: 0,
-            clear_weather_time: -1,
-            data_version: 0,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct WorldGenSettingsData {
     #[serde(flatten)]
     pub settings: WorldGenSettings,
@@ -94,17 +65,6 @@ impl WorldGenSettingsData {
             generate_structures: true,
         }
     }
-}
-
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct DimensionClock {
-    pub total_ticks: i64,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct WorldClocksData {
-    pub clocks: std::collections::HashMap<String, DimensionClock>,
-    pub data_version: i32,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -201,47 +161,12 @@ pub fn scheduled_events_path(level_folder: &Path) -> PathBuf {
         .unwrap_or_else(|| minecraft_data_dir(level_folder).join(name))
 }
 
-/// Reads weather from the root data directory, falling back to Paper's overworld directory.
-///
-/// Returns defaults if neither file exists or the selected file and its `_old` copy cannot be read.
-/// An unreadable root file remains authoritative; it does not trigger the Paper fallback.
+/// Where `weather.dat` is read: the root data folder, or Paper's overworld folder.
 #[must_use]
-pub fn read_weather(level_folder: &Path) -> WeatherData {
-    let Some(path) = find_overworld_data_file(level_folder, "weather.dat") else {
-        return WeatherData::default();
-    };
-    // The read logs a failure and keeps a copy of the unreadable file.
-    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
-        return WeatherData::default();
-    };
-    let data_compound = compound.get_compound("data");
-    let c = data_compound.as_ref().map_or(&compound, |v| v);
-    WeatherData {
-        clear_weather_time: c.get_int("clear_weather_time").unwrap_or(0),
-        rain_time: c.get_int("rain_time").unwrap_or(0),
-        thunder_time: c.get_int("thunder_time").unwrap_or(0),
-        raining: c.get_bool("raining").unwrap_or(false),
-        thundering: c.get_bool("thundering").unwrap_or(false),
-        data_version: compound
-            .get_int("DataVersion")
-            .or_else(|| c.get_int("DataVersion"))
-            .unwrap_or(0),
-    }
-}
-
-pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("weather.dat");
-    let mut data_comp = NbtCompound::new();
-    data_comp.put_int("clear_weather_time", data.clear_weather_time);
-    data_comp.put_int("rain_time", data.rain_time);
-    data_comp.put_int("thunder_time", data.thunder_time);
-    data_comp.put_bool("raining", data.raining);
-    data_comp.put_bool("thundering", data.thundering);
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data.data_version);
-    root.put_compound("data", data_comp);
-    write_data_file(&path, root)
+pub fn weather_path(level_folder: &Path) -> PathBuf {
+    let name = "weather.dat";
+    find_overworld_data_file(level_folder, name)
+        .unwrap_or_else(|| minecraft_data_dir(level_folder).join(name))
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -798,63 +723,6 @@ pub fn write_game_rules(
     }
 
     write_data_file(&path, root)
-}
-
-#[must_use]
-pub fn read_world_clocks(level_folder: &Path) -> WorldClocksData {
-    let path = minecraft_data_dir(level_folder).join("world_clocks.dat");
-    // The read logs a failure and keeps a copy of the unreadable file.
-    match read_gzip_or_old(&path) {
-        Ok(Some(compound)) => world_clocks_from_nbt(&compound),
-        Ok(None) | Err(_) => WorldClocksData::default(),
-    }
-}
-
-fn world_clocks_from_nbt(root: &NbtCompound) -> WorldClocksData {
-    let mut result = WorldClocksData::default();
-
-    let Some(inner) = root.get_compound("data") else {
-        return result;
-    };
-
-    // Older builds wrote the version inside `data`.
-    result.data_version = root
-        .get_int("DataVersion")
-        .or_else(|| inner.get_int("DataVersion"))
-        .unwrap_or(0);
-
-    for (key, tag) in &inner.child_tags {
-        if let NbtTag::Compound(dim_compound) = tag {
-            let total_ticks = dim_compound.get_long("total_ticks").unwrap_or(0);
-            result
-                .clocks
-                .insert(key.to_string(), DimensionClock { total_ticks });
-        }
-    }
-
-    result
-}
-
-pub fn write_world_clocks(
-    level_folder: &Path,
-    clocks: &WorldClocksData,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("world_clocks.dat");
-
-    // Vanilla `ClockState` also has `partial_tick`, `rate` and `paused`: they stay as saved.
-    let mut inner = read_world_file(&path)?
-        .and_then(|root| root.get_compound("data").cloned())
-        .unwrap_or_default();
-    // Older builds wrote the version inside `data`.
-    inner.child_tags.remove("DataVersion");
-    for (dim_name, clock) in &clocks.clocks {
-        let mut dim_compound = inner.get_compound(dim_name).cloned().unwrap_or_default();
-        dim_compound.put_long("total_ticks", clock.total_ticks);
-        inner.put_compound(dim_name, dim_compound);
-    }
-
-    write_data_file(&path, saved_data(inner, clocks.data_version))
 }
 
 /// Reads trader spawn settings, preferring root data over Paper's overworld copy.
@@ -1779,44 +1647,18 @@ mod data_version_tests {
         level
     }
 
-    fn clocks() -> WorldClocksData {
-        let clock = DimensionClock { total_ticks: 270 };
-        WorldClocksData {
-            clocks: [("minecraft:overworld".to_string(), clock)].into(),
-            data_version: 5023,
-        }
-    }
-
     fn write_all(dir: &TempDir) {
         write_game_rules(dir.path(), &level(), 5023).unwrap();
-        write_world_clocks(dir.path(), &clocks()).unwrap();
         write_world_gen_settings(dir.path(), &level().world_gen_settings, 5023).unwrap();
-        write_weather(
-            dir.path(),
-            &WeatherData {
-                rain_time: 12,
-                data_version: 5023,
-                ..WeatherData::default()
-            },
-        )
-        .unwrap();
     }
 
     fn assert_content(dir: &TempDir) {
         assert_eq!(read_game_rules(dir.path()).random_tick_speed, 7);
-        assert_eq!(read_world_clocks(dir.path()), clocks());
         let settings = read_world_gen_settings(dir.path()).unwrap();
         assert_eq!(settings, level().world_gen_settings);
-        let weather = read_weather(dir.path());
-        assert_eq!((weather.rain_time, weather.data_version), (12, 5023));
     }
 
-    const FILES: [&str; 4] = [
-        "game_rules.dat",
-        "world_clocks.dat",
-        "world_gen_settings.dat",
-        "weather.dat",
-    ];
+    const FILES: [&str; 2] = ["game_rules.dat", "world_gen_settings.dat"];
 
     fn read(path: &Path) -> NbtCompound {
         read_gzip_or_old(path).unwrap().unwrap()

@@ -4,6 +4,7 @@ mod late_peaceful_tests;
 mod ride_save_tests;
 mod saved_data_tests;
 mod tnt_bench;
+mod world_state_tests;
 
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>

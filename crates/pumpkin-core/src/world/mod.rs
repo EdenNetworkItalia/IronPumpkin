@@ -668,6 +668,7 @@ impl World {
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
+        let worldborder = Worldborder::load(dimension_folder);
         // `load_forced_chunks` adds the tickets at the vanilla forced level once the world is
         // shared.
 
@@ -682,14 +683,7 @@ impl World {
             island_schedule: std::sync::Mutex::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
@@ -1245,6 +1239,7 @@ impl World {
         let mut jobs = vec![
             copied("the forced chunks", || self.copy_forced_chunks()),
             copied("the plugin data", || self.copy_custom_data()),
+            copied("the world border", || self.copy_world_border()),
         ];
         // The code of a mod writes the values.
         jobs.push(copied("the level attachments", || {
@@ -2508,6 +2503,11 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
+        self.worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick();
+
         let time_of_day = {
             let mut level_time = self
                 .level_time

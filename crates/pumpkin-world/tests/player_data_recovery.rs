@@ -19,8 +19,8 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::{
     data::player_data::PlayerDataStorage,
     world_info::data_files::{
-        WeatherData, WorldClocksData, minecraft_data_dir, read_forced_chunks, read_weather,
-        read_world_clocks, write_forced_chunks, write_weather, write_world_clocks,
+        minecraft_data_dir, read_forced_chunks, read_saved_data_at, write_forced_chunks,
+        write_saved_data_at,
     },
 };
 use tempfile::TempDir;
@@ -215,18 +215,15 @@ fn a_missing_player_file_is_a_new_player() {
 fn an_unreadable_world_data_file_survives_the_default_and_the_next_save() {
     let dir = scratch();
     let world = dir.path();
-    let mut clocks = WorldClocksData::default();
-    clocks.clocks.insert(
-        "minecraft:the_end".to_string(),
-        pumpkin_world::world_info::data_files::DimensionClock { total_ticks: 99 },
-    );
-    write_world_clocks(world, &clocks).unwrap();
     let path = minecraft_data_dir(world).join("world_clocks.dat");
+    let mut clocks = NbtCompound::new();
+    clocks.put_compound("minecraft:the_end", player(99));
+    write_saved_data_at(&path, clocks).unwrap();
     let truncated = fs::read(&path).unwrap()[..20].to_vec();
     fs::write(&path, &truncated).unwrap();
 
-    assert_eq!(read_world_clocks(world), WorldClocksData::default());
-    write_world_clocks(world, &WorldClocksData::default()).unwrap();
+    assert!(read_saved_data_at(path.clone()).is_err());
+    write_saved_data_at(&path, NbtCompound::new()).unwrap();
 
     let kept: Vec<_> = fs::read_dir(minecraft_data_dir(world))
         .unwrap()
@@ -245,25 +242,17 @@ fn an_unreadable_world_data_file_survives_the_default_and_the_next_save() {
 #[test]
 fn the_old_copy_of_a_world_data_file_is_read() {
     let dir = scratch();
-    let world = dir.path();
-    let weather = |raining| WeatherData {
-        raining,
-        data_version: 5023,
-        ..WeatherData::default()
-    };
-    write_weather(world, &weather(true)).unwrap();
-    write_weather(world, &weather(false)).unwrap();
-    let path = minecraft_data_dir(world).join("weather.dat");
+    let path = minecraft_data_dir(dir.path()).join("weather.dat");
+    write_saved_data_at(&path, player(1)).unwrap();
+    write_saved_data_at(&path, player(0)).unwrap();
+    let first = || read_saved_data_at(path.clone()).unwrap().unwrap().0;
     fs::write(&path, b"cut").unwrap();
 
-    assert!(
-        read_weather(world).raining,
-        "`weather.dat_old` has the first save"
-    );
+    assert_eq!(first(), player(1), "`weather.dat_old` has the first save");
 
     // The crash window of a save: `weather.dat` is gone and `weather.dat_old` is whole.
     fs::remove_file(&path).unwrap();
-    assert!(read_weather(world).raining);
+    assert_eq!(first(), player(1));
 }
 
 #[test]

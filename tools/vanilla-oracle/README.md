@@ -144,8 +144,8 @@ The chunk list in the script must match the entries of `template_start_tags_matc
 ## Saved data files
 
 `SavedDataOracle.java` reads the scoreboard, custom boss events, scheduled events, stopwatches,
-random sequences and command storage files of a world with the vanilla codecs. Run it after a change of one of these
-formats, on a world that the server saved.
+random sequences, command storage, weather, world clocks and world border files of a world with the
+vanilla codecs. Run it after a change of one of these formats, on a world that the server saved.
 
 ```bash
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle check <world> <out>

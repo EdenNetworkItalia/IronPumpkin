@@ -26,6 +26,15 @@ pub(super) fn number(tag: &NbtTag) -> Option<i64> {
     }
 }
 
+/// A number of any kind, as vanilla `Codec.FLOAT` and `Codec.DOUBLE` read it.
+pub(super) fn decimal(tag: &NbtTag) -> Option<f64> {
+    match tag {
+        NbtTag::Float(value) => Some(f64::from(*value)),
+        NbtTag::Double(value) => Some(*value),
+        _ => number(tag).map(|value| value as f64),
+    }
+}
+
 /// `None`: the value of `key` is not a boolean.
 pub(super) fn flag(entry: &NbtCompound, key: &str, absent: bool) -> Option<bool> {
     entry

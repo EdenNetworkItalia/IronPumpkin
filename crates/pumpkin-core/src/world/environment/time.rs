@@ -142,8 +142,10 @@ impl LevelTime {
 
         let (total_ticks, partial_tick, rate) = self.pack_network_state(advance_time);
 
+        let clock = i32::from(world.dimension == Dimension::THE_END);
+
         world.broadcast_editioned(
-            &CUpdateTime::new_clock(self.world_age, 0, total_ticks, partial_tick, rate),
+            &CUpdateTime::new_clock(self.world_age, clock, total_ticks, partial_tick, rate),
             &CSetTime::new(self.time_of_day as _), // TODO do we need to tell bedrock that time is frozen?
         );
     }
@@ -401,10 +403,16 @@ mod tests {
         let saved = AnvilLevelInfo.read_world_info(&server.basic_config.get_world_path())?;
         let overworld = LevelTime::for_dimension(&Dimension::OVERWORLD, &saved);
         let nether = LevelTime::for_dimension(&Dimension::THE_NETHER, &saved);
-        assert_eq!(overworld.time_of_day, 18_000);
         assert_eq!(overworld.world_age, game_time);
         assert_eq!(nether.world_age, overworld.world_age);
         assert_eq!(nether.time_of_day, 0);
+        server.shutdown().await;
+        // `world_clocks.dat` holds the day time: it takes a restart to read it.
+        drop(world);
+        drop(server);
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert_eq!(world.get_time_of_day(), 18_000);
         server.shutdown().await;
         Ok(())
     }

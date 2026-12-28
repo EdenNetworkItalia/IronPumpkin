@@ -684,6 +684,7 @@ impl Server {
             if let Some(error) = world.custom_data_error() {
                 return Err(WorldInfoError::IoError(error));
             }
+            server.restore_world_state(&world);
             worlds_vec.push(Self::prepare_world(world));
         }
 
@@ -1036,6 +1037,7 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .world_age = sibling.get_world_age();
         }
+        self.restore_world_state(&world);
         let world = Self::prepare_world(world);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
