@@ -3772,13 +3772,14 @@ impl LivingEntity {
                 });
             }
 
-            // `LivingEntity.dropExperience`
+            // `LivingEntity.dropExperience`, where a player is an `isAlwaysExperienceDropper`.
             let gives_experience = || {
                 perished
                     && !is_spectator
-                    && has_player_kill
-                    && world.level_info.load().game_rules.mob_drops
-                    && dyn_self.should_drop_experience()
+                    && (is_player
+                        || has_player_kill
+                            && world.level_info.load().game_rules.mob_drops
+                            && dyn_self.should_drop_experience())
             };
             let reward = || {
                 if gives_experience() {

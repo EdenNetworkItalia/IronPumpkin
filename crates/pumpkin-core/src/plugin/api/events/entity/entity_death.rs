@@ -34,8 +34,7 @@ pub struct PlayerDeathEvent {
     pub death_message: TextComponent,
 
     /// The experience that the player drops. It starts with what this death drops without a
-    /// handler: 0 when the player keeps its inventory or is a spectator, when no player hit it
-    /// lately, or when `mob_drops` is off.
+    /// handler: 0 when the player keeps its inventory or is a spectator.
     ///
     /// The player drops the value that all handlers leave. `LivingExperienceDropEvent` follows with
     /// that value. A value equal to the start value counts as not set: the drop then follows the

@@ -173,10 +173,6 @@ fn equip(player: &Player) {
         .unwrap()
         .put(&EquipmentSlot::HEAD, ItemStack::new(1, &Item::IRON_HELMET));
     player.set_experience(10, 0.0, 0);
-    player
-        .living_entity
-        .last_hurt_by_player_memory_time
-        .store(100, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn equipped() -> Vec<(u16, u8)> {
@@ -321,6 +317,7 @@ async fn the_death_event_decides_what_the_player_keeps() -> TestResult {
 
 /// The orbs have the `dropped_exp` that the event has after all handlers. A value that no handler
 /// changed follows the player and `keep_inventory` after the handlers.
+/// A player drops experience without a player hit and with `mob_drops` off, as in vanilla.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_death_event_decides_the_dropped_experience() -> TestResult {
     type Handle = fn(&mut PlayerDeathEvent);
@@ -353,7 +350,10 @@ async fn the_death_event_decides_the_dropped_experience() -> TestResult {
     ];
     for (case, rule, handlers, expected) in cases {
         let scene = scene().await?;
-        scene.game_rules(|data| data.game_rules.keep_inventory = rule);
+        scene.game_rules(|data| {
+            data.game_rules.keep_inventory = rule;
+            data.game_rules.mob_drops = false;
+        });
         let initial = Arc::new(Mutex::new(Vec::new()));
         let sink = initial.clone();
         scene.on::<PlayerDeathEvent>(move |event| sink.lock().unwrap().push(event.dropped_exp));
