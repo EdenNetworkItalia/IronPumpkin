@@ -564,7 +564,7 @@ The carver list accepts the vanilla carvers. The built-in types `add_carvers` an
 
 `add_carvers`, `carver_type`, `chunk_generator`, `biome_source`, `density_function_type`, mod biomes, mod structures and structure modifiers come last, in one design pass. The generator computes one carver list per dimension (`uniform_carvers`), the biome id is `u8`, and the structure keys and their save keys are generated. That pass decides between two routes. Option S1 of `research/worldgen-tickets.md` section 3.4 is an engine change: an overlay of the structure keys across about 8 files. The other route is the source patch route of M4 task 2.1.2. A modpack then patches the server source itself.
 
-The structure template palette keeps the custom properties of mod blocks (#135). A palette entry keeps string properties and resolves them through `Block::from_string_properties` (`research/worldgen-tickets.md` section 5).
+The structure template palette keeps the custom properties of mod blocks (#135). A palette entry of a mod block resolves its strings through `Block::from_string_properties` once and holds the state id, which saves back with every property. An entry that does not resolve keeps its saved form (`research/worldgen-tickets.md` section 5).
 
 Rejected alternatives:
 - Native Rust feature values as the public contract (research F1): an upstream change to a feature struct breaks every mod.

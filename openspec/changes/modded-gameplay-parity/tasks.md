@@ -76,7 +76,7 @@ Rules for every task:
   - Reject a duplicate name and the `minecraft` namespace. Close the registry at the freeze.
   - Add the eight registries of task 6.14 in `core/data/decoder_types.rs`, with the traits that mods implement. Each trait takes the full `pumpkin-core` context. Do not change a use site.
   - Verify: requirements "Decoder registries" and "Decoder registries are server-only" of `neoforge-static-registries`.
-- [ ] 6.8 Structure template palette keeps mod block properties (#135)
+- [x] 6.8 Structure template palette keeps mod block properties (#135)
   - Needs: nothing in this change.
   - Files: `world/generation/structure/template/structure_template.rs`, `world/generation/structure/template/processor.rs`, `world/block/state_nbt.rs`.
   - Keep string properties in `PaletteEntry`. Resolve them through `state_nbt::block_state_from_compound`.

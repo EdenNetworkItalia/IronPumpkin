@@ -99,6 +99,11 @@ pub fn read_palette_entry(tag: &NbtTag) -> (BlockStateId, bool) {
         NbtTag::Long(id) => return numeric_palette_state(*id),
         _ => return (unknown_block_state(), false),
     };
+    read_palette_compound(compound)
+}
+
+/// [`read_palette_entry`] for the compound form of an entry.
+pub(crate) fn read_palette_compound(compound: &NbtCompound) -> (BlockStateId, bool) {
     let (Some(name), properties) = state_compound_parts(compound) else {
         return (unknown_block_state(), false);
     };
