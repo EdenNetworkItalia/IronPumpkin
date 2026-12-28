@@ -211,9 +211,10 @@ interface block-entity {
         set-stack: async func(slot: u32, stack: option<item-stack>);
         /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
         /// an item of it too. Outside an event handler or a command, take an item with this
-        /// function: a stack from `get-stack` can be old when the plugin writes it back. The events
-        /// of a jukebox follow as for `set-stack`. For another container, every event fired during
-        /// this call reaches native handlers only: a Wasm handler does not get it.
+        /// function: a stack from `get-stack` can be old when the plugin writes it back. Inside a
+        /// guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it. For a jukebox, these are the `generic-game-event` of
+        /// `jukebox_stop_play` and the events of the earlier jukebox calls of this guest call.
         remove-stack: func(slot: u32) -> option<item-stack>;
         /// Removes every stack at once. The events of a jukebox follow as for `set-stack`.
         clear: func();
