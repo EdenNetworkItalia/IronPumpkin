@@ -302,7 +302,7 @@ fn a_take_leaves_another_entity_alone() {
     let pos = BlockPos::new(6_160, 100, 0);
     place(pos, &Block::BARREL);
     let marker: Arc<dyn EntityBase> = Arc::new(Entity::new(
-        support::world().clone(),
+        support::world(),
         pos.add(0, 2, 0).to_f64(),
         &EntityType::MARKER,
     ));
