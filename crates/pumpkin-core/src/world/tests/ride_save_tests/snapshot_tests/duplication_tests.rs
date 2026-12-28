@@ -30,6 +30,7 @@ use pumpkin_world::level::ChunkSaveHook;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod final_review_tests;
 mod full_snapshot_tests;
 mod leave_tests;
 mod memory_tests;
