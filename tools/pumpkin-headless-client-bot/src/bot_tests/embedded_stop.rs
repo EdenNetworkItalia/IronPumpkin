@@ -252,10 +252,13 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         let players = server.basic_config.get_world_path().join("players");
         let path = players.join("data").join(format!("{id}.dat"));
         let advancements = players.join("advancements").join(format!("{id}.json"));
+        // The state of a player that left waits for the next save.
+        server.save_all().await?;
         if path.exists() || advancements.exists() {
             return Err("Interrupted join saved player data or advancements".to_string());
         }
         Box::pin(disconnect_from_join_hook(&server)).await?;
+        server.save_all().await?;
         if !path.exists() || !advancements.exists() {
             return Err("Disconnect from a completed join hook did not save player data".into());
         }
