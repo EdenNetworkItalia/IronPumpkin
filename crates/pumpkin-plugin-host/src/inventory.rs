@@ -894,3 +894,7 @@ impl PlayerInventory {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "inventory_tests.rs"]
+mod tests;
