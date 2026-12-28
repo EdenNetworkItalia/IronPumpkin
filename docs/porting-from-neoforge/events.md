@@ -259,9 +259,9 @@ A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `sc
 
 A task of a Wasm plugin that still moves an item follows these rules, because a hopper or a player can take the item between two calls:
 
-- Take the item with the function that removes and returns the stack: `remove-stack` of a container or `remove-item` of an inventory. Do not write back a stack that the task read before.
+- Take the item with the function that removes and returns the stack: `remove-stack` of a container, `remove-item` of an inventory, or `take-item-entity` of the interface `neoforge-events` for an item on the ground (`Entity::take_item_entity` in the SDK). Do not write back a stack that the task read before.
 - `set-block-entity-nbt` returns an error when an item moved since the same guest call read the data with `get-block-entity-nbt`. Read the data again, then repeat the change.
-- An item entity has no function that removes and returns its stack. Take it in an event handler.
+- `take-item-entity` returns none when a player, a mob, a hopper or another task took the item entity before. After a partial pickup it returns the rest. Do not read the stack of an item entity and then call `remove`: a hopper can take a part between the two calls.
 
 A save never runs inside a tick, a handler or a command, because an item can be between two places there. `Server::save_all` from such a place returns an error at once, and the save runs at the end of the tick.
 

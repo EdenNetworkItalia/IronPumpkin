@@ -3228,9 +3228,10 @@ interface block-entity {
         set-stack: async func(slot: u32, stack: option<item-stack>);
         /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
         /// an item of it too. Outside an event handler or a command, take an item with this
-        /// function: a stack from `get-stack` can be old when the plugin writes it back. The events
-        /// of a jukebox follow as for `set-stack`. For another container, every event fired during
-        /// this call reaches native handlers only: a Wasm handler does not get it.
+        /// function: a stack from `get-stack` can be old when the plugin writes it back. Inside a
+        /// guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it. For a jukebox, these are the `generic-game-event` of
+        /// `jukebox_stop_play` and the events of the earlier jukebox calls of this guest call.
         remove-stack: func(slot: u32) -> option<item-stack>;
         /// Removes every stack at once. The events of a jukebox follow as for `set-stack`.
         clear: func();
@@ -10206,10 +10207,17 @@ interface item-stack {
         /// Sets a data component on this item stack.
         set-component: async func(component: data-component, value: list<u8>);
         /// Removes a data component from this item stack.
+        /// As `ItemStack#remove` in NeoForge, the stack then does not have the component, also when its
+        /// item has it by default.
         remove-component: async func(component: data-component);
         /// Serializes this item stack into an NBT compound tree, returning none if the stack is empty.
+        /// This is the saved form of the stack. It also carries the items and components of an absent
+        /// mod, which no other function shows. Store it unchanged and pass it to `from-nbt` to get them
+        /// back.
         to-nbt: async func() -> result<option<nbt-tree>, string>;
         /// Deserializes an item stack from an NBT compound tree.
+        /// A component that does not load stays in the stack without effect, and an unknown item is a
+        /// placeholder that keeps its data.
         from-nbt: static func(nbt-data: nbt-tree) -> option<item-stack>;
         /// Returns the `minecraft:custom_data` NBT compound tree, if present.
         get-raw-custom-data: async func() -> option<nbt-tree>;
@@ -13405,7 +13413,8 @@ interface metadata {
 
 // neoforge-events.wit
 /// The events that IronPumpkin fires with the names, fields, cancel and result rules of
-/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events.
+/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events. The
+/// other functions that only IronPumpkin has are here too.
 ///
 /// A handler registers by name, and `handle-event` receives the event. The host compares each
 /// type of this interface with the one of the guest, so a published record or enum never changes,
@@ -13438,6 +13447,15 @@ interface neoforge-events {
     ///
     /// Returns an error for a name that the server does not know.
     register-event: func(context: borrow<context>, handler-id: u32, name: string, event-priority: event-priority, blocking: bool) -> result<_, string>;
+
+    /// Removes an item entity from its world and returns the stack that it has at that moment, in
+    /// one step: a player, a mob, a hopper or a merge with another item entity gets none of it.
+    /// After a partial pickup, this returns the rest. The `entity-leave-level-event` and the
+    /// removal for the clients follow after the guest call returns.
+    ///
+    /// Returns none, and changes nothing, when the entity is no item entity or when somebody took or
+    /// removed it before.
+    take-item-entity: func(entity: borrow<entity>) -> option<item-stack>;
 
     /// NeoForge `TriState`: allow, let vanilla decide, or refuse.
     enum tri-state {
@@ -16296,6 +16314,8 @@ interface player {
         /// Sends a Bedrock-specific clientbound packet to the player.
         send-packet: async func(packet: bedrock-packet);
         /// Sends an already-encoded clientbound Bedrock game packet directly to the player.
+        /// While a Wasm plugin handles `packet-sent-event`, the packet goes out after the guest call
+        /// returns, in call order with the other packets of the guest call.
         send-raw-packet: func(packet-id: u16, payload: list<u8>);
         /// Opens a Bedrock custom form for the player.
         open-form: async func(form: form) -> u32;
@@ -16323,6 +16343,8 @@ interface player {
         /// Sends a Java-specific clientbound packet to the player.
         send-packet: async func(packet: java-packet);
         /// Sends an already-encoded clientbound packet directly to the player without re-observing it.
+        /// While a Wasm plugin handles `packet-sent-event`, the packet goes out after the guest call
+        /// returns, in call order with the other packets of the guest call.
         send-raw-packet: func(packet-id: s32, payload: list<u8>);
         /// Enqueues already-framed clientbound packet bytes directly without firing `PacketSentEvent`.
         send-raw-packet-data-unobserved: func(data: list<u8>);
@@ -16343,6 +16365,9 @@ interface player {
         /// Clears all custom resource packs for the Java player.
         clear-resource-packs: async func();
         /// Kicks the Java player with the specified options.
+        /// While a Wasm plugin handles `packet-sent-event`, the disconnect packet and the close run
+        /// after the guest call returns. This call then returns before the write of the packet and
+        /// before the connection closes.
         kick: async func(options: java-kick-options);
         /// Sends a clientbound `GameEvent` packet to the Java player.
         send-game-event: func(event: client-game-event, value: f32);
@@ -16376,6 +16401,8 @@ interface player {
         /// Returns the player's permission level (0-4).
         get-permission-level: func() -> permission-level;
         /// Sets the player's permission level.
+        /// Returns normally and keeps the level when a handler of the permissions changed event cancels
+        /// the change.
         set-permission-level: async func(level: permission-level);
         /// Grants or denies a specific permission node for the player.
         set-permission: func(node: string, value: bool);
@@ -16390,6 +16417,8 @@ interface player {
         /// Sets the player's display name.
         set-display-name: func(display-name: text-component);
         /// Gets the player's custom tab list name.
+        /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it.
         get-tab-list-name: func() -> option<text-component>;
         /// Sets the player's custom tab list name.
         set-tab-list-name: func(name: option<text-component>);
@@ -16468,12 +16497,20 @@ interface player {
         /// Opens a written book interface for the player from the specified hand.
         open-book: func(hand: hand);
         /// Forces the sign text editor to open for the player at the specified sign block position.
+        /// The editor opens after the guest call returns, so that a handler of `player-open-sign-event`
+        /// can run.
         open-sign-editor: func(pos: block-pos, is-front-text: bool);
         /// Broadcasts an arm-swing animation for this player's specified hand.
         swing-hand: async func(hand: hand);
         /// Sets the player's velocity / motion vector.
+        /// The velocity applies after the guest call returns, so that a handler of
+        /// `player-velocity-event` can run. A read in the same guest call may see the old or the new
+        /// value: work that reaches no Wasm handler runs at once.
         set-velocity: func(velocity: position);
         /// Applies directional knockback impulse to the player.
+        /// The knockback applies after the guest call returns, so that a handler of
+        /// `entity-knockback-event` can run. A read in the same guest call may see the old or the new
+        /// value: work that reaches no Wasm handler runs at once.
         apply-knockback: func(strength: f64, x: f64, z: f64);
         /// Returns whether the player is currently sneaking.
         is-sneaking: func() -> bool;
@@ -16500,6 +16537,8 @@ interface player {
         /// Returns the current number of freeze ticks on the player.
         get-freeze-ticks: func() -> s32;
         /// Sends custom server links to the player (displayed in the client Esc pause menu in 1.21+).
+        /// The links go out after the guest call returns, so that a handler of
+        /// `player-links-send-event` can run.
         set-server-links: func(links: list<server-link>);
         /// Teleports the player to a position in a world.
         teleport: async func(position: position, yaw: option<f32>, pitch: option<f32>, %world: %world);
@@ -16528,8 +16567,14 @@ interface player {
         /// Gives a status effect to the player.
         add-effect: async func(effect: status-effect-instance);
         /// Removes a status effect from the player.
+        /// The removal applies after the guest call returns, so that a handler of
+        /// `effect-particle-modification-event` can run. A read in the same guest call may see the old
+        /// or the new value: work that reaches no Wasm handler runs at once.
         remove-effect: func(effect: status-effect-type);
         /// Clears all active status effects from the player.
+        /// The removal applies after the guest call returns, so that a handler of
+        /// `effect-particle-modification-event` can run. A read in the same guest call may see the old
+        /// or the new value: work that reaches no Wasm handler runs at once.
         clear-effects: func();
         /// Checks if a status effect is currently applied to the player.
         has-effect: func(effect: status-effect-type) -> bool;
@@ -16558,14 +16603,26 @@ interface player {
         /// Gets the value of a statistic for this player in the given category and ID.
         get-statistic: func(category: statistic-category, stat-id: s32) -> s32;
         /// Sets the value of a statistic for this player in the given category and ID.
+        /// The change applies after the guest call returns, so that a handler of
+        /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+        /// the new value: work that reaches no Wasm handler runs at once.
         set-statistic: func(category: statistic-category, stat-id: s32, value: s32);
         /// Increments the value of a statistic for this player in the given category and ID.
+        /// The change applies after the guest call returns, so that a handler of
+        /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+        /// the new value: work that reaches no Wasm handler runs at once.
         increment-statistic: func(category: statistic-category, stat-id: s32, amount: s32);
         /// Gets the value of a custom statistic for this player.
         get-custom-statistic: func(stat: custom-statistic) -> s32;
         /// Sets the value of a custom statistic for this player.
+        /// The change applies after the guest call returns, so that a handler of
+        /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+        /// the new value: work that reaches no Wasm handler runs at once.
         set-custom-statistic: func(stat: custom-statistic, value: s32);
         /// Increments the value of a custom statistic for this player.
+        /// The change applies after the guest call returns, so that a handler of
+        /// `player-statistic-increment-event` can run. A read in the same guest call may see the old or
+        /// the new value: work that reaches no Wasm handler runs at once.
         increment-custom-statistic: func(stat: custom-statistic, amount: s32);
         /// Sends the player's updated statistics packet to the client.
         send-stats: func();
@@ -16613,8 +16670,12 @@ interface player {
         /// enchantments (Fortune / Silk Touch), damaging the held tool, adding exhaustion, and updating statistics.
         break-block: async func(pos: block-pos) -> bool;
         /// Returns whether the player can harvest drops from the block at `pos` with their currently held item.
+        /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it.
         can-harvest-block: func(pos: block-pos) -> bool;
         /// Returns the player's current mining speed against the block at `pos` (accounting for held tool, Efficiency, effects, and water/air state).
+        /// Inside a guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it.
         get-mining-speed: func(pos: block-pos) -> f32;
         /// Returns the item in the specified ender chest slot (0-26).
         get-ender-chest-item: func(slot: u8) -> option<item-stack>;

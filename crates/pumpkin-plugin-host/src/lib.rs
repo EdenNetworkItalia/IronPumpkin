@@ -21,6 +21,7 @@ pub mod gui;
 pub mod i18n;
 pub mod inventory;
 pub mod ipc;
+pub mod item_entity;
 pub mod item_stack;
 pub mod java_dialogs;
 pub mod logging;
