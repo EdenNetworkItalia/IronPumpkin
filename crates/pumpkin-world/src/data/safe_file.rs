@@ -98,7 +98,7 @@ pub fn old_path(path: &Path) -> PathBuf {
 }
 
 /// The stem and the extension of a file: `<name>.dat` gives `<name>` and `.dat`.
-fn name_parts(path: &Path) -> (String, String) {
+pub(super) fn name_parts(path: &Path) -> (String, String) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let extension = path
         .extension()
@@ -337,9 +337,15 @@ fn stop_saves(path: &Path, unreadable: &Path, cause: io::Error) -> ReadError {
     ReadError::Io(cause)
 }
 
-/// Fails for a file that no read could open, and for an unreadable file that is the only copy of
-/// its data.
+/// Fails for a folder, for a file that no read could open, and for an unreadable file that is the only
+/// copy of its data.
 fn check_replaceable(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Err(io::Error::new(
+            ErrorKind::IsADirectory,
+            "a folder is in the place of the file",
+        ));
+    }
     if lock(&UNREAD).contains(path) {
         return Err(io::Error::other("the file could not be read"));
     }
@@ -527,11 +533,7 @@ type TryWrite = fn(&Path, &[u8], last: bool) -> io::Result<bool>;
 
 fn try_write(target: &Path, bytes: &[u8], last: bool) -> io::Result<bool> {
     let replaced = write_temporary(target, bytes, |temporary| {
-        if let Ok(current) = fs::metadata(target) {
-            #[cfg(unix)]
-            copy_owner(&current, temporary);
-            fs::set_permissions(temporary, current.permissions())?;
-        }
+        keep_rights(target, temporary)?;
         fs::rename(temporary, target)
     });
     match replaced {
@@ -550,6 +552,16 @@ fn try_write(target: &Path, bytes: &[u8], last: bool) -> io::Result<bool> {
         }
         Err(write_error) => Err(write_error),
     }
+}
+
+/// Gives a new file the owner and the permissions of the one that it replaces.
+fn keep_rights(target: &Path, temporary: &Path) -> io::Result<()> {
+    let Ok(current) = fs::metadata(target) else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    copy_owner(&current, temporary);
+    fs::set_permissions(temporary, current.permissions())
 }
 
 /// Gives a file the owner and the group of another one, as far as the user may do that.
@@ -638,23 +650,78 @@ fn write_temporary(
     bytes: &[u8],
     put_in_place: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = path.with_file_name(format!(
-        "{name}.{}.{}.tmp",
-        std::process::id(),
-        SAVES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut file = File::create(&temporary)?;
+    put_in_place(&TemporaryFile::new(path, bytes)?.0)
+}
+
+/// A file with new bytes beside the one that it replaces. It goes away unless it was renamed.
+struct TemporaryFile(PathBuf);
+
+impl TemporaryFile {
+    fn new(path: &Path, bytes: &[u8]) -> io::Result<Self> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let temporary = Self(path.with_file_name(format!(
+            "{name}.{}.{}.tmp",
+            std::process::id(),
+            SAVES.fetch_add(1, Ordering::Relaxed)
+        )));
+        let mut file = File::create(&temporary.0)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        drop(file);
-        put_in_place(&temporary)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        Ok(temporary)
     }
-    written
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// What happens to the file that a new one replaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Replace {
+    /// It stays as `_old`, as in [`write_replacing`].
+    KeepOld,
+    /// It goes away in one step, as in [`write_atomic`].
+    InOneStep,
+}
+
+/// The first half of a write. The file keeps its content until [`Self::put_in_place`].
+pub(super) struct Prepared {
+    target: PathBuf,
+    temporary: TemporaryFile,
+    replace: Replace,
+}
+
+impl Prepared {
+    pub(super) fn new(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<Self> {
+        check_replaceable(path)?;
+        let target = match replace {
+            Replace::KeepOld => {
+                check_replaceable(&old_path(path))?;
+                path.to_path_buf()
+            }
+            Replace::InOneStep => link_target(path),
+        };
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        Ok(Self {
+            temporary: TemporaryFile::new(&target, bytes)?,
+            target,
+            replace,
+        })
+    }
+
+    pub(super) fn put_in_place(self) -> io::Result<()> {
+        match self.replace {
+            Replace::KeepOld => replace_file(&self.target, &self.temporary.0),
+            Replace::InOneStep => {
+                keep_rights(&self.target, &self.temporary.0)?;
+                rename(&self.temporary.0, &self.target)
+            }
+        }
+    }
 }
 
 fn replace_file(target: &Path, new: &Path) -> io::Result<()> {

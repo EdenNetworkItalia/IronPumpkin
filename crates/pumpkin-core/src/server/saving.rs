@@ -13,6 +13,7 @@ use pumpkin_world::world_info::anvil::AnvilLevelInfo;
 use tracing::error;
 
 use pumpkin_data::dimension::Dimension;
+use pumpkin_util::text::{TextComponent, color::NamedColor};
 
 use super::{Server, same_folder};
 use crate::plugin::api::events::world::{
@@ -75,17 +76,30 @@ impl Server {
         timer.last_start = Some(Instant::now());
         let server = self.clone();
         self.spawn_task(async move {
-            let error = server.save_everything(Wait::ForTick).await.result().err();
+            let outcome = server.save_everything(Wait::ForTick).await;
+            let error = outcome.result().err();
             let mut timer = server.save_timer();
             if let Some(err) = &error
                 && timer.last_error != error
             {
                 error!("The autosave failed: {err}");
+                if outcome.has_failed() {
+                    server.tell_operators(&format!("The server cannot save: {err}"));
+                }
             }
             timer.last_error = error;
             drop(timer);
             drop(running);
         });
+    }
+
+    fn tell_operators(&self, message: &str) {
+        let message = TextComponent::text(message.to_owned()).color_named(NamedColor::Red);
+        for player in self.get_all_players() {
+            if player.permission_lvl.load() >= self.basic_config.op_permission_level {
+                player.send_system_message(&message);
+            }
+        }
     }
 
     fn save_timer(&self) -> MutexGuard<'_, SaveTimer> {

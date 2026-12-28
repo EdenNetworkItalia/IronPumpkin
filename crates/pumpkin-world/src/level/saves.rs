@@ -52,9 +52,7 @@ impl Drop for QueuedTerrain {
     }
 }
 
-fn lock(
-    waiting: &WaitingTerrain,
-) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, SyncChunk>> {
+fn lock(waiting: &WaitingTerrain) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, SyncChunk>> {
     waiting
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -160,13 +158,11 @@ impl Level {
 
     /// Writes the copies of a save to the region files, and what earlier saves could not write. They
     /// are on the disk when it returns.
-    pub async fn write_terrain(
-        &self,
-        mut terrain: QueuedTerrain,
-    ) -> Result<(), ChunkWritingError> {
+    pub async fn write_terrain(&self, mut terrain: QueuedTerrain) -> Result<(), ChunkWritingError> {
         let positions: Vec<_> = terrain.positions().collect();
         self.fill_block_biomes(&terrain.copies).await;
-        self.chunk_saver.release(&std::mem::take(&mut terrain.copies));
+        self.chunk_saver
+            .release(&std::mem::take(&mut terrain.copies));
         self.chunk_saver.sync_regions(&positions, true).await?;
         if terrain.failed > 0 {
             let failed = format!("{} chunks panicked in their save", terrain.failed);

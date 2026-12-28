@@ -1215,18 +1215,32 @@ impl PoiStorage {
         write_files(files, result, |region, ok| self.written(region, ok))
     }
 
-    /// Copies the regions that changed. The result writes them, without the lock of the storage.
-    /// Write the copies in the order in which they were taken.
+    /// Copies the regions that changed. The result has their positions, for [`Self::keep_changed`],
+    /// and writes them, without the lock of the storage. Write the copies in the order in which they
+    /// were taken.
     pub fn copy_changed(
         storage: &Mutex<Self>,
-    ) -> impl FnOnce(&Mutex<Self>) -> std::io::Result<()> + Send + use<> {
+    ) -> (
+        Vec<(i32, i32)>,
+        impl FnOnce(&Mutex<Self>) -> std::io::Result<()> + Send + use<>,
+    ) {
         let (files, result) = lock(storage).take_files();
-        move |storage| {
+        let regions = files.iter().map(|file| file.region).collect();
+        let write = move |storage: &Mutex<Self>| {
             let saving = lock(storage).saving.clone();
             let _saving = lock(&saving);
             write_files(files, result, |region, ok| {
                 lock(storage).written(region, ok);
             })
+        };
+        (regions, write)
+    }
+
+    /// Marks regions as changed again, because the write of their copies does not run.
+    pub fn keep_changed(storage: &Mutex<Self>, regions: &[(i32, i32)]) {
+        let mut storage = lock(storage);
+        for &region in regions {
+            storage.written(region, false);
         }
     }
 
@@ -1235,7 +1249,8 @@ impl PoiStorage {
     /// # Errors
     /// See [`Self::save_all`].
     pub fn save_shared(storage: &Mutex<Self>) -> std::io::Result<()> {
-        Self::copy_changed(storage)(storage)
+        let (_, write) = Self::copy_changed(storage);
+        write(storage)
     }
 
     /// The files of the regions that changed, and the last failure.

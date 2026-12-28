@@ -1,6 +1,6 @@
 use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
 use crate::entity::player::Player;
-use crate::world::snapshot::{SaveJob, all_of, guarded};
+use crate::world::snapshot::{MarkAgain, SaveJob, all_of, guarded};
 use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
 use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl, MapIdImpl};
@@ -132,10 +132,12 @@ impl MapManager {
 
     /// Copies the maps that changed since their last save, for their write.
     pub(crate) fn copy_changed(self: &Arc<Self>) -> SaveJob {
-        let last_id = self
-            .index_dirty
-            .swap(false, Ordering::AcqRel)
-            .then(|| self.last_map_id.load(Ordering::Acquire));
+        let last_id = self.index_dirty.swap(false, Ordering::AcqRel).then(|| {
+            let maps = self.clone();
+            let mark = move || maps.index_dirty.store(true, Ordering::Release);
+            let last_id = self.last_map_id.load(Ordering::Acquire);
+            (last_id, MarkAgain::new(mark))
+        });
         let changed: Vec<_> = self
             .maps
             .iter()
@@ -145,30 +147,33 @@ impl MapManager {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let changed = std::mem::take(&mut data.save_dirty);
-                changed.then(|| (*entry.key(), map.clone(), data.to_saved_data()))
+                changed.then(|| {
+                    let copy = data.to_saved_data();
+                    let map = map.clone();
+                    let mark = move || {
+                        map.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .save_dirty = true;
+                    };
+                    (*entry.key(), copy, MarkAgain::new(mark))
+                })
             })
             .collect();
         let maps = self.clone();
         Box::new(move || {
             let mut results = Vec::new();
-            if let Some(last_id) = last_id {
+            if let Some((last_id, mark)) = last_id {
                 let written = guarded("the map index", || {
                     write_map_index(&maps.world_path, last_id).map_err(|err| err.to_string())
                 });
-                if written.is_err() {
-                    maps.index_dirty.store(true, Ordering::Release);
-                }
+                mark.end(written.is_ok());
                 results.push(written.map_err(|err| format!("The map index: {err}")));
             }
-            for (id, map, copy) in changed {
+            for (id, copy, mark) in changed {
                 let written = guarded("a map", || {
                     write_map_data(&maps.world_path, id, &copy).map_err(|err| err.to_string())
                 });
-                if written.is_err() {
-                    map.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .save_dirty = true;
-                }
+                mark.end(written.is_ok());
                 results.push(written.map_err(|err| format!("Map {id}: {err}")));
             }
             all_of(results)

@@ -302,7 +302,7 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     Ok(())
 }
 
-/// A ride that the player file cannot hold is in its chunk while its player is online. At the leave
+/// The disk takes no file of a player, so a save changes no file, and the ride stays live. At the leave
 /// it waits with the state of the player, until the file writes.
 #[tokio::test]
 async fn a_failed_player_write_keeps_the_ride() -> TestResult {
@@ -320,8 +320,8 @@ async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     std::fs::remove_dir_all(&path)?;
     std::fs::write(&path, b"")?;
 
-    world.save().await?;
-    let while_riding = records_of(&chunk, uuid);
+    let refused = world.save().await;
+    let while_riding = (live_copies(&world, uuid), records_of(&chunk, uuid));
     player.remove(true).await;
     player.save_on_disconnect(&server).await;
     let failed = server.save_all().await;
@@ -332,8 +332,8 @@ async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     let storage = PlayerDataStorage::new(&path, true);
     let (_, file) = storage.load_player_data(&player.gameprofile.id)?;
     server.shutdown().await;
-    assert!(failed.is_err());
-    assert_eq!((while_riding, waits), (1, (0, 0)));
+    assert!(refused.is_err() && failed.is_err());
+    assert_eq!((while_riding, waits), ((1, 0), (0, 0)));
     saved?;
     assert!(saved_ride(&file).is_some_and(|ride| holds(ride, uuid)));
     Ok(())

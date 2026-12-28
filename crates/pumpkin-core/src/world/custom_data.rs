@@ -14,7 +14,7 @@ use tracing::{error, info};
 
 use super::{
     World,
-    snapshot::{SaveJob, guarded},
+    snapshot::{MarkAgain, SaveJob, guarded},
 };
 
 const FILE_NAME: &str = "pumpkin_dimension_data.nbt";
@@ -114,17 +114,23 @@ impl World {
             .unwrap_or_else(PoisonError::into_inner);
         let changed = self.custom_data_changed.swap(false, Ordering::AcqRel);
         let (data, world) = (data.clone(), self.clone());
+        let mark = changed.then(|| {
+            let world = self.clone();
+            MarkAgain::new(move || world.custom_data_changed.store(true, Ordering::Release))
+        });
         Box::new(move || {
-            guarded("the plugin data", || {
+            let written = guarded("the plugin data", || {
                 match world.custom_data_error() {
                     // The file did not read, so nothing replaces it. Without a change, nothing is lost.
                     Some(_) if !changed => Ok(()),
                     Some(error) => Err(error.to_string()),
                     None => world.write_custom_data(data).map_err(|err| err.to_string()),
                 }
-            })
-            .map_err(|err| {
-                world.custom_data_changed.store(true, Ordering::Release);
+            });
+            if let Some(mark) = mark {
+                mark.end(written.is_ok());
+            }
+            written.map_err(|err| {
                 let path = path(&world.level);
                 format!("The plugin data in {}: {err}", path.display())
             })

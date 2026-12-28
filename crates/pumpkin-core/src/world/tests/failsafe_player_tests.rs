@@ -141,10 +141,14 @@ fn copies<'a>(records: impl IntoIterator<Item = &'a NbtCompound>, uuid: Uuid) ->
         .sum()
 }
 
+/// The own files of the players, without the folder of the second ones.
 fn player_files(folder: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, std::io::Error> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
+        if path.ends_with("unwritten") {
+            continue;
+        }
         let bytes = std::fs::read(&path)?;
         files.push((path, bytes));
     }
@@ -152,8 +156,8 @@ fn player_files(folder: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, std::io::Error
     Ok(files)
 }
 
-/// A player whose two files are both broken is refused, and no file changes at the refusal, at an
-/// autosave or at the leave.
+/// A player whose two files are both broken is refused, and none of the two changes at the refusal, at
+/// an autosave or at the leave. The state of a player that is online goes to the second place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> TestResult {
     let mut fixture = fixture().await?;
@@ -187,12 +191,14 @@ async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> T
             None,
         );
         assert!(joined.is_none(), "damage {case}: the player joined");
-        // The same player is still in memory: a save writes nothing either.
+        // The same player is still in memory: a save does not replace them either.
         assert!(fixture.server.save_all().await.is_err());
         assert!(
             player_files(&folder)? == before,
             "damage {case}: a player file changed"
         );
+        let (found, _) = PlayerDataStorage::new(&folder, true).load_player_data(&id)?;
+        assert!(found, "damage {case}: the state is not in the second place");
     }
     let mut sent = vec![0; 65536];
     let read = fixture.peer.read(&mut sent).await?;

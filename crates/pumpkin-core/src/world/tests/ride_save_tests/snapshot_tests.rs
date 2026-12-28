@@ -1036,7 +1036,7 @@ async fn two_waiting_saves_of_a_player_are_written_in_their_order() -> TestResul
 }
 
 /// Three riders leave and nothing is written. The file of the last one does not write at the next
-/// save: its state stays in memory with its boat, and the save after that writes it.
+/// save, so its state goes to the second place with its boat. The save after that writes the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
@@ -1049,6 +1049,8 @@ async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
         riders.push((player, boat, peer));
     }
     let blocked = riders[2].0.gameprofile.id;
+    // A join reads the file, so the server knows its content.
+    assert!(server.player_data_storage.load_data(&blocked)?.is_none());
     let path = server.player_data_storage.data_path();
     let in_the_way = [format!("{blocked}.dat"), format!("{blocked}.dat_old")];
     for name in &in_the_way {
@@ -1091,35 +1093,53 @@ async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
     };
     let before = copies().await?;
     let failed = server.save_all().await;
-    let first = copies().await?;
     for name in &in_the_way {
         std::fs::remove_dir_all(path.join(name))?;
     }
+    let first = copies().await?;
     server.save_all().await?;
     let second = copies().await?;
     server.shutdown().await;
     assert_eq!((queued, live), (0, vec![0; 3]), "writes, live boats");
     assert_eq!(before, (vec![(false, 0); 3], 0), "(file, chunk), cows");
     assert!(failed.is_err());
-    assert_eq!(first, (vec![(true, 0), (true, 0), (false, 0)], 1));
-    assert_eq!(second, (vec![(true, 0); 3], 1));
+    let saved = (vec![(true, 0); 3], 1);
+    assert_eq!((&first, &second), (&saved, &saved));
     Ok(())
 }
 
-/// The boat of a player went to the next chunk and the player file cannot be written. The next
-/// chunk takes the boat, and keeps its own cow.
+/// Why the file of a player does not write.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fault {
+    /// The code of a mod panics in the write of the player.
+    Mod,
+    /// A folder is in the place of the file. The second place is free.
+    File,
+    /// The disk takes no file of a player.
+    Disk,
+}
+
+/// The boat of a player went to the next chunk and its mod cannot write the player. The next chunk
+/// takes the boat, and keeps its own cow. When the file does not write, the second place has the boat.
+/// When the disk takes no player at all, every file stays as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_ride_that_no_player_file_holds_goes_to_the_chunk_where_it_is() -> TestResult {
-    failed_player_file(false).await
+    for fault in [Fault::Mod, Fault::File, Fault::Disk] {
+        failed_player_file(fault, false).await?;
+    }
+    Ok(())
 }
 
 /// The same with an earlier save of the boat, from its first chunk, that still waits for the disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ride_that_two_waiting_saves_cannot_write_goes_to_the_chunk_where_it_is() -> TestResult {
-    failed_player_file(true).await
+    for fault in [Fault::Mod, Fault::File, Fault::Disk] {
+        failed_player_file(fault, true).await?;
+    }
+    Ok(())
 }
 
-async fn failed_player_file(earlier_save: bool) -> TestResult {
+async fn failed_player_file(fault: Fault, earlier_save: bool) -> TestResult {
     let beyond = Vector3::new(24.5, 64.0, 8.5);
     let (folder, server, world) = started(&[HERE, THERE]).await?;
     let saved = [&EntityType::OAK_BOAT, &EntityType::COW].map(|kind| entity(&world, kind));
@@ -1143,9 +1163,19 @@ async fn failed_player_file(earlier_save: bool) -> TestResult {
         boat.get_entity()
             .add_passenger(boat.clone(), player.clone())
     );
+    let id = player.gameprofile.id;
+    // A join reads the file, so the server knows its content.
+    assert!(server.player_data_storage.load_data(&id)?.is_none());
     let path = server.player_data_storage.data_path().to_path_buf();
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::write(&path, b"")?;
+    let in_the_way = path.join(format!("{id}.dat"));
+    match fault {
+        Fault::Mod => fault_tests::break_entity(Some(id)),
+        Fault::File => std::fs::create_dir_all(in_the_way.join("in_the_way"))?,
+        Fault::Disk => {
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::write(&path, b"")?;
+        }
+    }
     let writes = server.saves.hold_writes().await;
     let mut saves = Vec::new();
     if earlier_save {
@@ -1159,14 +1189,34 @@ async fn failed_player_file(earlier_save: bool) -> TestResult {
     for save in saves {
         assert!(save.await?.is_err());
     }
+    fault_tests::break_entity(None);
+    if fault == Fault::File {
+        std::fs::remove_dir_all(&in_the_way)?;
+    }
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let mut records = Vec::new();
     for (chunk, uuid) in [(HERE, uuids[0]), (THERE, uuids[0]), (THERE, uuids[1])] {
         records.push(records_on_disk(&crashed, chunk, uuid).await);
     }
+    let file = crashed_server
+        .player_data_storage
+        .load_data(&id)
+        .ok()
+        .flatten();
+    let in_file =
+        file.is_some_and(|data| saved_ride(&data).is_some_and(|ride| holds(ride, uuids[0])));
     crashed_server.shutdown().await;
     server.shutdown().await;
-    assert_eq!(records, [0, 1, 1], "boat here, boat there, cow there");
+    let expected = match fault {
+        Fault::Mod => (false, [0, 1, 1]),
+        Fault::File => (true, [0, 0, 1]),
+        Fault::Disk => (false, [1, 0, 1]),
+    };
+    assert_eq!(
+        (in_file, records),
+        (expected.0, expected.1.to_vec()),
+        "{fault:?}: boat in the file, boat here, boat there, cow there"
+    );
     Ok(())
 }
 

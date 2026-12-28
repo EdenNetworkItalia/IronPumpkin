@@ -1333,9 +1333,16 @@ impl World {
         }));
         jobs.push(copied("the points of interest", || {
             let world = self.clone();
-            let write = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let (regions, write) = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let mark = snapshot::MarkAgain::new(move || {
+                portal::PortalPoiStorage::keep_changed(&world.portal_poi, &regions);
+            });
+            let world = self.clone();
             Box::new(move || {
-                write(&world.portal_poi).map_err(|err| format!("The points of interest: {err}"))
+                let written = write(&world.portal_poi);
+                // The write marks each region that failed.
+                mark.end(true);
+                written.map_err(|err| format!("The points of interest: {err}"))
             })
         }));
         jobs
