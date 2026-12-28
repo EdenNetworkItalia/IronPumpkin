@@ -5,7 +5,7 @@
 //! one step under the lock of the inventory, before its result appears, and a copy goes back only
 //! over the stack it was made from.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLockWriteGuard};
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -66,6 +66,19 @@ impl Player {
             equipment.put(equipment_slot, stack);
         }
         changed
+    }
+
+    /// The main inventory, locked for a swap with a container in one step. `None` for a player that
+    /// left: its save has the slots. The holder must not use the inventory or fire events.
+    pub(crate) fn lock_live_main_inventory(
+        &self,
+    ) -> Option<RwLockWriteGuard<'_, [ItemStack; PlayerInventory::MAIN_SIZE]>> {
+        let main = self
+            .inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!self.action_gate.has_left()).then_some(main)
     }
 
     /// Puts `after` in a slot that still holds `before`.
@@ -144,6 +157,32 @@ impl Player {
             true
         });
         taken
+    }
+
+    /// One item of `held` leaves the slot before `insert` puts it in a container. What `insert`
+    /// leaves goes back. `false` when the container did not take the item.
+    pub(crate) fn move_item_into(
+        &self,
+        slot: usize,
+        held: &ItemStack,
+        insert: impl FnOnce(&mut ItemStack),
+    ) -> bool {
+        if self.gamemode.load() == GameMode::Creative {
+            let mut copy = held.copy_with_count(1);
+            insert(&mut copy);
+            return copy.is_empty();
+        }
+        let Some(mut item) = self.take_from_slot(slot, held, 1) else {
+            return false;
+        };
+        insert(&mut item);
+        let moved = item.is_empty();
+        if moved {
+            self.sync_hand_slot(slot, self.inventory.get_slot(slot));
+        } else {
+            self.give_back(slot, item);
+        }
+        moved
     }
 
     /// Undoes [`Self::take_from_slot`]: into the slot, else the inventory, else on the ground.

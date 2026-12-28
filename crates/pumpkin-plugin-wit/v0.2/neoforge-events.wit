@@ -1,20 +1,37 @@
-/// The records of the events that IronPumpkin fires with the names, fields, cancel and result
-/// rules of NeoForge 26.3, at fire sites where Pumpkin has no event.
+/// The events that IronPumpkin fires with the names, fields, cancel and result rules of
+/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events.
+///
+/// A handler registers by name, and `handle-event` receives the event. The host compares each
+/// type of this interface with the one of the guest, so a published record or enum never changes,
+/// also not at its end: new data gets a new record and a new function.
 ///
 /// A block state is a block state id. A blocking handler writes back only the fields that its
 /// record names as settable; the host keeps the other fields.
 interface neoforge-events {
+    use context.{context};
+    use event.{event, event-priority};
     use common.{block-pos, hand, position};
     use item-stack.{item-stack, enchantment-value, item-attribute-modifier};
     use enchantments.{enchantment};
     use player.{player};
     use text.{text-component};
-    use %world.{%world, entity, block-direction, equipment-slot};
+    use %world.{%world, chunk, entity, block-direction, equipment-slot};
     use game-rules.{game-rule, game-rule-value};
     use damage-types.{damage-type};
     use permission.{permission-level};
     use sounds.{sound-category};
     use uuid.{uuid};
+
+    /// Registers a handler for the event with this name. The function that reads the data of an
+    /// event gives its name. These events have no data:
+    /// `TagsUpdatedEventServerDataLoad` and `GameShuttingDownEvent`.
+    ///
+    /// * `handler-id`: The ID that `handle-event` receives.
+    /// * `event-priority`: When this handler runs relative to others.
+    /// * `blocking`: If true, the handler can change the event.
+    ///
+    /// Returns an error for a name that the server does not know.
+    register-event: func(context: borrow<context>, handler-id: u32, name: string, event-priority: event-priority, blocking: bool) -> result<_, string>;
 
     /// NeoForge `TriState`: allow, let vanilla decide, or refuse.
     enum tri-state {
@@ -1243,4 +1260,495 @@ interface neoforge-events {
         recently-hit: bool,
         cancelled: bool,
     }
+
+    /// What is on the other side of a connection, as `NeoForge`'s `ConnectionType` sees it.
+    enum connection-type {
+        neoforge,
+        /// Vanilla or a platform other than `NeoForge`.
+        other,
+    }
+
+    /// Vanilla's `ConnectionProtocol`.
+    enum connection-protocol {
+        handshaking,
+        play,
+        status,
+        login,
+        configuration,
+    }
+
+    /// Vanilla's `PacketFlow`.
+    enum packet-flow {
+        serverbound,
+        clientbound,
+    }
+
+    /// One channel of a `neoforge:register` reply (`ModdedNetworkQueryComponent`).
+    record modded-channel {
+        protocol: connection-protocol,
+        id: string,
+        version: string,
+        /// None for a channel that flows both ways.
+        flow: option<packet-flow>,
+        optional: bool
+    }
+
+    /// A custom payload that the server sends to a client.
+    record outgoing-payload {
+        channel: string,
+        data: list<u8>
+    }
+
+    /// A custom payload that a Java client sent during the configuration phase, before a player
+    /// exists. It fires after the server handled the payload itself. A blocking handler can
+    /// answer by appending to `responses`; the server sends them in order.
+    record config-custom-payload-event-data {
+        connection-id: u64,
+        player-name: string,
+        player-uuid: uuid,
+        protocol-version: s32,
+        connection-type: connection-type,
+        /// The channels of the client's `neoforge:register` reply.
+        modded-channels: list<modded-channel>,
+        /// The channels of `minecraft:register` minus those of `minecraft:unregister`.
+        ad-hoc-channels: list<string>,
+        channel: string,
+        data: list<u8>,
+        responses: list<outgoing-payload>
+    }
+
+    /// More data of the Pumpkin event `block-break`.
+    record block-break-details {
+        /// The state of the block that breaks.
+        state-id: u16,
+    }
+
+    /// More data of the Pumpkin event `block-place`.
+    record block-place-details {
+        placed-state-id: u16,
+        replaced-state-id: u16,
+    }
+
+    /// More data of the Pumpkin event `block-multi-place`.
+    record block-multi-place-details {
+        /// The states that the placement replaces, in the order of `placed-blocks`.
+        replaced-blocks: list<tuple<block-pos, u16>>,
+    }
+
+    /// More data of the Pumpkin event `chunk-load`.
+    record chunk-load-details {
+        chunk: chunk,
+    }
+
+    /// More data of the Pumpkin event `player-interact`.
+    record player-interact-details {
+        /// The clicked point of a right click on a block, in world coordinates.
+        hit-vector: option<position>,
+        /// The dig action of a left click on a block.
+        left-click-action: option<left-click-block-action>,
+        /// Settable. Whether the block reacts: `false` skips the block use or the block attack.
+        use-block: tri-state,
+        /// Settable. Whether the item reacts to a right click on a block.
+        use-item: tri-state,
+        /// Settable. The result of a cancelled right click.
+        cancellation-result: interaction-result,
+    }
+
+    // The data of an event. A function fails for an event of another type.
+
+    get-block-break-details: func(event: borrow<event>) -> result<block-break-details>;
+    get-block-place-details: func(event: borrow<event>) -> result<block-place-details>;
+    get-block-multi-place-details: func(event: borrow<event>) -> result<block-multi-place-details>;
+    get-chunk-load-details: func(event: borrow<event>) -> result<chunk-load-details>;
+    get-player-interact-details: func(event: borrow<event>) -> result<player-interact-details>;
+    set-player-interact-details: func(event: borrow<event>, data: player-interact-details) -> result;
+
+    /// `ConfigCustomPayloadEvent`
+    get-config-custom-payload: func(event: borrow<event>) -> result<config-custom-payload-event-data>;
+    set-config-custom-payload: func(event: borrow<event>, data: config-custom-payload-event-data) -> result;
+
+    /// `EntityLeaveLevelEvent`
+    get-entity-leave-level: func(event: borrow<event>) -> result<entity-leave-level-event-data>;
+    set-entity-leave-level: func(event: borrow<event>, data: entity-leave-level-event-data) -> result;
+
+    /// `EntityMobGriefingEvent`
+    get-entity-mob-griefing: func(event: borrow<event>) -> result<entity-mob-griefing-event-data>;
+    set-entity-mob-griefing: func(event: borrow<event>, data: entity-mob-griefing-event-data) -> result;
+
+    /// `EntityStruckByLightningEvent`
+    get-entity-struck-by-lightning: func(event: borrow<event>) -> result<entity-struck-by-lightning-event-data>;
+    set-entity-struck-by-lightning: func(event: borrow<event>, data: entity-struck-by-lightning-event-data) -> result;
+
+    /// `EntityTeleportEventSpreadPlayersCommand`
+    get-entity-teleport-event-spread-players-command: func(event: borrow<event>) -> result<entity-teleport-event-spread-players-command-data>;
+    set-entity-teleport-event-spread-players-command: func(event: borrow<event>, data: entity-teleport-event-spread-players-command-data) -> result;
+
+    /// `ProjectileImpactEvent`
+    get-projectile-impact: func(event: borrow<event>) -> result<projectile-impact-event-data>;
+    set-projectile-impact: func(event: borrow<event>, data: projectile-impact-event-data) -> result;
+
+    /// `EndermanAngerEvent`
+    get-enderman-anger: func(event: borrow<event>) -> result<enderman-anger-event-data>;
+    set-enderman-anger: func(event: borrow<event>, data: enderman-anger-event-data) -> result;
+
+    /// `MobDespawnEvent`
+    get-mob-despawn: func(event: borrow<event>) -> result<mob-despawn-event-data>;
+    set-mob-despawn: func(event: borrow<event>, data: mob-despawn-event-data) -> result;
+
+    /// `MobSpawnEventPositionCheck`
+    get-mob-spawn-event-position-check: func(event: borrow<event>) -> result<mob-spawn-event-position-check-data>;
+    set-mob-spawn-event-position-check: func(event: borrow<event>, data: mob-spawn-event-position-check-data) -> result;
+
+    /// `MobSpawnEventSpawnPlacementCheck`
+    get-mob-spawn-event-spawn-placement-check: func(event: borrow<event>) -> result<mob-spawn-event-spawn-placement-check-data>;
+    set-mob-spawn-event-spawn-placement-check: func(event: borrow<event>, data: mob-spawn-event-spawn-placement-check-data) -> result;
+
+    /// `MobSplitEvent`
+    get-mob-split: func(event: borrow<event>) -> result<mob-split-event-data>;
+    set-mob-split: func(event: borrow<event>, data: mob-split-event-data) -> result;
+
+    /// `SpawnClusterSizeEvent`
+    get-spawn-cluster-size: func(event: borrow<event>) -> result<spawn-cluster-size-event-data>;
+    set-spawn-cluster-size: func(event: borrow<event>, data: spawn-cluster-size-event-data) -> result;
+
+    /// `EntityInvulnerabilityCheckEvent`
+    get-entity-invulnerability-check: func(event: borrow<event>) -> result<entity-invulnerability-check-event-data>;
+    set-entity-invulnerability-check: func(event: borrow<event>, data: entity-invulnerability-check-event-data) -> result;
+
+    /// `UseItemOnBlockEvent`
+    get-use-item-on-block: func(event: borrow<event>) -> result<use-item-on-block-event-data>;
+    set-use-item-on-block: func(event: borrow<event>, data: use-item-on-block-event-data) -> result;
+
+    /// `BlockEventEntityPlaceEvent`
+    get-block-event-entity-place: func(event: borrow<event>) -> result<block-event-entity-place-event-data>;
+    set-block-event-entity-place: func(event: borrow<event>, data: block-event-entity-place-event-data) -> result;
+
+    /// `BlockEventBlockToolModificationEvent`
+    get-block-event-block-tool-modification: func(event: borrow<event>) -> result<block-event-block-tool-modification-event-data>;
+    set-block-event-block-tool-modification: func(event: borrow<event>, data: block-event-block-tool-modification-event-data) -> result;
+
+    /// `CropGrowEventPost`
+    get-crop-grow-event-post: func(event: borrow<event>) -> result<crop-grow-event-post-data>;
+    set-crop-grow-event-post: func(event: borrow<event>, data: crop-grow-event-post-data) -> result;
+
+    /// `CreateFluidSourceEvent`
+    get-create-fluid-source: func(event: borrow<event>) -> result<create-fluid-source-event-data>;
+    set-create-fluid-source: func(event: borrow<event>, data: create-fluid-source-event-data) -> result;
+
+    /// `NoteBlockEventChange`
+    get-note-block-event-change: func(event: borrow<event>) -> result<note-block-event-change-data>;
+    set-note-block-event-change: func(event: borrow<event>, data: note-block-event-change-data) -> result;
+
+    /// `PistonEventPost`
+    get-piston-event-post: func(event: borrow<event>) -> result<piston-event-post-data>;
+    set-piston-event-post: func(event: borrow<event>, data: piston-event-post-data) -> result;
+
+    /// `ExplosionEventDetonate`
+    get-explosion-event-detonate: func(event: borrow<event>) -> result<explosion-event-detonate-data>;
+    set-explosion-event-detonate: func(event: borrow<event>, data: explosion-event-detonate-data) -> result;
+
+    /// `ExplosionKnockbackEvent`
+    get-explosion-knockback: func(event: borrow<event>) -> result<explosion-knockback-event-data>;
+    set-explosion-knockback: func(event: borrow<event>, data: explosion-knockback-event-data) -> result;
+
+    /// `ChunkWatchEventUnWatch`
+    get-chunk-watch-event-un-watch: func(event: borrow<event>) -> result<chunk-watch-event-un-watch-data>;
+    set-chunk-watch-event-un-watch: func(event: borrow<event>, data: chunk-watch-event-un-watch-data) -> result;
+
+    /// `GameRuleChangedEvent`
+    get-game-rule-changed: func(event: borrow<event>) -> result<game-rule-changed-event-data>;
+    set-game-rule-changed: func(event: borrow<event>, data: game-rule-changed-event-data) -> result;
+
+    /// `LevelEventPotentialSpawns`
+    get-level-event-potential-spawns: func(event: borrow<event>) -> result<level-event-potential-spawns-data>;
+    set-level-event-potential-spawns: func(event: borrow<event>, data: level-event-potential-spawns-data) -> result;
+
+    /// `EntityTickEventPre`
+    get-entity-tick-event-pre: func(event: borrow<event>) -> result<entity-tick-event-pre-data>;
+    set-entity-tick-event-pre: func(event: borrow<event>, data: entity-tick-event-pre-data) -> result;
+
+    /// `EntityTickEventPost`
+    get-entity-tick-event-post: func(event: borrow<event>) -> result<entity-tick-event-post-data>;
+    set-entity-tick-event-post: func(event: borrow<event>, data: entity-tick-event-post-data) -> result;
+
+    /// `PlayerTickEventPre`
+    get-player-tick-event-pre: func(event: borrow<event>) -> result<player-tick-event-pre-data>;
+    set-player-tick-event-pre: func(event: borrow<event>, data: player-tick-event-pre-data) -> result;
+
+    /// `PlayerTickEventPost`
+    get-player-tick-event-post: func(event: borrow<event>) -> result<player-tick-event-post-data>;
+    set-player-tick-event-post: func(event: borrow<event>, data: player-tick-event-post-data) -> result;
+
+    /// `LivingDamageEventPre`
+    get-living-damage-event-pre: func(event: borrow<event>) -> result<living-damage-event-pre-data>;
+    set-living-damage-event-pre: func(event: borrow<event>, data: living-damage-event-pre-data) -> result;
+
+    /// `LivingDamageEventPost`
+    get-living-damage-event-post: func(event: borrow<event>) -> result<living-damage-event-post-data>;
+    set-living-damage-event-post: func(event: borrow<event>, data: living-damage-event-post-data) -> result;
+
+    /// `LivingEntityUseItemEventStart`
+    get-living-entity-use-item-event-start: func(event: borrow<event>) -> result<living-entity-use-item-event-start-data>;
+    set-living-entity-use-item-event-start: func(event: borrow<event>, data: living-entity-use-item-event-start-data) -> result;
+
+    /// `LivingEntityUseItemEventTick`
+    get-living-entity-use-item-event-tick: func(event: borrow<event>) -> result<living-entity-use-item-event-tick-data>;
+    set-living-entity-use-item-event-tick: func(event: borrow<event>, data: living-entity-use-item-event-tick-data) -> result;
+
+    /// `LivingEntityUseItemEventStop`
+    get-living-entity-use-item-event-stop: func(event: borrow<event>) -> result<living-entity-use-item-event-stop-data>;
+    set-living-entity-use-item-event-stop: func(event: borrow<event>, data: living-entity-use-item-event-stop-data) -> result;
+
+    /// `LivingKnockBackEvent`
+    get-living-knock-back: func(event: borrow<event>) -> result<living-knock-back-event-data>;
+    set-living-knock-back: func(event: borrow<event>, data: living-knock-back-event-data) -> result;
+
+    /// `LivingFallEvent`
+    get-living-fall: func(event: borrow<event>) -> result<living-fall-event-data>;
+    set-living-fall: func(event: borrow<event>, data: living-fall-event-data) -> result;
+
+    /// `LivingDrownEvent`
+    get-living-drown: func(event: borrow<event>) -> result<living-drown-event-data>;
+    set-living-drown: func(event: borrow<event>, data: living-drown-event-data) -> result;
+
+    /// `LivingExperienceDropEvent`
+    get-living-experience-drop: func(event: borrow<event>) -> result<living-experience-drop-event-data>;
+    set-living-experience-drop: func(event: borrow<event>, data: living-experience-drop-event-data) -> result;
+
+    /// `LivingShieldBlockEvent`
+    get-living-shield-block: func(event: borrow<event>) -> result<living-shield-block-event-data>;
+    set-living-shield-block: func(event: borrow<event>, data: living-shield-block-event-data) -> result;
+
+    /// `LivingGetProjectileEvent`
+    get-living-get-projectile: func(event: borrow<event>) -> result<living-get-projectile-event-data>;
+    set-living-get-projectile: func(event: borrow<event>, data: living-get-projectile-event-data) -> result;
+
+    /// `LivingEventLivingJumpEvent`
+    get-living-event-living-jump: func(event: borrow<event>) -> result<living-event-living-jump-event-data>;
+    set-living-event-living-jump: func(event: borrow<event>, data: living-event-living-jump-event-data) -> result;
+
+    /// `LivingEventLivingVisibilityEvent`
+    get-living-event-living-visibility: func(event: borrow<event>) -> result<living-event-living-visibility-event-data>;
+    set-living-event-living-visibility: func(event: borrow<event>, data: living-event-living-visibility-event-data) -> result;
+
+    /// `LivingDestroyBlockEvent`
+    get-living-destroy-block: func(event: borrow<event>) -> result<living-destroy-block-event-data>;
+    set-living-destroy-block: func(event: borrow<event>, data: living-destroy-block-event-data) -> result;
+
+    /// `LivingConversionEventPost`
+    get-living-conversion-event-post: func(event: borrow<event>) -> result<living-conversion-event-post-data>;
+    set-living-conversion-event-post: func(event: borrow<event>, data: living-conversion-event-post-data) -> result;
+
+    /// `EffectParticleModificationEvent`
+    get-effect-particle-modification: func(event: borrow<event>) -> result<effect-particle-modification-event-data>;
+    set-effect-particle-modification: func(event: borrow<event>, data: effect-particle-modification-event-data) -> result;
+
+    /// `MobEffectEventApplicable`
+    get-mob-effect-event-applicable: func(event: borrow<event>) -> result<mob-effect-event-applicable-data>;
+    set-mob-effect-event-applicable: func(event: borrow<event>, data: mob-effect-event-applicable-data) -> result;
+
+    /// `AnvilCraftEventPre`
+    get-anvil-craft-event-pre: func(event: borrow<event>) -> result<anvil-craft-event-pre-data>;
+    set-anvil-craft-event-pre: func(event: borrow<event>, data: anvil-craft-event-pre-data) -> result;
+
+    /// `AnvilCraftEventPost`
+    get-anvil-craft-event-post: func(event: borrow<event>) -> result<anvil-craft-event-post-data>;
+    set-anvil-craft-event-post: func(event: borrow<event>, data: anvil-craft-event-post-data) -> result;
+
+    /// `ArrowNockEvent`
+    get-arrow-nock: func(event: borrow<event>) -> result<arrow-nock-event-data>;
+    set-arrow-nock: func(event: borrow<event>, data: arrow-nock-event-data) -> result;
+
+    /// `ArrowLooseEvent`
+    get-arrow-loose: func(event: borrow<event>) -> result<arrow-loose-event-data>;
+    set-arrow-loose: func(event: borrow<event>, data: arrow-loose-event-data) -> result;
+
+    /// `CriticalHitEvent`
+    get-critical-hit: func(event: borrow<event>) -> result<critical-hit-event-data>;
+    set-critical-hit: func(event: borrow<event>, data: critical-hit-event-data) -> result;
+
+    /// `SweepAttackEvent`
+    get-sweep-attack: func(event: borrow<event>) -> result<sweep-attack-event-data>;
+    set-sweep-attack: func(event: borrow<event>, data: sweep-attack-event-data) -> result;
+
+    /// `PlayerEventBreakSpeed`
+    get-player-event-break-speed: func(event: borrow<event>) -> result<player-event-break-speed-data>;
+    set-player-event-break-speed: func(event: borrow<event>, data: player-event-break-speed-data) -> result;
+
+    /// `PlayerEventHarvestCheck`
+    get-player-event-harvest-check: func(event: borrow<event>) -> result<player-event-harvest-check-data>;
+    set-player-event-harvest-check: func(event: borrow<event>, data: player-event-harvest-check-data) -> result;
+
+    /// `PlayerEventNameFormat`
+    get-player-event-name-format: func(event: borrow<event>) -> result<player-event-name-format-data>;
+    set-player-event-name-format: func(event: borrow<event>, data: player-event-name-format-data) -> result;
+
+    /// `PlayerEventTabListNameFormat`
+    get-player-event-tab-list-name-format: func(event: borrow<event>) -> result<player-event-tab-list-name-format-data>;
+    set-player-event-tab-list-name-format: func(event: borrow<event>, data: player-event-tab-list-name-format-data) -> result;
+
+    /// `PlayerEventStartTracking`
+    get-player-event-start-tracking: func(event: borrow<event>) -> result<player-event-start-tracking-data>;
+    set-player-event-start-tracking: func(event: borrow<event>, data: player-event-start-tracking-data) -> result;
+
+    /// `PlayerEventStopTracking`
+    get-player-event-stop-tracking: func(event: borrow<event>) -> result<player-event-stop-tracking-data>;
+    set-player-event-stop-tracking: func(event: borrow<event>, data: player-event-stop-tracking-data) -> result;
+
+    /// `PlayerEventLoadFromFile`
+    get-player-event-load-from-file: func(event: borrow<event>) -> result<player-event-load-from-file-data>;
+    set-player-event-load-from-file: func(event: borrow<event>, data: player-event-load-from-file-data) -> result;
+
+    /// `PlayerEventSaveToFile`
+    get-player-event-save-to-file: func(event: borrow<event>) -> result<player-event-save-to-file-data>;
+    set-player-event-save-to-file: func(event: borrow<event>, data: player-event-save-to-file-data) -> result;
+
+    /// `PlayerFlyableFallEvent`
+    get-player-flyable-fall: func(event: borrow<event>) -> result<player-flyable-fall-event-data>;
+    set-player-flyable-fall: func(event: borrow<event>, data: player-flyable-fall-event-data) -> result;
+
+    /// `PlayerXpEventPickupXp`
+    get-player-xp-event-pickup-xp: func(event: borrow<event>) -> result<player-xp-event-pickup-xp-data>;
+    set-player-xp-event-pickup-xp: func(event: borrow<event>, data: player-xp-event-pickup-xp-data) -> result;
+
+    /// `ItemEntityPickupEventPre`
+    get-item-entity-pickup-event-pre: func(event: borrow<event>) -> result<item-entity-pickup-event-pre-data>;
+    set-item-entity-pickup-event-pre: func(event: borrow<event>, data: item-entity-pickup-event-pre-data) -> result;
+
+    /// `ItemEntityPickupEventPost`
+    get-item-entity-pickup-event-post: func(event: borrow<event>) -> result<item-entity-pickup-event-post-data>;
+    set-item-entity-pickup-event-post: func(event: borrow<event>, data: item-entity-pickup-event-post-data) -> result;
+
+    /// `PlayerSwitchHotbarSlotEventPost`
+    get-player-switch-hotbar-slot-event-post: func(event: borrow<event>) -> result<player-switch-hotbar-slot-event-post-data>;
+    set-player-switch-hotbar-slot-event-post: func(event: borrow<event>, data: player-switch-hotbar-slot-event-post-data) -> result;
+
+    /// `TradeWithVillagerEvent`
+    get-trade-with-villager: func(event: borrow<event>) -> result<trade-with-villager-event-data>;
+    set-trade-with-villager: func(event: borrow<event>, data: trade-with-villager-event-data) -> result;
+
+    /// `ClientInformationUpdatedEvent`
+    get-client-information-updated: func(event: borrow<event>) -> result<client-information-updated-event-data>;
+    set-client-information-updated: func(event: borrow<event>, data: client-information-updated-event-data) -> result;
+
+    /// `PotionBrewEventPost`
+    get-potion-brew-event-post: func(event: borrow<event>) -> result<potion-brew-event-post-data>;
+    set-potion-brew-event-post: func(event: borrow<event>, data: potion-brew-event-post-data) -> result;
+
+    /// `PlayerEnchantItemEvent`
+    get-player-enchant-item: func(event: borrow<event>) -> result<player-enchant-item-event-data>;
+    set-player-enchant-item: func(event: borrow<event>, data: player-enchant-item-event-data) -> result;
+
+    /// `GrindstoneEventOnTakeItem`
+    get-grindstone-event-on-take-item: func(event: borrow<event>) -> result<grindstone-event-on-take-item-data>;
+    set-grindstone-event-on-take-item: func(event: borrow<event>, data: grindstone-event-on-take-item-data) -> result;
+
+    /// `LevelTickEventPre`
+    get-level-tick-event-pre: func(event: borrow<event>) -> result<level-tick-event-pre-data>;
+    set-level-tick-event-pre: func(event: borrow<event>, data: level-tick-event-pre-data) -> result;
+
+    /// `LevelTickEventPost`
+    get-level-tick-event-post: func(event: borrow<event>) -> result<level-tick-event-post-data>;
+    set-level-tick-event-post: func(event: borrow<event>, data: level-tick-event-post-data) -> result;
+
+    /// `CommandEvent`
+    get-command: func(event: borrow<event>) -> result<command-event-data>;
+    set-command: func(event: borrow<event>, data: command-event-data) -> result;
+
+    /// `PermissionsChangedEvent`
+    get-permissions-changed: func(event: borrow<event>) -> result<permissions-changed-event-data>;
+    set-permissions-changed: func(event: borrow<event>, data: permissions-changed-event-data) -> result;
+
+    /// `OnDatapackSyncEvent`
+    get-on-datapack-sync: func(event: borrow<event>) -> result<on-datapack-sync-event-data>;
+    set-on-datapack-sync: func(event: borrow<event>, data: on-datapack-sync-event-data) -> result;
+
+    /// `LootTableLoadEvent`
+    get-loot-table-load: func(event: borrow<event>) -> result<loot-table-load-event-data>;
+    set-loot-table-load: func(event: borrow<event>, data: loot-table-load-event-data) -> result;
+
+    /// `PlayLevelSoundEventAtPosition`
+    get-play-level-sound-event-at-position: func(event: borrow<event>) -> result<play-level-sound-event-at-position-data>;
+    set-play-level-sound-event-at-position: func(event: borrow<event>, data: play-level-sound-event-at-position-data) -> result;
+
+    /// `PlayLevelSoundEventAtEntity`
+    get-play-level-sound-event-at-entity: func(event: borrow<event>) -> result<play-level-sound-event-at-entity-data>;
+    set-play-level-sound-event-at-entity: func(event: borrow<event>, data: play-level-sound-event-at-entity-data) -> result;
+
+    /// `ItemAttributeModifierEvent`
+    get-item-attribute-modifier: func(event: borrow<event>) -> result<item-attribute-modifier-event-data>;
+    set-item-attribute-modifier: func(event: borrow<event>, data: item-attribute-modifier-event-data) -> result;
+
+    /// `ItemStackedOnOtherEvent`
+    get-item-stacked-on-other: func(event: borrow<event>) -> result<item-stacked-on-other-event-data>;
+    set-item-stacked-on-other: func(event: borrow<event>, data: item-stacked-on-other-event-data) -> result;
+
+    /// `GetEnchantmentLevelEvent`
+    get-get-enchantment-level: func(event: borrow<event>) -> result<get-enchantment-level-event-data>;
+    set-get-enchantment-level: func(event: borrow<event>, data: get-enchantment-level-event-data) -> result;
+
+    /// `EnchantedBlockLootEvent`
+    get-enchanted-block-loot: func(event: borrow<event>) -> result<enchanted-block-loot-event-data>;
+    set-enchanted-block-loot: func(event: borrow<event>, data: enchanted-block-loot-event-data) -> result;
+
+    /// `EnchantedEntityLootEvent`
+    get-enchanted-entity-loot: func(event: borrow<event>) -> result<enchanted-entity-loot-event-data>;
+    set-enchanted-entity-loot: func(event: borrow<event>, data: enchanted-entity-loot-event-data) -> result;
+
+    /// `PlayerBrewedPotionEvent`
+    get-player-brewed-potion: func(event: borrow<event>) -> result<player-brewed-potion-event-data>;
+    set-player-brewed-potion: func(event: borrow<event>, data: player-brewed-potion-event-data) -> result;
+
+    /// `ExplosionEventStart`
+    get-explosion-event-start: func(event: borrow<event>) -> result<explosion-event-start-data>;
+    set-explosion-event-start: func(event: borrow<event>, data: explosion-event-start-data) -> result;
+
+    /// `BlockEventFarmlandTrampleEvent`
+    get-block-event-farmland-trample: func(event: borrow<event>) -> result<block-event-farmland-trample-event-data>;
+    set-block-event-farmland-trample: func(event: borrow<event>, data: block-event-farmland-trample-event-data) -> result;
+
+    /// `EntityEventEnteringSection`
+    get-entity-event-entering-section: func(event: borrow<event>) -> result<entity-event-entering-section-data>;
+    set-entity-event-entering-section: func(event: borrow<event>, data: entity-event-entering-section-data) -> result;
+
+    /// `EntityEventEntityConstructing`
+    get-entity-event-entity-constructing: func(event: borrow<event>) -> result<entity-event-entity-constructing-data>;
+    set-entity-event-entity-constructing: func(event: borrow<event>, data: entity-event-entity-constructing-data) -> result;
+
+    /// `LevelEventCreateSpawnPosition`
+    get-level-event-create-spawn-position: func(event: borrow<event>) -> result<level-event-create-spawn-position-data>;
+    set-level-event-create-spawn-position: func(event: borrow<event>, data: level-event-create-spawn-position-data) -> result;
+
+    /// `CropGrowEventPre`
+    get-crop-grow-event-pre: func(event: borrow<event>) -> result<crop-grow-event-pre-data>;
+    set-crop-grow-event-pre: func(event: borrow<event>, data: crop-grow-event-pre-data) -> result;
+
+    /// `LivingEquipmentChangeEvent`
+    get-living-equipment-change: func(event: borrow<event>) -> result<living-equipment-change-event-data>;
+    set-living-equipment-change: func(event: borrow<event>, data: living-equipment-change-event-data) -> result;
+
+    /// `CanContinueSleepingEvent`
+    get-can-continue-sleeping: func(event: borrow<event>) -> result<can-continue-sleeping-event-data>;
+    set-can-continue-sleeping: func(event: borrow<event>, data: can-continue-sleeping-event-data) -> result;
+
+    /// `XpOrbTargetingEvent`
+    get-xp-orb-targeting: func(event: borrow<event>) -> result<xp-orb-targeting-event-data>;
+    set-xp-orb-targeting: func(event: borrow<event>, data: xp-orb-targeting-event-data) -> result;
+
+    /// `PlayerEventClone`
+    get-player-event-clone: func(event: borrow<event>) -> result<player-event-clone-data>;
+    set-player-event-clone: func(event: borrow<event>, data: player-event-clone-data) -> result;
+    player-event-clone-original-state: func(event: borrow<event>) -> result<player-clone-snapshot>;
+
+    /// `AdvancementEventAdvancementProgressEvent`
+    get-advancement-event-advancement-progress: func(event: borrow<event>) -> result<advancement-event-advancement-progress-event-data>;
+    set-advancement-event-advancement-progress: func(event: borrow<event>, data: advancement-event-advancement-progress-event-data) -> result;
+
+    /// `PlayerNegotiationEvent`
+    get-player-negotiation: func(event: borrow<event>) -> result<player-negotiation-event-data>;
+    set-player-negotiation: func(event: borrow<event>, data: player-negotiation-event-data) -> result;
+
+    /// `LivingDropsEvent`
+    get-living-drops: func(event: borrow<event>) -> result<living-drops-event-data>;
+    set-living-drops: func(event: borrow<event>, data: living-drops-event-data) -> result;
 }

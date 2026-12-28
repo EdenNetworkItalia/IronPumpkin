@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -8,7 +8,7 @@ use crate::entity::player::Player;
 /// `NeoForge` `PlayerSwitchHotbarSlotEvent.Post`: a player selected another hotbar slot.
 ///
 /// Fires in the held-item handlers of Java and Bedrock after the slot changed.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerSwitchHotbarSlotEventPost {
     pub player: Arc<Player>,
     pub old_slot_index: u8,

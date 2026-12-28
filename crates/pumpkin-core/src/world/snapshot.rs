@@ -928,7 +928,14 @@ impl Saves {
                 let _ = self.park_in_pass(server, &player);
             }
         }
-        let (players, left) = request.players();
+        let (mut players, left) = request.players();
+        // The file of a player that still joins stays. A join can end during the pass, so the pass
+        // asks once.
+        players.retain(|player| {
+            let server = request.server.as_ref();
+            player.client.has_joined()
+                || server.is_some_and(|server| server.player_data_storage.is_parting(player))
+        });
         // Before the read: an activation that the read misses keeps its records.
         let parts = worlds
             .iter()
@@ -975,7 +982,7 @@ impl Saves {
         };
         saved.read(&lock(&self.joining));
 
-        let mut forest = Forest::new(live, saved, &lock(&self.unwritable));
+        let mut forest = Forest::new(online, live, saved, &lock(&self.unwritable));
         let mut moving = Vec::new();
         let mut listed = FxHashSet::default();
         for (world, entities, players) in lists {
@@ -1021,7 +1028,8 @@ impl Saves {
         let mut saved = SavedRides::default();
         saved.read(std::slice::from_ref(player));
         let live = FxHashMap::default();
-        let mut forest = Forest::new(live, saved, &lock(&self.unwritable));
+        let written = std::slice::from_ref(player);
+        let mut forest = Forest::new(written, live, saved, &lock(&self.unwritable));
         let players = server.players.load();
         let mut open: Vec<Arc<dyn EntityBase>> = vec![player.clone()];
         let mut seen = FxHashSet::default();
@@ -1311,6 +1319,8 @@ struct Forest {
     rides: Vec<Ride>,
     /// The node and the ride of each player.
     players: FxHashMap<usize, (usize, Option<usize>)>,
+    /// The players that this pass writes.
+    written: FxHashSet<usize>,
     live: FxHashMap<usize, FxHashSet<Vector2<i32>>>,
     saved: SavedRides,
     /// The entities that the last pass could not write.
@@ -1321,6 +1331,7 @@ struct Forest {
 
 impl Forest {
     fn new(
+        written: &[Arc<Player>],
         live: FxHashMap<usize, FxHashSet<Vector2<i32>>>,
         saved: SavedRides,
         unwritable: &FxHashSet<Uuid>,
@@ -1329,6 +1340,7 @@ impl Forest {
             nodes: Vec::new(),
             rides: Vec::new(),
             players: FxHashMap::default(),
+            written: written.iter().map(player_key).collect(),
             live,
             saved,
             unwritable: unwritable.clone(),
@@ -1585,7 +1597,9 @@ impl Forest {
             .filter(|_| !self.is_ride_unwritable(ride))
             // The file of a player that still joins takes the saved ride.
             .filter(|player| {
-                can_save(storage, player) && !self.saved.data.contains_key(&player.gameprofile.id)
+                can_save(storage, player)
+                    && self.written.contains(&player_key(player))
+                    && !self.saved.data.contains_key(&player.gameprofile.id)
             })
             .map_or(Place::Chunk(root.world, root.chunk), |player| {
                 Place::File(player.gameprofile.id)
@@ -1677,7 +1691,7 @@ impl Forest {
         if let Some(data) = &mut data
             && player.dies_with_items()
         {
-            // The respawn of a dead player clears its inventory.
+            // The respawn of a dead player clears its inventory and its experience.
             data.put("Health", NbtTag::Float(1.0));
         }
         let mut fallback = None;

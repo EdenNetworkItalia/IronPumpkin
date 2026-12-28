@@ -18,8 +18,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     use pumpkin_world::chunk::ChunkData;
     use std::sync::atomic::Ordering;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let entry = BlockPos::new(2, 64, 2);
     let exit = entry.add(6, 0, 0);
@@ -124,6 +123,7 @@ fn will_tick_this_tick_sees_only_ticks_not_run_yet() {
     assert_eq!(buffer.len(), 3);
 }
 
+use crate::test_support::TestServer;
 use pumpkin_data::{
     Block,
     block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
@@ -412,6 +412,53 @@ use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
 use pumpkin_protocol::ser::NetworkReadExt;
 use std::sync::{Arc, Mutex};
 
+#[tokio::test]
+async fn interrupted_join_transfer_releases_both_worlds() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::chunk::ChunkData;
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    let server = TestServer::new();
+    let source = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let destination = {
+        let _runtime = server.runtime.enter();
+        server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?
+    };
+    let pos = BlockPos::new(2, 64, 2);
+    destination
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &source, "Transfer")?;
+    let client = player.client.java().ok_or("expected Java client")?;
+    client.spawn_pending.store(true, Ordering::Release);
+    super::chunker::update_position(&player);
+    let center = player.watched_section.load().center;
+    assert!(source.level.is_chunk_watched(&center));
+
+    let spawn = async {
+        client.close();
+        player
+            .teleport_world(destination.clone(), pos.to_f64(), None, None)
+            .await;
+        false
+    };
+    tokio::time::timeout(Duration::from_secs(7), async {
+        client.progress_with_spawn(&player, &server, spawn).await;
+        player.remove(false).await;
+    })
+    .await?;
+    assert!(Arc::ptr_eq(&player.world(), &destination));
+    assert!(!source.level.is_chunk_watched(&center));
+    let id = player.gameprofile.id;
+    for world in [source.as_ref(), destination.as_ref()] {
+        assert!(world.get_online_player_by_uuid(id).is_none());
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -426,8 +473,7 @@ async fn java_login_skips_a_departed_player_from_its_snapshot()
         packet::MultiVersionJavaPacket,
     };
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (departing, _departing_peer) =
         test_support::java_sound_recipient(&server, &world, "Departing")?;
@@ -480,8 +526,7 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
     };
     use pumpkin_util::{GameMode, math::vector3::Vector3};
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (viewer, peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
     let java = viewer.client.java().ok_or("missing Java client")?;
@@ -525,7 +570,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
 -> Result<(), Box<dyn std::error::Error>> {
     use super::{CPlayerList, World};
     use crate::{
-        entity::{ai::test_support, player::Player},
+        entity::player::Player,
         net::{
             ClientPlatform, GameProfile, PlayerConfig,
             bedrock::nethernet::{test_client, test_packets},
@@ -535,8 +580,7 @@ async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketRead};
     use pumpkin_util::GameMode;
 
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
+    let server = TestServer::new();
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let mut players = Vec::new();
     for name in ["Departing", "Joining"] {
@@ -644,12 +688,13 @@ impl EventRwHandler<PacketSentEvent> for TogglePitches {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wind_burst_block_toggles_draw_from_the_world_random()
 -> Result<(), Box<dyn std::error::Error>> {
-    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+    use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand};
     use crate::{
         entity::{EntityBase, ai::test_support},
         plugin::EventPriority,
     };
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::random::RandomImpl;
 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
@@ -1836,6 +1881,12 @@ async fn observer_pulse_survives_a_save_and_reload_mid_tick()
     Ok(())
 }
 
+fn activate_heart_chunk(world: &Arc<super::World>, chunk_pos: Vector2<i32>) {
+    // The forced ticket gives the loading level that block ticking needs.
+    world.set_chunk_forced_for_test(chunk_pos, true);
+    world.update_active_chunks();
+}
+
 #[tokio::test]
 async fn reloaded_heart_retry_runs_without_another_neighbor_update()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1925,10 +1976,10 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
             .level
             .loaded_chunks
             .insert(chunk_pos, std::sync::Arc::new(chunk));
-        // The forced ticket gives the loading level that block ticking needs.
-        world.set_chunk_forced_for_test(chunk_pos, true);
-        world.update_active_chunks();
+        activate_heart_chunk(&world, chunk_pos);
         load_entities(&world, chunk_pos);
+        let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+        assert!(world.block_entities_to_tick(&active).is_empty());
         let neighbor = ChunkData::empty_sync(1, 0);
         neighbor.set_block_absolute_y(0, 64, 8, log);
         world
@@ -1940,6 +1991,9 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         }
         let state = CreakingHeartLikeProperties::from_state_id(world.get_block_state_id(&pos));
         assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
+        let ticking = world.block_entities_to_tick(&active);
+        assert_eq!(ticking.len(), 1);
+        assert_eq!(ticking[0].get_position(), pos);
         world.level.shutdown().await;
     }
     Ok(())
@@ -1971,7 +2025,7 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
         "sections",
         vec![pumpkin_nbt::tag::NbtTag::Compound(section)],
     );
-    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).write()?, chunk_pos)?;
+    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).try_write()?, chunk_pos)?;
     let mut props = CreakingHeartLikeProperties::default(&Block::CREAKING_HEART);
     props.creaking_heart_state = CreakingHeartState::Dormant;
     props.natural = true;
@@ -1990,16 +2044,17 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
     assert_eq!(world.get_block(&position.up()), &Block::AIR);
     assert_eq!(world.get_block(&position.down()), &Block::AIR);
 
-    // The forced ticket gives the loading level that block ticking needs.
-    world.set_chunk_forced_for_test(chunk_pos, true);
-    world.update_active_chunks();
+    activate_heart_chunk(&world, chunk_pos);
     let heart = world
         .block_entities
         .get(&chunk_pos)
         .and_then(|entities| entities.get(&position).cloned())
         .ok_or("migration must register the heart before any lookup")?;
+    let active = rustc_hash::FxHashSet::from_iter([chunk_pos]);
+    assert_eq!(world.block_entities_to_tick(&active).len(), 1);
     heart.tick(&world);
     heart.tick(&world);
+    assert!(world.block_entities_to_tick(&active).is_empty());
     let updated = world.get_block_state_id(&position);
     assert_eq!(
         CreakingHeartLikeProperties::from_state_id(updated).creaking_heart_state,
@@ -2354,6 +2409,81 @@ async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::
     let loaded = reopened.activate_entity_chunk(&chunk).unwrap_or_default();
     assert!(matches!(&loaded[..], [entity] if entity.get_entity().entity_uuid == uuid));
     reopened.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn removed_entity_leaves_its_team_and_scores() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::command::argument_types::entity_selector::EntitySelectorPredicate;
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, ScoreboardObjective, Team};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::client::play::RenderType;
+    use pumpkin_util::{
+        math::{bounds::IntBounds, vector3::Vector3},
+        text::{TextComponent, color::NamedColor},
+    };
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::COW,
+    ));
+    world.spawn_entity_non_save(cow.clone());
+    let name = cow.get_scoreboard_name();
+    let scoreboard = || {
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    scoreboard().add_team(
+        &*world,
+        Team {
+            name: "red".to_string(),
+            display_name: TextComponent::text("red"),
+            options: 0,
+            nametag_visibility: NameTagVisibility::Always,
+            collision_rule: CollisionRule::Always,
+            color: Some(NamedColor::Red),
+            death_message_visibility: NameTagVisibility::Always,
+            player_prefix: TextComponent::empty(),
+            player_suffix: TextComponent::empty(),
+            players: vec![name.clone()],
+        },
+    );
+    scoreboard().add_objective(
+        &*world,
+        ScoreboardObjective::new(
+            "points",
+            TextComponent::text("points"),
+            RenderType::Integer,
+            None,
+            crate::world::scoreboard::ObjectiveCriterion::Dummy,
+        ),
+    );
+    scoreboard().set_score_value(&*world, name.clone(), "points", 3);
+    let matches_score = |objective: &str, value| {
+        EntitySelectorPredicate::Scores(
+            [(objective.to_owned(), IntBounds::new(value, value))].into(),
+        )
+        .test(cow.as_ref())
+    };
+    assert!(matches_score("points", 3));
+    assert!(!matches_score("missing", 0));
+    assert!(EntitySelectorPredicate::Team("red".to_owned(), false).test(cow.as_ref()));
+    assert!(!EntitySelectorPredicate::Team(String::new(), false).test(cow.as_ref()));
+    let score_before = scoreboard().get_score_value(&name, "points");
+    world.remove_entity(cow.as_ref());
+    let in_team = scoreboard().get_entity_team(&name).is_some();
+    let score = scoreboard().get_score_value(&name, "points");
+    world.level.shutdown().await;
+    assert!(!in_team);
+    assert_eq!((score_before, score), (Some(3), None));
     Ok(())
 }
 
@@ -3312,12 +3442,11 @@ async fn chest_items_survive_chunk_unload_after_clean_save()
 #[tokio::test]
 async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
     use super::dragon_fight::SAVE_FILE;
-    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::test_support::TestWorld;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
 
-    let folder = tempfile::tempdir()?;
-    let world = world_in_dimension(&folder, Dimension::THE_END);
+    let world = TestWorld::in_dimension(Dimension::THE_END);
     world
         .dragon_fight
         .as_ref()

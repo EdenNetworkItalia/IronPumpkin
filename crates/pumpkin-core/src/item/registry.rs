@@ -170,6 +170,30 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) -> BlockActionResult {
+        self.use_on_block_with_hand(
+            stack,
+            player,
+            location,
+            face,
+            cursor_pos,
+            block,
+            server,
+            Hand::Right,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn use_on_block_with_hand(
+        &self,
+        stack: &mut ItemStack,
+        player: &Player,
+        location: BlockPos,
+        face: BlockDirection,
+        cursor_pos: Vector3<f32>,
+        block: &Block,
+        server: &Server,
+        hand: Hand,
+    ) -> BlockActionResult {
         let cooldown = stack.get_use_cooldown().cloned();
         let cooldown_group = cooldown
             .as_ref()
@@ -182,7 +206,9 @@ impl ItemRegistry {
 
         let pumpkin_item = self.get_pumpkin_item(stack.item.id);
         let result = if let Some(pumpkin_item) = pumpkin_item {
-            pumpkin_item.use_on_block(stack, player, location, face, cursor_pos, block, server)
+            pumpkin_item.use_on_block_with_hand(
+                stack, player, location, face, cursor_pos, block, server, hand,
+            )
         } else if let Some(bt) = stack
             .get_data_component::<pumpkin_data::data_component_impl::BlockTransformerImpl>()
             .map(|b| b.transformer.clone())
@@ -215,19 +241,22 @@ impl ItemRegistry {
         &self,
         stack: &mut ItemStack,
         player: &Player,
-        entity: Arc<dyn EntityBase>,
+        entity: &Arc<dyn EntityBase>,
     ) -> bool {
-        if let Some(mob) = entity.get_mob()
-            && equip_on_target(mob, player, stack)
-        {
-            return true;
+        let used = entity
+            .get_mob()
+            .is_some_and(|mob| equip_on_target(mob, player, stack))
+            || self
+                .get_pumpkin_item(stack.item.id)
+                .is_some_and(|item| item.use_on_entity(stack, player, entity.clone()));
+        if used && entity.get_living_entity().is_some() {
+            player.world().game_event(
+                Some(player),
+                pumpkin_data::game_event::GameEvent::EntityInteract,
+                entity.get_entity().pos.load(),
+            );
         }
-
-        let pumpkin_item = self.get_pumpkin_item(stack.item.id);
-        if let Some(pumpkin_item) = pumpkin_item {
-            return pumpkin_item.use_on_entity(stack, player, entity);
-        }
-        false
+        used
     }
 
     pub fn can_mine(&self, item: &Item, player: &Player) -> bool {

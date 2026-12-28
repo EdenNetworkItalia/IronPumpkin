@@ -25,7 +25,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 
 const RECORD_ITEM_NBT_KEY: &str = "RecordItem";
 const TICKS_SINCE_SONG_STARTED_NBT_KEY: &str = "ticks_since_song_started";
@@ -80,17 +80,26 @@ struct ItemChange {
     song: Option<JukeboxSong>,
 }
 
+enum Effect {
+    Item(ItemChange),
+    /// [`JukeboxBlockEntity::start_playing`]
+    Start(u64),
+    /// [`JukeboxBlockEntity::stop_playing`]
+    Stop,
+}
+
 pub struct JukeboxBlockEntity {
     position: BlockPos,
     world: OnceLock<Weak<World>>,
     /// The record item stored in the jukebox (`RecordItem` in NBT)
     item: Mutex<ItemStack>,
+    closed: Closed,
     song_player: Mutex<SongPlayer>,
     playlist_position: AtomicCell<Option<i32>>,
     /// The effects of the item changes, in storage order. One drainer applies them with no lock
     /// held, so a mod handler can touch the jukebox, and two threads cannot apply them out of
     /// order.
-    effects: Mutex<VecDeque<ItemChange>>,
+    effects: Mutex<VecDeque<Effect>>,
     /// Whether a thread drains `effects`.
     draining: AtomicBool,
     dirty: AtomicBool,
@@ -130,6 +139,7 @@ impl BlockEntity for JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            closed: Closed::default(),
             item: Mutex::new(item),
             song_player: Mutex::new(song_player),
             playlist_position: AtomicCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
@@ -220,6 +230,22 @@ impl BlockEntity for JukeboxBlockEntity {
         Some(self)
     }
 
+    /// As vanilla `loadAdditional`, this changes no block state and stops no song.
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            let record = std::mem::replace(
+                &mut *self
+                    .item
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ItemStack::EMPTY.clone(),
+            );
+            *to.item
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = record;
+        }
+    }
+
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
         self.pop_out_the_item(world);
         emit_jukebox_event(world, GameEvent::JukeboxStopPlay, &self.position);
@@ -246,6 +272,7 @@ impl JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            closed: Closed::default(),
             item: Mutex::new(ItemStack::EMPTY.clone()),
             song_player: Mutex::new(SongPlayer::default()),
             playlist_position: AtomicCell::new(None),
@@ -303,10 +330,12 @@ impl JukeboxBlockEntity {
         self.replace_the_item(world, stack);
     }
 
-    /// Puts a record in an empty jukebox. `false` when it holds one.
+    /// Puts a record in an empty jukebox. `false` when it holds one, or left its block.
     pub fn insert_the_item(&self, world: &Arc<World>, stack: ItemStack) -> bool {
-        self.change_the_item(world, stack, ItemStack::is_empty)
-            .is_some()
+        self.change_the_item(world, stack, |held| {
+            held.is_empty() && !self.closed.is_closed()
+        })
+        .is_some()
     }
 
     fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
@@ -326,31 +355,64 @@ impl JukeboxBlockEntity {
         stack: ItemStack,
         accepts: impl FnOnce(&ItemStack) -> bool,
     ) -> Option<ItemStack> {
-        let change = ItemChange {
-            inserted: !stack.is_empty(),
-            song: song_from_stack(&stack),
-        };
-        let previous = {
-            let mut item = self
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !accepts(&item) {
-                return None;
-            }
-            // Queued under the item lock, so the queue order is the storage order.
-            self.queue_change(change);
-            std::mem::replace(&mut *item, stack)
-        };
+        let previous = self.store_the_item(stack, accepts)?;
         self.drain_changes(world);
         Some(previous)
     }
 
+    fn store_the_item(
+        &self,
+        stack: ItemStack,
+        accepts: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
+        let change = ItemChange {
+            inserted: !stack.is_empty(),
+            song: song_from_stack(&stack),
+        };
+        let mut item = self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !accepts(&item) {
+            return None;
+        }
+        // Queued under the item lock, so the queue order is the storage order.
+        self.queue_change(change);
+        Some(std::mem::replace(&mut *item, stack))
+    }
+
+    /// [`Inventory::set_stack`] without its effects, which fire events and wait for
+    /// [`Self::run_effects`].
+    pub fn store_stack(&self, stack: ItemStack) {
+        self.store_the_item(stack, |_| true);
+        self.mark_dirty();
+    }
+
+    /// [`Self::start_playing`] in order with the effects of [`Self::store_stack`].
+    pub fn queue_start(&self, length_in_ticks: u64) {
+        self.queue_effect(Effect::Start(length_in_ticks));
+    }
+
+    /// [`Self::stop_playing`] in order with the effects of [`Self::store_stack`].
+    pub fn queue_stop(&self) {
+        self.queue_effect(Effect::Stop);
+    }
+
+    pub fn run_effects(&self) {
+        if let Some(world) = self.world() {
+            self.drain_changes(&world);
+        }
+    }
+
     fn queue_change(&self, change: ItemChange) {
+        self.queue_effect(Effect::Item(change));
+    }
+
+    fn queue_effect(&self, effect: Effect) {
         self.effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(change);
+            .push_back(effect);
     }
 
     /// Applies the queued changes in order, with no lock held. When another thread drains, it
@@ -373,11 +435,17 @@ impl JukeboxBlockEntity {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .pop_front();
-                let Some(change) = next else { break };
-                self.notify_item_changed_in_jukebox(world, change.inserted);
-                match change.song {
-                    Some(song) if change.inserted => self.play(world, song),
-                    _ => self.stop(world),
+                match next {
+                    None => break,
+                    Some(Effect::Start(length_in_ticks)) => self.start_playing(length_in_ticks),
+                    Some(Effect::Stop) => self.stop(world),
+                    Some(Effect::Item(change)) => {
+                        self.notify_item_changed_in_jukebox(world, change.inserted);
+                        match change.song {
+                            Some(song) if change.inserted => self.play(world, song),
+                            _ => self.stop(world),
+                        }
+                    }
                 }
             }
             self.draining.store(false, Ordering::Release);
@@ -696,6 +764,10 @@ impl Inventory for JukeboxBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     /// The default reads the item, then sets it: a hopper and a player could both take the record.
     /// This one updates the item under its lock and queues the change of vanilla `setTheItem`.
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
@@ -708,7 +780,7 @@ impl Inventory for JukeboxBlockEntity {
                 .item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let updated = update(&mut item);
+            let updated = !self.closed.is_closed() && update(&mut item);
             if updated && world.is_some() {
                 self.queue_change(ItemChange {
                     inserted: !item.is_empty(),

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::entity::EntityBase;
@@ -15,7 +15,7 @@ use crate::world::World;
 /// `EventHooks.onExplosionStart` in `ServerLevel.explode` for every explosion, before the
 /// explosion finds its blocks and entities. A cancel stops the explosion.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ExplosionEventStart {
     pub world: Arc<World>,
     /// The center of the explosion.
@@ -50,7 +50,7 @@ impl ExplosionEventStart {
 /// `EventHooks.onExplosionDetonate` in `ServerExplosion.hurtEntities`, before the damage and
 /// before the blocks change. Both lists are settable: the explosion damages only the entities and
 /// changes only the blocks that the last handler left.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ExplosionEventDetonate {
     pub world: Arc<World>,
     /// The center of the explosion.
@@ -87,7 +87,7 @@ impl ExplosionEventDetonate {
 /// `NeoForge`: `net.neoforged.neoforge.event.level.ExplosionKnockbackEvent`, fired by
 /// `EventHooks.getExplosionKnockback` in `ServerExplosion.hurtEntities` for each entity that the
 /// explosion reaches, before the push. `knockback` is settable.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ExplosionKnockbackEvent {
     pub world: Arc<World>,
     pub center: Vector3<f64>,

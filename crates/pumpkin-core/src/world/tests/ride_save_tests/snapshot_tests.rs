@@ -17,9 +17,10 @@ const PAUSE: Duration = Duration::from_millis(500);
 async fn started(
     chunks: &[Vector2<i32>],
 ) -> Result<(tempfile::TempDir, Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
-    let folder = tempfile::tempdir()?;
+    let folder = empty_world_folder()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    assert!(world.is_flat());
     load_test_chunks(&world, chunks);
     world.level.wait_for_tasks().await;
     Ok((folder, server, world))
@@ -679,7 +680,9 @@ async fn two_boats_that_ride_each_other_have_one_copy_each() -> TestResult {
         assert!(world.spawn_entity(entity.clone()));
     }
     let ride = |rider: &Arc<dyn EntityBase>, vehicle: &Arc<dyn EntityBase>| {
-        *rider.get_entity().vehicle.lock().unwrap() = Some(Arc::downgrade(vehicle));
+        rider
+            .get_entity()
+            .set_vehicle(Some(Arc::downgrade(vehicle)));
     };
     ride(&boats[0], &boats[1]);
     ride(&boats[1], &boats[0]);
@@ -689,7 +692,7 @@ async fn two_boats_that_ride_each_other_have_one_copy_each() -> TestResult {
     let copies = [&boats[0], &boats[1], &cow]
         .map(|entity| copies_in(&chunk, entity.get_entity().entity_uuid));
     for entity in boats.iter().chain([&cow]) {
-        *entity.get_entity().vehicle.lock().unwrap() = None;
+        entity.get_entity().set_vehicle(None);
     }
     server.shutdown().await;
     assert_eq!(copies, [1, 1, 1]);

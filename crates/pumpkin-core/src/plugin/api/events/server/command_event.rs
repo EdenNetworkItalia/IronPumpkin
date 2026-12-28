@@ -1,4 +1,4 @@
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use crate::command::CommandSource;
 
@@ -14,7 +14,7 @@ use crate::command::CommandSource;
 /// A cancel stops the command. With `exception` set, a cancel also sends the message to the
 /// sender as a failure and logs it.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CommandEvent {
     /// The sender of the command.
     pub source: CommandSource,

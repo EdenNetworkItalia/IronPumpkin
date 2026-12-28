@@ -234,7 +234,7 @@ impl BlockBehaviour for CommandBlock {
         {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_nbt(&mut nbt);
-            match pumpkin_nbt::Nbt::from(nbt).write_unnamed() {
+            match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
                 Ok(bytes) => {
                     client.try_send_packet(&CBlockEntityData::new(
                         *args.position,
@@ -341,6 +341,7 @@ impl BlockBehaviour for CommandBlock {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
+    use crate::test_support::TestServer;
     use pumpkin_data::block_properties::Facing;
     use pumpkin_data::{
         dimension::Dimension,
@@ -366,8 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn command_block_chain_turns_skips_inactive_and_stops_on_reentry() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let start = BlockPos::new(4, 64, 4);
         world
@@ -400,8 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn command_block_feedback_and_result_are_independent() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(4, 64, 4);
         world
@@ -439,8 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn command_block_concurrent_edits_keep_mode_and_command_together() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(4, 64, 4);
         world
@@ -489,8 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn command_block_editor_requires_permission_and_preserves_powered_entity() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let pos = BlockPos::new(4, 64, 4);
         world

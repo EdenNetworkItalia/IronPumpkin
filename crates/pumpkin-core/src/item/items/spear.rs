@@ -248,6 +248,9 @@ impl SpearItem {
         }
 
         player.living_entity.set_last_hurt_mob(target.as_ref());
+        // `Player.stabAttack` goes through `itemAttackInteraction`, which hurts the parent of a part.
+        let parent = target_entity.parent_entity();
+        player.count_weapon_use(stack, parent.as_deref().unwrap_or(target.as_ref()));
         if was_hurt {
             EnchantmentHelper::on_post_attack(player, target.as_ref(), stack, DamageType::SPEAR);
         }

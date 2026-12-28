@@ -64,7 +64,7 @@ use ironpumpkin_mods::{
         attributes::Attributes,
         block_properties::{
             BeeNestLikeProperties, CaveVinesLikeProperties, NetherWartLikeProperties,
-            SuspiciousSandLikeProperties, VaultLikeProperties, VaultState,
+            VaultLikeProperties, VaultState,
         },
         damage::DamageType,
         entity::EntityType,
@@ -327,29 +327,28 @@ fn hoe_rolls_the_block_interact_set() {
 fn brush_rolls_the_archaeology_set() {
     let _serial = support::serial();
     LazyLock::force(&SETUP);
-    let server = support::server();
     let world = support::world();
     let player = support::player("brush_user");
     let pos = BlockPos::new(20, 100, 0);
-    let mut props = SuspiciousSandLikeProperties::default(&Block::SUSPICIOUS_SAND);
-    props.dusted = 3;
-    set(pos, props.to_state_id(&Block::SUSPICIOUS_SAND));
-    let entity = BrushableBlockBlockEntity::from_nbt(&NbtCompound::new(), pos);
-    *entity.loot_table.lock().unwrap() = Some("minecraft:archaeology/desert_pyramid".to_owned());
-    *entity.loot_table_seed.lock().unwrap() = 7;
-    world.add_block_entity(Arc::new(entity));
+    set(pos, Block::SUSPICIOUS_SAND.default_state.id);
+    let mut nbt = NbtCompound::new();
+    nbt.put_string(
+        "LootTable",
+        "minecraft:archaeology/desert_pyramid".to_owned(),
+    );
+    nbt.put_long("LootTableSeed", 7);
+    world.add_block_entity(Arc::new(BrushableBlockBlockEntity::from_nbt(&nbt, pos)));
 
-    let mut brush = ItemStack::new(1, &Item::BRUSH);
+    player.get_entity().set_pos(pos.up().to_f64());
+    player.get_entity().set_rotation(0.0, 90.0);
+    let brush = ItemStack::new(1, &Item::BRUSH);
+    player.inventory().set_selected_slot(0);
+    player.inventory().set_stack(0, brush.clone());
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, brush.clone(), BrushItem::USE_DURATION);
     let rolls = rolls_of("minecraft:archaeology/desert_pyramid", || {
-        BrushItem.use_on_block(
-            &mut brush,
-            &player,
-            pos,
-            BlockDirection::Up,
-            Vector3::new(0.5, 1.0, 0.5),
-            &Block::SUSPICIOUS_SAND,
-            server,
-        );
+        BrushItem.on_use_tick(&brush, player.as_ref(), BrushItem::USE_DURATION - 4);
     });
     assert_eq!(
         rolls,
@@ -373,11 +372,13 @@ fn decorated_pot_rolls_from_the_center_without_a_player() {
     LazyLock::force(&SETUP);
     let world = support::world();
     let pos = BlockPos::new(30, 100, 0);
+    set(pos, Block::DECORATED_POT.default_state.id);
     let pot = Arc::new(DecoratedPotBlockEntity::new(pos));
+    world.add_block_entity(pot.clone());
     *pot.loot_table.lock().unwrap() = Some("minecraft:chests/simple_dungeon".to_owned());
 
     let rolls = rolls_of("minecraft:chests/simple_dungeon", || {
-        DecoratedPotBlockEntity::unpack_loot_table(&pot, &world);
+        DecoratedPotBlockEntity::unpack_loot_table(&pot);
     });
     // `DecoratedPotBlockEntity` calls `unpackLootTable(null)`: no player, no luck.
     assert_eq!(

@@ -15,7 +15,7 @@ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::data::player_data::PlayerDataStorage;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use tokio::io::{AsyncReadExt, DuplexStream};
 use uuid::Uuid;
 
@@ -857,6 +857,28 @@ async fn a_player_save_moves_the_passenger_of_a_destroyed_ride_to_its_chunk() ->
     Ok(())
 }
 
+/// A save writes no file for a player whose join is not done, and its ride stays in the chunk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_during_a_join_writes_no_player_file() -> TestResult {
+    let fixture = fixture().await?;
+    let boat = board_boat(&fixture.world, &fixture.player);
+    let uuid = boat.get_entity().entity_uuid;
+    let id = fixture.player.gameprofile.id;
+    let client = fixture.player.client.java().ok_or("no Java client")?;
+    let storage = &fixture.server.player_data_storage;
+
+    client.spawn_pending.store(true, Ordering::Release);
+    fixture.server.save_all().await?;
+    assert!(storage.load_data(&id)?.is_none());
+    assert_eq!(copies(&fixture.records().await?, uuid), 1);
+
+    client.spawn_pending.store(false, Ordering::Release);
+    let saved = fixture.save().await?;
+    assert_eq!(copies(saved_ride(&saved), uuid), 1);
+    assert_eq!(copies(&fixture.records().await?, uuid), 0);
+    Ok(())
+}
+
 /// The stored entities of the chunk do not load: the record of the inactive passenger waits.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -952,7 +974,7 @@ fn shared_file(folder: &tempfile::TempDir, value: i32) -> TestResult {
     plugin.put_int("value", value);
     let mut data = NbtCompound::new();
     data.put_compound("plugin", plugin);
-    let bytes = pumpkin_nbt::Nbt::from(data).write()?;
+    let bytes = pumpkin_nbt::Nbt::from(data).try_write()?;
     std::fs::write(folder.path().join("pumpkin_custom_data.nbt"), bytes)?;
     Ok(())
 }

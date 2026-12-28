@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_world::attachments::Attachments;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -32,7 +32,7 @@ use crate::entity::player::Player;
 ///
 /// The exit of the End fires it at the exit portal, before the credits and the teleport, and
 /// fires no `PlayerRespawnEvent`: the exit does not go through `respawn_player`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventClone {
     pub player: Arc<Player>,
     /// The old player: the same handle as `player`.

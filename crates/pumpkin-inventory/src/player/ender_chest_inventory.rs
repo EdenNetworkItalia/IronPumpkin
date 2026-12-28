@@ -176,29 +176,20 @@ impl Inventory for EnderChestInventory {
         changed
     }
 
-    fn on_open(&self) {
-        if let Some(tracker) = self
-            .tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            tracker.open_container();
-        }
-    }
-
-    fn on_close(&self) {
-        self.on_close_by(None);
-    }
-
-    fn on_close_by(&self, closer: Option<i32>) {
-        let tracker = self
-            .tracker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        let tracker = {
+            let mut current = self
+                .tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if opening {
+                current.clone()
+            } else {
+                current.take()
+            }
+        };
         if let Some(tracker) = tracker {
-            tracker.close_container_by(closer);
+            tracker.change(opening, notify);
         }
     }
 

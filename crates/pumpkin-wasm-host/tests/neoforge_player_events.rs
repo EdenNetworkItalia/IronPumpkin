@@ -616,7 +616,11 @@ fn a_plugin_reads_the_old_state_of_a_clone() {
     };
     let mut state = pumpkin_wasm_host::state::PluginHostState::new();
 
-    let wit = pumpkin_wasm_host::events::clone_snapshot_to_wasm(&mut state, &snapshot);
+    let player = support::player("CloneState");
+    let event = PlayerEventClone::new(player.clone(), player, true).with_original_state(snapshot);
+
+    let wit = pumpkin_wasm_host::events::clone_snapshot(&event, &mut state)
+        .expect("the host lowers the old state");
 
     assert_eq!(
         (

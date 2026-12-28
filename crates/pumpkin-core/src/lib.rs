@@ -69,6 +69,8 @@ pub mod net;
 pub mod plugin;
 pub mod server;
 pub mod telemetry;
+#[cfg(test)]
+mod test_support;
 pub mod update_checker;
 pub mod world;
 
@@ -280,6 +282,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
         PacketHandlerResult::ReadyToPlay(profile, config, negotiated) => {
             let mut java_client =
                 JavaClient::from_pending(pending, profile.clone(), config.clone(), *negotiated);
+            java_client.spawn_pending.store(true, Ordering::Release);
             java_client.start_outgoing_packet_task();
 
             if let Some((player, world, online_profile)) = server.add_player(
@@ -287,25 +290,21 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 profile,
                 Some(config),
             ) {
+                let mut panicked = false;
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
                     client.set_player(player.clone());
-                }
-                // A player that never joined is neither announced as leaving nor saved.
-                let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
-                let joined = survives(spawn).await;
-                let plays = joined == Some(true);
-
-                if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    if plays {
-                        survives(client.progress_player_packets(&player, &server)).await;
-                    }
+                    let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
+                    let session = client.progress_with_spawn(&player, &server, spawn);
+                    panicked = survives(session).await.is_none();
 
                     // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
-                // After a panic in the join the player can be in the world.
-                player.end_session(&server, joined.unwrap_or(true)).await;
+                // A player that never joined is neither announced as leaving nor saved. After a panic
+                // in the join the player can be in the world.
+                let joined = panicked || player.client.has_joined();
+                player.end_session(&server, joined).await;
                 drop(online_profile);
             }
         }

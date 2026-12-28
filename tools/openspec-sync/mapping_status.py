@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sync the Status column and the Coverage table of mapping-table.md with design.md.
+"""Sync the Status column and the Coverage table of mapping-table.md with inventory.md.
 
-design.md holds the hand-written statuses. mapping-table.md derives from it for the Status column
+inventory.md holds the hand-written statuses. mapping-table.md derives from it for the Status column
 and the first three rows of the Coverage table only. Every other cell stays hand-written.
 
     python3 -I tools/openspec-sync/mapping_status.py            # write mapping-table.md
@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_DIR = Path(__file__).resolve().parents[2] / "openspec/changes/neoforge-shaped-plugin-api"
+DEFAULT_DIR = Path(__file__).resolve().parents[2] / "docs/neoforge-inventory"
 STATUSES = ("supported", "planned", "client-only", "not supported")
 # The inventory rows of mapping-table.md: it lists no client-only row.
 COVERAGE = (
@@ -108,11 +108,11 @@ def summary_total(header, line, cells):
     try:
         return dict(zip(header[1:], (int(v) for v in cells[1:])))
     except ValueError as e:
-        raise ParseError(f"design.md line {line}: the Total row has a cell that is not a number") from e
+        raise ParseError(f"inventory.md line {line}: the Total row has a cell that is not a number") from e
 
 
 def design_rows(lines):
-    """Return every inventory row of design.md and the Total row of Summary per family."""
+    """Return every inventory row of inventory.md and the Total row of Summary per family."""
     start, end = section(lines, "## Inventory")
     rows, total = [], None
     for family, _h4, header, body in tables(lines, start, end):
@@ -122,7 +122,7 @@ def design_rows(lines):
             status_col = header.index("Status")
             for line, cells in body:
                 key = f"{cells[0]} {clean_key(cells[1])}" if header[:2] == ["Section", "Key"] else clean_key(cells[0])
-                check_status(cells[status_col], f"design.md line {line}")
+                check_status(cells[status_col], f"inventory.md line {line}")
                 rows.append(Row(line, family, key, cells[status_col], cells))
     return rows, total
 
@@ -189,11 +189,11 @@ def sync(design_lines, mapping_lines):
         if mapping[(m.family, m.key)] > 1:
             reason = "duplicate key in mapping-table.md"
         elif not found:
-            reason = "no design.md row with this key"
+            reason = "no inventory.md row with this key"
         elif len(found) > 1:
-            reason = "duplicate key in design.md"
+            reason = "duplicate key in inventory.md"
         elif found[0].status == "client-only":
-            reason = "design.md status is client-only, mapping-table.md lists no client-only row"
+            reason = "inventory.md status is client-only, mapping-table.md lists no client-only row"
         if reason:
             unmatched.append(("mapping-table.md", m.line, m.family, m.key, reason))
         elif found[0].status != m.status:
@@ -207,11 +207,11 @@ def sync(design_lines, mapping_lines):
         if key in mapping:
             continue
         if len(rows) > 1:
-            unmatched.append(("design.md", rows[0].line, key[0], key[1], "duplicate key in design.md"))
+            unmatched.append(("inventory.md", rows[0].line, key[0], key[1], "duplicate key in inventory.md"))
         elif rows[0].status == "client-only":
             client_only += 1
         else:
-            unmatched.append(("design.md", rows[0].line, key[0], key[1], "no mapping-table.md row with this key"))
+            unmatched.append(("inventory.md", rows[0].line, key[0], key[1], "no mapping-table.md row with this key"))
 
     coverage = {label: coverage_cells(final[status]) for label, status in COVERAGE}
     start, end = section(new_lines, "## Coverage")
@@ -229,11 +229,11 @@ def sync(design_lines, mapping_lines):
     design_counts = collections.Counter(r.status for r in drows)
     problems = []
     if total is None:
-        problems.append("design.md has no Total row in Summary per family")
+        problems.append("inventory.md has no Total row in Summary per family")
     else:
         for status, column in SUMMARY_COLUMN.items():
             if design_counts[status] != total[column]:
-                problems.append(f"design.md has {design_counts[status]} {status} rows, "
+                problems.append(f"inventory.md has {design_counts[status]} {status} rows, "
                                 f"Summary per family has {total[column]}")
         for label, status in COVERAGE:
             if coverage[label][0] != total[SUMMARY_COLUMN[status]]:
@@ -251,7 +251,7 @@ def print_report(report):
     if not report["changes"]:
         print("  none")
     print(f"matched mapping rows: {report['matched']}")
-    print(f"design.md client-only rows with no mapping row (by design): {report['client_only']}")
+    print(f"inventory.md client-only rows with no mapping row (by design): {report['client_only']}")
     print(f"unmatched rows: {len(report['unmatched'])}")
     for file, line, family, key, reason in report["unmatched"]:
         print(f"  {file}:{line} [{family}] {key}: {reason}")
@@ -270,13 +270,13 @@ def read_lines(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--check", action="store_true", help="write nothing, exit 1 when the files disagree")
-    ap.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="folder with design.md and mapping-table.md")
+    ap.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="folder with inventory.md and mapping-table.md")
     args = ap.parse_args(argv)
 
     path = args.dir / "mapping-table.md"
     try:
         old_lines = read_lines(path)
-        new_lines, report = sync(read_lines(args.dir / "design.md"), old_lines)
+        new_lines, report = sync(read_lines(args.dir / "inventory.md"), old_lines)
     except (OSError, ParseError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

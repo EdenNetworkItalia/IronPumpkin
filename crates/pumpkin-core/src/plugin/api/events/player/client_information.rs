@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -10,7 +10,7 @@ use crate::net::PlayerConfig;
 ///
 /// Fires in `JavaClient::handle_client_information` after the player stored the new settings,
 /// also when nothing changed.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ClientInformationUpdatedEvent {
     pub player: Arc<Player>,
     pub old_information: Arc<PlayerConfig>,

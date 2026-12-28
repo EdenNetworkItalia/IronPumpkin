@@ -15,7 +15,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_protocol::java::neoforge::NetworkPayloadSetup;
 use pumpkin_util::{
     identifier::{Identifier, VANILLA_NAMESPACE},
@@ -121,7 +121,7 @@ const COMMON: &[ConnectionProtocol] =
 ///
 /// `NeoForge`: `net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent`, a mod bus
 /// event that `NetworkRegistry.setup` posts once.
-#[derive(Event)]
+#[derive(NeoForgeEvent)]
 pub struct RegisterPayloadHandlersEvent {
     registrations: Arc<Mutex<Registrations>>,
 }
@@ -669,7 +669,7 @@ pub type NegotiationWork = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// `enqueue_work` and `enqueue_future` start the work at once, as `CompletableFuture.runAsync`
 /// does; the event is `Clone` and its clones share the queue. `connection` is the type of the
 /// client, as the `NeoForge` `Connection` has no other use here.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerNegotiationEvent {
     player_name: String,
     player_uuid: Uuid,
@@ -801,7 +801,7 @@ impl<'a> TaskContext<'a> {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.network.event.RegisterConfigurationTasksEvent`, posted on
 /// the mod bus by `ServerConfigurationPacketListenerImpl.runConfiguration`.
-#[derive(Event)]
+#[derive(NeoForgeEvent)]
 pub struct RegisterConfigurationTasksEvent {
     player_name: String,
     player_uuid: Uuid,

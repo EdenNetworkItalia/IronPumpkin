@@ -11,8 +11,8 @@ Terms:
 - The target is Minecraft 26.4.1 (protocol 779, data version 5141, data pack format 129) and NeoForge `26.4.1.5-beta`. A Java class name without a tree name in this file means that version.
 - A Wasm plugin is a v0.2 Pumpkin plugin. It is not a mod.
 - The freeze is the one point at startup where the mod tables close and get their ids. It runs after the startup hook in which mods register their content, and before the first world loads (`crates/pumpkin-core/src/server/mod.rs:545`). A data pack reload does not freeze again.
-- The inventory is the set of tables in `openspec/changes/neoforge-shaped-plugin-api/design.md`. Its section "How the generator classifies a row" defines the statuses `supported`, `planned`, `not supported` and `client-only`.
-- The demand of a row is the number of mods of the reference modpack scan that use it on the server. The scan reads jars for Minecraft 21.1. When a member has a new name in 26.4.1, `tools/modpack-scan/extension_moves.tsv` maps the names, so the demand stays with the row. The scan is `openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md`, and the Mods column of `mapping-table.md` in the same folder gives the demand per row.
+- The inventory is the set of tables in `docs/neoforge-inventory/inventory.md`. Its section "How the generator classifies a row" defines the statuses `supported`, `planned`, `not supported` and `client-only`.
+- The demand of a row is the number of mods of the reference modpack scan that use it on the server. The scan reads jars for Minecraft 21.1. When a member has a new name in 26.4.1, `tools/modpack-scan/extension_moves.tsv` maps the names, so the demand stays with the row. The scan is `docs/neoforge-inventory/modpack-usage.md`, and the Mods column of `mapping-table.md` in the same folder gives the demand per row.
 - Group (a): a static registry whose entries hold an id and data, with no server behaviour.
 - Group (b): a static registry whose entries hold an id and a server behaviour in a Rust trait object.
 - Group (c): a static registry that needs an engine change (`research/generic-registries.md` sections 1.1 to 1.3).

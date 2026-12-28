@@ -161,30 +161,9 @@ impl PillagerEntity {
         }
         Some(item)
     }
-
-    pub fn drop_inventory(&self) {
-        let items = {
-            let mut inv = self
-                .inventory
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::replace(&mut *inv, std::array::from_fn(|_| ItemStack::EMPTY.clone()))
-        };
-        let entity = &self.mob_entity.living_entity.entity;
-        for item in items {
-            if !item.is_empty() {
-                entity.spawn_at_location(item);
-            }
-        }
-    }
 }
 
 impl Mob for PillagerEntity {
-    // The death drops the inventory inside `dropAllDeathLoot`, where `LivingDropsEvent` holds it.
-    fn drop_inventory(&self) {
-        Self::drop_inventory(self);
-    }
-
     fn get_walk_target_value_in(
         &self,
         _pos: &pumpkin_util::math::position::BlockPos,
@@ -382,16 +361,6 @@ impl Mob for PillagerEntity {
         }
         // Vanilla `Pillager.readAdditionalSaveData` always forces `setCanPickUpLoot(true)`.
         self.mob_entity.set_can_pick_up_loot(true);
-    }
-
-    fn on_damage(
-        &self,
-        _damage_type: pumpkin_data::damage::DamageType,
-        _source: Option<&dyn EntityBase>,
-    ) {
-        if self.mob_entity.living_entity.dead.load(Ordering::Relaxed) {
-            self.drop_inventory();
-        }
     }
 }
 

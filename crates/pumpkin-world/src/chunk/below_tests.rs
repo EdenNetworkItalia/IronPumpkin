@@ -499,7 +499,7 @@ fn holes_in_the_section_list_do_not_move_a_section() {
         ![-8, 0].contains(&y)
     });
     assert_eq!(sections.len(), before - 2);
-    let bytes = pumpkin_nbt::Nbt::from(root).write().unwrap();
+    let bytes = pumpkin_nbt::Nbt::from(root).try_write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
     let active = chunk.fitted(&OVERWORLD).unwrap();
     assert_overworld(&active);

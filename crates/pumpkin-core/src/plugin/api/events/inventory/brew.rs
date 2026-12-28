@@ -15,6 +15,7 @@ pub struct BrewEvent {
     /// A copy of the brewing stand inventory: the three bottles, the ingredient and the fuel. A
     /// cancelled event skips the brewing, and the stand takes the changed stacks when its
     /// inventory did not change meanwhile; without a cancel, changes are ignored.
+    #[event(native)]
     pub stacks: [ItemStack; 5],
 }
 

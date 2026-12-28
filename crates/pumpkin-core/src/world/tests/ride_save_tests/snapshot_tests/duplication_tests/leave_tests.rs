@@ -1,9 +1,11 @@
 //! Leaves and unloads, and the paths on which an item reaches a player without a use of its chunk.
 
 use super::*;
+use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::plugin::api::events::entity::{
     entity_death::PlayerDeathEvent, entity_mount::EntityMountEvent,
 };
+use crate::plugin::api::events::living::LivingDropsEvent;
 use pumpkin_inventory::Clearable;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
@@ -137,10 +139,32 @@ async fn an_unloaded_stack_waits_for_the_save_with_its_player() -> TestResult {
     Ok(())
 }
 
-/// Holds the death until the leave keeps the state of the player or has returned, at most for the
-/// time.
+/// A `/kill` of another player while the killed one, with `held` and 30 levels, leaves.
+struct Kill {
+    /// How long a handler holds the death at most, until the leave keeps the state of the player or
+    /// has returned.
+    hold: Duration,
+    held: ItemStack,
+    /// A listener of `LivingDropsEvent` makes the death hold its drops back.
+    listens: bool,
+    keeps_inventory: bool,
+    /// A mod cannot write the player at its leave.
+    is_broken: bool,
+}
+
+struct Killed {
+    /// The diamonds of the player file and of the ground.
+    copies: [(i32, i32); 2],
+    /// The health and the levels in the player file.
+    health: f32,
+    levels: i32,
+    /// The experience of the orbs. The handler sets 33.
+    orbs: u32,
+}
+
 struct HoldsDeath {
     limit: Duration,
+    keeps_inventory: bool,
     started: Mutex<Option<oneshot::Sender<()>>>,
     has_left: Arc<AtomicBool>,
 }
@@ -149,8 +173,10 @@ impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
     fn handle<'a>(
         &'a self,
         server: &'a Arc<Server>,
-        _event: &'a mut PlayerDeathEvent,
+        event: &'a mut PlayerDeathEvent,
     ) -> BoxFuture<'a, ()> {
+        event.keep_inventory |= self.keeps_inventory;
+        event.dropped_exp = 33;
         if let Some(started) = self.started.lock().unwrap().take() {
             let _ = started.send(());
         }
@@ -170,67 +196,144 @@ impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
     }
 }
 
-/// `/kill` of another player while the killed one leaves. With `is_broken`, a mod cannot write the
-/// player at its leave. Returns the diamonds of the file and of the ground, and the health in the
-/// file.
-async fn killed_beside_its_leave(
-    hold: Duration,
-    is_broken: bool,
-) -> Counted<([(i32, i32); 2], f32)> {
-    let (folder, server, world) = started(&[HERE]).await?;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Killed")?;
-    player.get_entity().set_pos(POS);
-    player.inventory().set_stack(0, diamonds(5));
-    server.save_all().await?;
-    let (started, has_started) = oneshot::channel();
-    let has_left = Arc::new(AtomicBool::new(false));
-    let handler = HoldsDeath {
-        limit: hold,
-        started: Mutex::new(Some(started)),
-        has_left: has_left.clone(),
-    };
-    server
-        .plugin_manager
-        .register_blocking::<PlayerDeathEvent, _>(Arc::new(handler), EventPriority::Normal, None);
-    let kill = tokio::task::spawn_blocking({
-        let (server, player) = (server.clone(), player.clone());
-        move || {
-            let _runtime = server.runtime.enter();
-            server.run_alone_blocking(|| player.kill());
+struct Listens;
+
+impl EventRwHandler<LivingDropsEvent> for Listens {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut LivingDropsEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+impl Kill {
+    fn held_for(hold: Duration) -> Self {
+        Self {
+            hold,
+            held: diamonds(5),
+            listens: false,
+            keeps_inventory: false,
+            is_broken: false,
         }
-    });
-    has_started.await?;
-    fault_tests::break_entity(is_broken.then_some(player.get_entity().entity_uuid));
-    leave(&server, &player).await;
-    has_left.store(true, Ordering::SeqCst);
-    kill.await?;
-    fault_tests::break_entity(None);
-    let copies = file_and_ground(&folder, &server, &player).await?;
-    let data = server
-        .player_data_storage
-        .load_data(&player.gameprofile.id)?;
-    let health = data.and_then(|data| data.get_float("Health"));
-    server.shutdown().await;
-    Ok((copies, health.ok_or("no health")?))
+    }
+
+    async fn beside_its_leave(self) -> Counted<Killed> {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Killed")?;
+        player.get_entity().set_pos(POS);
+        player.inventory().set_stack(0, self.held);
+        player.set_experience(30, 0.0, 0);
+        server.save_all().await?;
+        let (started, has_started) = oneshot::channel();
+        let has_left = Arc::new(AtomicBool::new(false));
+        let handler = HoldsDeath {
+            limit: self.hold,
+            keeps_inventory: self.keeps_inventory,
+            started: Mutex::new(Some(started)),
+            has_left: has_left.clone(),
+        };
+        let plugins = &server.plugin_manager;
+        plugins.register_blocking::<PlayerDeathEvent, _>(
+            Arc::new(handler),
+            EventPriority::Normal,
+            None,
+        );
+        if self.listens {
+            plugins.register_blocking::<LivingDropsEvent, _>(
+                Arc::new(Listens),
+                EventPriority::Normal,
+                None,
+            );
+        }
+        let kill = tokio::task::spawn_blocking({
+            let (server, player) = (server.clone(), player.clone());
+            move || {
+                let _runtime = server.runtime.enter();
+                server.run_alone_blocking(|| player.kill());
+            }
+        });
+        has_started.await?;
+        fault_tests::break_entity(self.is_broken.then_some(player.get_entity().entity_uuid));
+        leave(&server, &player).await;
+        has_left.store(true, Ordering::SeqCst);
+        kill.await?;
+        fault_tests::break_entity(None);
+        let copies = file_and_ground(&folder, &server, &player).await?;
+        let data = server
+            .player_data_storage
+            .load_data(&player.gameprofile.id)?
+            .ok_or("no player file")?;
+        let orbs = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+            .map(ExperienceOrbEntity::experience_amount)
+            .sum();
+        server.shutdown().await;
+        Ok(Killed {
+            copies,
+            health: data.get_float("Health").ok_or("no health")?,
+            levels: data.get_int("XpLevel").ok_or("no level")?,
+            orbs,
+        })
+    }
 }
 
 /// In vanilla the server thread runs the command first and then the disconnect. A crash before the
 /// next save finds the items of the save before the hit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_ends_before_the_leave() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(Duration::from_secs(1), false).await?;
-    assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
-    assert!(health <= 0.0, "{health}");
+    for listens in [false, true] {
+        let mut kill = Kill::held_for(Duration::from_secs(1));
+        kill.listens = listens;
+        let killed = kill.beside_its_leave().await?;
+        assert_eq!(killed.copies, [(5, 0), (0, 5)], "(file, chunk) {listens}");
+        assert!(killed.health <= 0.0, "{}", killed.health);
+        assert_eq!(killed.orbs, 33, "{listens}");
+    }
     Ok(())
 }
 
-/// A handler holds the death longer than a leave waits. A respawn clears the inventory of a dead
-/// player, so the player that kept its items is not dead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_that_keeps_the_inventory_leaves_one_copy() -> TestResult {
+    for listens in [false, true] {
+        let mut kill = Kill::held_for(Duration::from_secs(1));
+        kill.listens = listens;
+        kill.keeps_inventory = true;
+        let killed = kill.beside_its_leave().await?;
+        assert_eq!(killed.copies, [(5, 0); 2], "(file, chunk) {listens}");
+        assert!(killed.health <= 0.0, "{}", killed.health);
+        assert_eq!((killed.levels, killed.orbs), (30, 0), "{listens}");
+    }
+    Ok(())
+}
+
+/// A handler holds the death longer than a leave waits. A respawn clears the inventory and the
+/// experience of a dead player, so the player that kept them is not dead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(DEADLINE, false).await?;
-    assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
-    assert!(health > 0.0, "{health}");
+    for listens in [false, true] {
+        let mut kill = Kill::held_for(DEADLINE);
+        kill.listens = listens;
+        let killed = kill.beside_its_leave().await?;
+        assert_eq!(killed.copies, [(5, 0); 2], "(file, chunk) {listens}");
+        assert!(killed.health > 0.0, "{}", killed.health);
+        assert_eq!((killed.levels, killed.orbs), (30, 0), "{listens}");
+    }
+    Ok(())
+}
+
+/// The same for a player that has only experience.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_that_does_not_end_before_the_leave_keeps_the_experience() -> TestResult {
+    let mut kill = Kill::held_for(DEADLINE);
+    kill.held = ItemStack::EMPTY.clone();
+    let killed = kill.beside_its_leave().await?;
+    assert!(killed.health > 0.0, "{}", killed.health);
+    assert_eq!((killed.levels, killed.orbs), (30, 0));
     Ok(())
 }
 
@@ -238,9 +341,12 @@ async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResul
 /// makes another one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_death_beside_a_leave_that_a_mod_breaks_takes_nothing() -> TestResult {
-    let (copies, health) = killed_beside_its_leave(DEADLINE, true).await?;
-    assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
-    assert!(health > 0.0, "{health}");
+    let mut kill = Kill::held_for(DEADLINE);
+    kill.is_broken = true;
+    let killed = kill.beside_its_leave().await?;
+    assert_eq!(killed.copies, [(5, 0); 2], "(player file, chunk)");
+    assert!(killed.health > 0.0, "{}", killed.health);
+    assert_eq!((killed.levels, killed.orbs), (30, 0));
     Ok(())
 }
 

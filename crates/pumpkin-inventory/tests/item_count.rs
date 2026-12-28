@@ -42,7 +42,7 @@ use pumpkin_inventory::{
     loom_screen_handler::LoomScreenHandler,
     merchant::merchant_screen_handler::MerchantScreenHandler,
     player::{player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler},
-    screen_handler::{InventoryPlayer, ScreenHandler},
+    screen_handler::{InventoryPlayer, ScreenHandler, offer_or_drop_stack},
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
     window_property::{ExperienceContainer, PropertyDelegate},
@@ -663,7 +663,9 @@ fn a_closed_menu_has_no_result_and_takes_no_click() {
         let mut offer = offers(&player).swap_remove(index);
         let name = offer.name;
         let menu = offer.menu.as_mut();
-        menu.on_closed(&player);
+        for stack in menu.on_closed(&player) {
+            offer_or_drop_stack(&player, stack);
+        }
         let main = || -> Vec<ItemStack> {
             (0..PlayerInventory::MAIN_SIZE)
                 .map(|slot| player.inventory.get_stack(slot))
@@ -1180,7 +1182,9 @@ fn random_clicks(
             );
         }
     }
-    menu.on_closed(player);
+    for stack in menu.on_closed(player) {
+        offer_or_drop_stack(player, stack);
+    }
     let after = held(player) + in_menu(menu, player);
     assert_eq!(after, total, "{name}, seed {seed}, after the close");
 }

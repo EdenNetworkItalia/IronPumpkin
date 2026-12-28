@@ -11,11 +11,10 @@ use tracing::warn;
 
 use super::codec::{CURRENT, component, component_tag, flag, list_of, number, put_nonempty};
 use super::overlay::{Entries, overlay};
-use crate::command::commands::scoreboard::DISPLAY_SLOTS;
 use crate::server::inactive::Inactive;
 use crate::world::scoreboard::{
-    CollisionRule, NameTagVisibility, NoTarget, Removal, Scoreboard, ScoreboardObjective,
-    ScoreboardScore, Team, canonical_criterion,
+    CollisionRule, DISPLAY_SLOTS, NameTagVisibility, NoTarget, ObjectiveCriterion, Removal,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, Team,
 };
 
 const OBJECTIVES: &str = "Objectives";
@@ -83,7 +82,13 @@ fn format_tag(format: &NumberFormat) -> NbtTag {
     NbtTag::Compound(tag)
 }
 
-fn parse_objective(entry: &NbtCompound) -> Option<(ScoreboardObjective, bool)> {
+/// What an entry of the objectives holds.
+enum Parsed {
+    Objective(Box<ScoreboardObjective>),
+    UnknownCriterion,
+}
+
+fn parse_objective(entry: &NbtCompound) -> Option<Parsed> {
     let criterion = match entry.get("CriteriaName") {
         None => "dummy",
         Some(tag) => tag.extract_string()?,
@@ -92,27 +97,31 @@ fn parse_objective(entry: &NbtCompound) -> Option<(ScoreboardObjective, bool)> {
         None => None,
         Some(tag) => Some(parse_format(tag)?),
     };
-    let canonical = canonical_criterion(criterion);
-    let known = canonical.is_some();
-    let objective = ScoreboardObjective::new(
-        entry.get_string("Name")?,
-        component(entry.get("DisplayName")?),
-        parse_render_type(entry.get("RenderType"))?,
-        format,
-        canonical.as_deref().unwrap_or(criterion),
-    );
-    Some((objective, known))
+    let name = entry.get_string("Name")?;
+    let display_name = component(entry.get("DisplayName")?);
+    let render_type = parse_render_type(entry.get("RenderType"))?;
+    let display_auto_update = flag(entry, "display_auto_update", false)?;
+    let Some(criterion) = ObjectiveCriterion::parse(criterion) else {
+        return Some(Parsed::UnknownCriterion);
+    };
+    let mut objective =
+        ScoreboardObjective::new(name, display_name, render_type, format, criterion);
+    objective.display_auto_update = display_auto_update;
+    Some(Parsed::Objective(Box::new(objective)))
 }
 
 fn objective_tag(objective: &ScoreboardObjective) -> NbtCompound {
     let mut entry = NbtCompound::new();
     entry.put_string("Name", objective.name.clone());
-    if objective.criterion != "dummy" {
-        entry.put_string("CriteriaName", objective.criterion.clone());
+    if objective.criterion != ObjectiveCriterion::Dummy {
+        entry.put_string("CriteriaName", objective.criterion.to_string());
     }
     entry.put("DisplayName", component_tag(&objective.display_name));
     if matches!(objective.render_type, RenderType::Hearts) {
         entry.put_string("RenderType", "hearts".to_string());
+    }
+    if objective.display_auto_update {
+        entry.put_bool("display_auto_update", true);
     }
     if let Some(format) = &objective.number_format {
         entry.put("format", format_tag(format));
@@ -307,19 +316,21 @@ impl ScoreboardFile {
         for tag in self.entries(OBJECTIVES) {
             let entry = tag.extract_compound();
             match entry.and_then(parse_objective) {
-                Some((objective, true)) if scoreboard.get_objective(&objective.name).is_none() => {
+                Some(Parsed::Objective(objective))
+                    if scoreboard.get_objective(&objective.name).is_none() =>
+                {
                     let name = objective.name.clone();
                     if let Some(entry) = entry {
                         self.objectives
                             .keep_read(name, entry.clone(), objective_tag(&objective));
                     }
-                    scoreboard.add_objective(&NoTarget, objective);
+                    scoreboard.add_objective(&NoTarget, *objective);
                 }
                 parsed => {
                     let name = entry
                         .and_then(|entry| entry.get_string("Name"))
                         .map(str::to_string);
-                    let why = if parsed.is_some_and(|(_, known)| !known) {
+                    let why = if matches!(parsed, Some(Parsed::UnknownCriterion)) {
                         "its criterion is unknown"
                     } else {
                         "it does not read"

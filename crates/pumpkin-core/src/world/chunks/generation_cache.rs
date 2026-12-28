@@ -92,6 +92,13 @@ impl WorldGenerationCache {
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
+        for tick in self.center.block_ticks {
+            if !current() {
+                return;
+            }
+            self.world
+                .schedule_block_tick(tick.value, tick.position, 0, tick.priority);
+        }
         for nbt in self.block_entities {
             if !current() {
                 return;

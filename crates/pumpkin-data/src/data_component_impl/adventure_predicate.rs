@@ -10,13 +10,13 @@
 //! - a partial predicate value is checked by the codec of its type when it is made.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 
-use crate::Block;
 use crate::data_component_impl::component_predicate::{
     Coded, DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey, Registry,
     decode_any_value, decode_partial, exact_components, holder_set, predicate_key,
@@ -24,6 +24,7 @@ use crate::data_component_impl::component_predicate::{
 use crate::data_component_impl::{IDSet, hash_ops};
 use crate::item_stack::nesting::NestingGuard;
 use crate::item_stack::partial::{self, left_out};
+use crate::{Block, BlockStateId};
 
 /// The most block predicates of one adventure mode predicate, and the most property matchers of
 /// one block predicate. Vanilla has no such bounds: its stream codecs use an unbounded
@@ -59,6 +60,34 @@ pub enum ValueMatcher {
         min: Option<String>,
         max: Option<String>,
     },
+}
+
+impl ValueMatcher {
+    fn matches(&self, state: BlockStateId, name: &str) -> bool {
+        let block = state.to_block();
+        let Some(actual) = block.property_values(state).find(|p| p.key_str() == name) else {
+            return false;
+        };
+        let compare = |bound: &str| {
+            let value = block.parse_property(name, bound).ok()?;
+            // BooleanProperty lists true first, but Boolean.compare orders false first.
+            if let Ok(current) = actual.value_str().parse::<bool>() {
+                return Some(current.cmp(&bound.parse().ok()?));
+            }
+            let slot = block.property_slot(actual.key())?;
+            Some(slot.index_of(actual)?.cmp(&slot.index_of(value)?))
+        };
+        match self {
+            Self::Exact(value) => actual.value_str() == value,
+            Self::Range { min, max } => {
+                min.as_ref()
+                    .is_none_or(|min| compare(min).is_some_and(|order| order.is_ge()))
+                    && max
+                        .as_ref()
+                        .is_none_or(|max| compare(max).is_some_and(|order| order.is_le()))
+            }
+        }
+    }
 }
 
 /// One entry of `DataComponentMatchers.partial`. The value is the one that the codec of the
@@ -176,11 +205,39 @@ impl AdventureModePredicate {
         }
     }
 
+    /// `AdventureModePredicate.test`: whether a predicate matches the block state and the data of
+    /// its block entity. The component fields are not looked at, as in
+    /// `BlockPredicate.matches(BlockInWorld)`.
+    #[must_use]
+    pub fn matches_state(
+        &self,
+        state: BlockStateId,
+        block_entity: impl Fn() -> Option<NbtCompound>,
+    ) -> bool {
+        let block = state.to_block();
+        let nbt = OnceCell::new();
+        self.predicates.iter().any(|predicate| {
+            predicate
+                .blocks
+                .as_ref()
+                .is_none_or(|blocks| blocks.contains(block))
+                && predicate
+                    .state
+                    .iter()
+                    .flatten()
+                    .all(|(name, matcher)| matcher.matches(state, name))
+                && predicate.nbt.as_ref().is_none_or(|expected| {
+                    nbt.get_or_init(&block_entity)
+                        .as_ref()
+                        .is_some_and(|actual| pumpkin_nbt::tag::compare_compound(expected, actual))
+                })
+        })
+    }
+
     /// Whether a predicate matches the block. The caller has no block state or block entity, so
     /// a predicate with property matchers or an `nbt` matches nothing instead of every state of
     /// the block. An empty `state` matches every state, and the component fields are not looked
     /// at, as in `BlockPredicate.matches(BlockInWorld)`.
-    // TODO: evaluate the property matchers and the nbt.
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
         self.predicates.iter().any(|predicate| {

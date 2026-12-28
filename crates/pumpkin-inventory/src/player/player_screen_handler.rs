@@ -29,7 +29,7 @@ use pumpkin_data::data_component_impl::{EquipmentSlot, EquipmentType, Equippable
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 /// Screen handler for the player's inventory.
 ///
@@ -133,13 +133,17 @@ impl ScreenHandler for PlayerScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-        self.drop_inventory(player, self.crafting_inventory.clone());
+    fn on_closed(&mut self, _player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        let items = self.take_close_items(
+            self.crafting_inventory.as_ref(),
+            self.crafting_inventory.size(),
+        );
         // The empty grid clears the result.
         self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
         // The player keeps this screen, and has it open again now.
-        self.behaviour.closed = false;
+        self.behaviour.drag_slots.clear();
+        self.behaviour.closed.store(false, Ordering::Relaxed);
+        items
     }
 
     /// Performs quick move (shift-click) for the given slot.

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_util::math::vector2::Vector2;
 
 use crate::entity::player::Player;
@@ -15,7 +15,7 @@ use crate::world::World;
 /// `EventHooks.fireChunkUnWatch` in `ChunkMap.dropChunk`: when the chunk leaves the view of the
 /// player, when the player changes world and when the player leaves, once per chunk of the view.
 /// `ChunkWatchEvent.Watch` and `.Sent` are `ChunkSend`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ChunkWatchEventUnWatch {
     pub player: Arc<Player>,
     pub world: Arc<World>,

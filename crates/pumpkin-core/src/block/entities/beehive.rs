@@ -17,6 +17,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId, Enchantment};
+use pumpkin_inventory::Closed;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -68,6 +69,7 @@ pub enum BeeReleaseStatus {
 pub struct BeehiveBlockEntity {
     pub position: BlockPos,
     pub bees: Mutex<Vec<NbtTag>>,
+    closed: Closed,
     pub flower_pos: Mutex<Option<BlockPos>>,
     releasing: AtomicUsize,
     dirty: AtomicBool,
@@ -107,6 +109,7 @@ impl BlockEntity for BeehiveBlockEntity {
             });
         Self {
             position,
+            closed: Closed::new(),
             bees: Mutex::new(bees),
             flower_pos: Mutex::new(flower_pos),
             releasing: AtomicUsize::new(0),
@@ -210,6 +213,10 @@ impl BlockEntity for BeehiveBlockEntity {
         }
     }
 
+    fn close(self: Arc<Self>) {
+        self.closed.close();
+    }
+
     fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
         if let Some(to) = to.as_any().downcast_ref::<Self>() {
             let bees = std::mem::take(
@@ -263,6 +270,7 @@ impl BeehiveBlockEntity {
     pub const fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: Closed::new(),
             bees: Mutex::new(Vec::new()),
             flower_pos: Mutex::new(None),
             releasing: AtomicUsize::new(0),
@@ -317,7 +325,7 @@ impl BeehiveBlockEntity {
             .bees
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if stored.len() + self.releasing.load(Relaxed) >= MAX_OCCUPANTS {
+        if self.closed.is_closed() || stored.len() + self.releasing.load(Relaxed) >= MAX_OCCUPANTS {
             return;
         }
         stored.push(occupant);

@@ -22,8 +22,6 @@ interface java-packets {
     text-filtering: bool,
     /// Whether the player should appear in the server's online player list
     server-listing: bool,
-    /// Particle level the client renders (0: All, 1: Decreased, 2: Minimal)
-    particle-status: s32,
   }
   /// Response to a `CCookieRequest` from the server during the configuration phase
   /// 
@@ -204,8 +202,6 @@ interface java-packets {
     main-hand: s32,
     text-filtering: bool,
     server-listing: bool,
-    /// Particle level the client renders (0: All, 1: Decreased, 2: Minimal)
-    particle-status: s32,
   }
   record s-close-container {
     window-id: s32,
@@ -464,8 +460,7 @@ interface java-packets {
     clicked-item: inexpressible-host-type,
   }
   record game-rule-entry {
-    /// WARNING: Could not fully translate type `GameRule` to WIT
-    game-rule: inexpressible-host-type,
+    game-rule-key: string,
     value: string,
   }
   record s-set-game-rule {
@@ -923,8 +918,7 @@ interface java-packets {
     heightmaps: chunk-heightmaps,
     data: list<u8>,
     block-entities: list<chunk-block-entity>,
-    /// WARNING: Could not fully translate type `LightData` to WIT
-    light-data: inexpressible-host-type,
+    light-data: light-data,
   }
   record chunk-biome-entry {
     chunk-x: s32,
@@ -1570,8 +1564,16 @@ interface java-packets {
   record c-light-update {
     chunk-x: s32,
     chunk-z: s32,
-    /// WARNING: Could not fully translate type `LightData` to WIT
-    light-data: inexpressible-host-type,
+    light-data: light-data,
+  }
+  record light-data {
+    trust-edges: bool,
+    sky-light-mask: list<s64>,
+    block-light-mask: list<s64>,
+    empty-sky-light-mask: list<s64>,
+    empty-block-light-mask: list<s64>,
+    sky-light-arrays: list<list<u8>>,
+    block-light-arrays: list<list<u8>>,
   }
   /// The "Join Game" packet that transitions the client from the Configuration state
   /// to the Play state.

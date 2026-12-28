@@ -45,6 +45,7 @@ pub struct PlayerInventory {
     pub unread_slots: crate::UnreadSlots,
     /// See [`Self::freeze`].
     is_frozen: AtomicBool,
+    has_dropped: AtomicBool,
 }
 
 impl PlayerInventory {
@@ -72,6 +73,7 @@ impl PlayerInventory {
             entity_equipment,
             unread_slots: crate::UnreadSlots::default(),
             is_frozen: AtomicBool::new(false),
+            has_dropped: AtomicBool::new(false),
         }
     }
 
@@ -108,9 +110,10 @@ impl PlayerInventory {
         (!self.is_frozen.load(Ordering::SeqCst)).then_some(equipment)
     }
 
-    /// Takes the stacks of all slots, `None` after [`Self::freeze`].
+    /// Takes the stacks of all slots for the drops of a death, `None` after [`Self::freeze`].
     pub fn take_all(&self) -> Option<Vec<ItemStack>> {
         let mut main = self.main_to_change()?;
+        self.has_dropped.store(true, Ordering::SeqCst);
         let mut equipment = self
             .entity_equipment
             .lock()
@@ -121,6 +124,15 @@ impl PlayerInventory {
             .collect();
         stacks.extend(equipment.equipment.drain().map(|(_, stack)| stack));
         Some(stacks)
+    }
+
+    /// Whether a death took the stacks and no respawn came since.
+    pub fn has_dropped(&self) -> bool {
+        self.has_dropped.load(Ordering::SeqCst)
+    }
+
+    pub fn end_death(&self) {
+        self.has_dropped.store(false, Ordering::SeqCst);
     }
 
     /// Fast non-blocking count of an item across all main inventory slots.
@@ -506,6 +518,38 @@ impl PlayerInventory {
         }
     }
 
+    /// Applies a pending update only if the slot still matches the pre-event stack.
+    #[must_use]
+    pub fn replace_slot_if_unchanged(
+        &self,
+        slot: usize,
+        expected: &ItemStack,
+        updated: ItemStack,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            let mut inv = self
+                .main_inventory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !inv[slot].are_equal(expected) {
+                return false;
+            }
+            inv[slot] = updated;
+        } else if let Some(slot_type) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(slot_type).are_equal(expected) {
+                return false;
+            }
+            equipment.put(slot_type, updated);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
@@ -722,6 +766,25 @@ mod tests {
         let equipment_slots = Arc::new(build_equipment_slots());
         let entity_equipment = Arc::new(Mutex::new(EntityEquipment::new()));
         PlayerInventory::new(entity_equipment, equipment_slots)
+    }
+
+    #[test]
+    fn slot_damage_preserves_listener_edits() {
+        let inventory = create_test_inventory();
+        let original = ItemStack::new(1, &Item::BRUSH);
+        let mut edited = original.clone();
+        edited.set_damage(5);
+        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
+            inventory.set_slot(slot, edited.clone());
+            assert!(!inventory.replace_slot_if_unchanged(
+                slot,
+                &original,
+                ItemStack::EMPTY.clone()
+            ));
+            assert_eq!(inventory.get_slot(slot).get_damage(), 5);
+            assert!(inventory.replace_slot_if_unchanged(slot, &edited, ItemStack::EMPTY.clone()));
+            assert!(inventory.get_slot(slot).is_empty());
+        }
     }
 
     #[test]

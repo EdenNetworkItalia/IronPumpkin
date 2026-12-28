@@ -8,7 +8,7 @@ use crate::net::bedrock::nethernet::{test_client, test_packets};
 use crate::net::{ClientPlatform, GameProfile, PlayerConfig};
 use crate::server::Server;
 use crate::world::World;
-use crate::world::scoreboard::{NoTarget, canonical_criterion};
+use crate::world::scoreboard::{NoTarget, ObjectiveCriterion};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::dynamic::BlockDefinition;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
@@ -231,11 +231,13 @@ async fn the_scoreboard_is_saved() -> TestResult {
     {
         // The server has no command for these values.
         let mut scoreboard = server.scoreboard.lock().unwrap();
-        let kills = scoreboard
-            .get_objective_mut("kills")
-            .ok_or("no objective")?;
+        let mut kills = scoreboard
+            .get_objective("kills")
+            .ok_or("no objective")?
+            .clone();
         kills.render_type = RenderType::Hearts;
         kills.number_format = Some(NumberFormat::Blank);
+        scoreboard.update_objective(&NoTarget, kills);
         let mut score = scoreboard
             .get_score("alice", "kills")
             .ok_or("no score")?
@@ -294,6 +296,7 @@ async fn unknown_scoreboard_content_is_kept() -> TestResult {
             ("Name", text(name)),
             ("CriteriaName", text(criterion)),
             ("DisplayName", text(name)),
+            ("display_auto_update", NbtTag::Byte(1)),
             ("modded", NbtTag::Int(1)),
         ]))
     };
@@ -1317,6 +1320,7 @@ async fn the_deepest_storage_survives() -> TestResult {
 /// Vanilla `ObjectiveCriteria.byName` reads both parts with `Identifier.bySeparator`.
 #[test]
 fn a_criterion_is_read_as_vanilla_reads_it() {
+    let canonical = |name| ObjectiveCriterion::parse(name).map(|criterion| criterion.to_string());
     for name in [
         "minecraft.mined:minecraft.stone",
         "minecraft.mined:stone",
@@ -1324,28 +1328,27 @@ fn a_criterion_is_read_as_vanilla_reads_it() {
         "mined:stone",
     ] {
         assert_eq!(
-            canonical_criterion(name).as_deref(),
+            canonical(name).as_deref(),
             Some("minecraft.mined:minecraft.stone"),
             "{name}"
         );
     }
     for name in ["custom:jump", "minecraft.custom:jump"] {
         assert_eq!(
-            canonical_criterion(name).as_deref(),
+            canonical(name).as_deref(),
             Some("minecraft.custom:minecraft.jump"),
             "{name}"
         );
     }
-    assert_eq!(
-        canonical_criterion("teamkill.red").as_deref(),
-        Some("teamkill.red")
-    );
+    assert_eq!(canonical("teamkill.red").as_deref(), Some("teamkill.red"));
     for name in [
         "minecraft.custom:minecraft.nothing",
         "mymod.mined:stone",
+        "mined:mymod.absent",
+        "teamkill.RED",
         "custom",
     ] {
-        assert_eq!(canonical_criterion(name), None, "{name}");
+        assert_eq!(canonical(name), None, "{name}");
     }
 }
 

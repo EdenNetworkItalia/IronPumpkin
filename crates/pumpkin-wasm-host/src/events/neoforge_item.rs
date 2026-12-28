@@ -1,4 +1,4 @@
-//! The v0.2 conversions of the `NeoForge` 26.3 item, enchantment and brewing events.
+//! The Wasm conversions of the `NeoForge` 26.3 item, enchantment and brewing events.
 //!
 //! The events are `ItemAttributeModifierEvent`, `ItemStackedOnOtherEvent`,
 //! `GetEnchantmentLevelEvent`, `EnchantedBlockLootEvent`, `EnchantedEntityLootEvent` and
@@ -19,18 +19,15 @@ use pumpkin_core::plugin::{
 use pumpkin_data::data_component_impl::Modifier;
 
 use crate::{
-    enchantment::{to_data_slot, to_wit_slot},
     events::{
         CleanupEvent, ToFromWasmEvent,
-        neoforge::{add, add_item_stack, discard, take_item_stack},
         neoforge_living::{discard_damage_source, to_wasm_damage_source},
-        to_wasm_block_position,
+        neoforge_support::{
+            add, add_item_stack, discard, from_wit_attribute, from_wit_enchantment,
+            from_wit_item_operation, take_item_stack, to_data_slot, to_wasm_block_position,
+            to_wit_attribute, to_wit_enchantment, to_wit_item_operation, to_wit_slot,
+        },
     },
-    item_stack::{
-        from_wit_enchantment, from_wit_item_operation, to_wit_attribute, to_wit_enchantment,
-        to_wit_item_operation,
-    },
-    living_entity::from_wit_attribute,
     pumpkin::plugin::{
         attributes::AttributeModifier as WitAttributeModifier,
         item_stack::{EnchantmentValue, ItemAttributeModifier as WitItemAttributeModifier},
@@ -77,43 +74,44 @@ fn from_wit_modifier(modifier: WitItemAttributeModifier, defaults: &[Modifier]) 
 impl ToFromWasmEvent for ItemAttributeModifierEvent {
     type Wit = ItemAttributeModifierEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ItemAttributeModifierEventData {
-        ItemAttributeModifierEventData {
-            item: add_item_stack(state, &self.item_stack),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ItemAttributeModifierEventData> {
+        Ok(ItemAttributeModifierEventData {
+            item: add_item_stack(state, &self.item_stack)?,
             default_modifiers: self.default_modifiers.iter().map(to_wit_modifier).collect(),
             modifiers: self.modifiers.iter().map(to_wit_modifier).collect(),
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: ItemAttributeModifierEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         discard(state, &data.item);
         self.modifiers = data
             .modifiers
             .into_iter()
             .map(|modifier| from_wit_modifier(modifier, &self.default_modifiers))
             .collect();
-    }
 
-    fn from_wasm_event(
-        _data: ItemAttributeModifierEventData,
-        _state: &mut PluginHostState,
-    ) -> Self {
-        panic!("Cannot construct ItemAttributeModifierEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for ItemStackedOnOtherEvent {
     type Wit = ItemStackedOnOtherEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ItemStackedOnOtherEventData {
-        ItemStackedOnOtherEventData {
-            player: add(state, self.player.clone()),
-            carried_item: add_item_stack(state, &self.carried_item),
-            stacked_on_item: add_item_stack(state, &self.stacked_on_item),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ItemStackedOnOtherEventData> {
+        Ok(ItemStackedOnOtherEventData {
+            player: add(state, self.player.clone())?,
+            carried_item: add_item_stack(state, &self.carried_item)?,
+            stacked_on_item: add_item_stack(state, &self.stacked_on_item)?,
             slot: u32::try_from(self.slot).unwrap_or(u32::MAX),
             click_action: match self.click_action {
                 ClickAction::Primary => WitClickAction::Primary,
@@ -121,10 +119,14 @@ impl ToFromWasmEvent for ItemStackedOnOtherEvent {
             },
             cancelled: self.cancelled,
             cancellation_result: self.cancellation_result,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: ItemStackedOnOtherEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: ItemStackedOnOtherEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         discard(state, &data.player);
         if let Some(carried) = take_item_stack(state, data.carried_item) {
             self.carried_item = carried;
@@ -134,19 +136,20 @@ impl ToFromWasmEvent for ItemStackedOnOtherEvent {
         }
         self.cancelled = data.cancelled;
         self.cancellation_result = data.cancellation_result;
-    }
 
-    fn from_wasm_event(_data: ItemStackedOnOtherEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct ItemStackedOnOtherEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for GetEnchantmentLevelEvent {
     type Wit = GetEnchantmentLevelEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> GetEnchantmentLevelEventData {
-        GetEnchantmentLevelEventData {
-            item: add_item_stack(state, &self.stack),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<GetEnchantmentLevelEventData> {
+        Ok(GetEnchantmentLevelEventData {
+            item: add_item_stack(state, &self.stack)?,
             enchantments: self
                 .enchantments
                 .iter()
@@ -156,14 +159,14 @@ impl ToFromWasmEvent for GetEnchantmentLevelEvent {
                 })
                 .collect(),
             target_enchant: self.target_enchant.map(to_wit_enchantment),
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: GetEnchantmentLevelEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.enchantments = data
             .enchantments
@@ -175,83 +178,92 @@ impl ToFromWasmEvent for GetEnchantmentLevelEvent {
                 )
             })
             .collect();
-    }
 
-    fn from_wasm_event(_data: GetEnchantmentLevelEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct GetEnchantmentLevelEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for EnchantedBlockLootEvent {
     type Wit = EnchantedBlockLootEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> EnchantedBlockLootEventData {
-        EnchantedBlockLootEventData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<EnchantedBlockLootEventData> {
+        Ok(EnchantedBlockLootEventData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
-            tool: add_item_stack(state, &self.tool),
+            tool: add_item_stack(state, &self.tool)?,
             enchantment: to_wit_enchantment(self.enchantment),
             enchantment_level: self.enchantment_level,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: EnchantedBlockLootEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: EnchantedBlockLootEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         if data.enchantment_level >= 0 {
             self.enchantment_level = data.enchantment_level;
         }
-    }
 
-    fn from_wasm_event(_data: EnchantedBlockLootEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EnchantedBlockLootEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for EnchantedEntityLootEvent {
     type Wit = EnchantedEntityLootEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> EnchantedEntityLootEventData {
-        EnchantedEntityLootEventData {
-            entity: add(state, self.entity.clone()),
-            damage_source: to_wasm_damage_source(state, &self.damage_source),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<EnchantedEntityLootEventData> {
+        Ok(EnchantedEntityLootEventData {
+            entity: add(state, self.entity.clone())?,
+            damage_source: to_wasm_damage_source(state, &self.damage_source)?,
             enchantment: to_wit_enchantment(self.enchantment),
             enchantment_level: self.enchantment_level,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: EnchantedEntityLootEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         if data.enchantment_level >= 0 {
             self.enchantment_level = data.enchantment_level;
         }
-    }
 
-    fn from_wasm_event(_data: EnchantedEntityLootEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EnchantedEntityLootEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for PlayerBrewedPotionEvent {
     type Wit = PlayerBrewedPotionEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerBrewedPotionEventData {
-        PlayerBrewedPotionEventData {
-            player: add(state, self.player.clone()),
-            stack: add_item_stack(state, &self.stack),
-        }
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<PlayerBrewedPotionEventData> {
+        Ok(PlayerBrewedPotionEventData {
+            player: add(state, self.player.clone())?,
+            stack: add_item_stack(state, &self.stack)?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: PlayerBrewedPotionEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: PlayerBrewedPotionEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: PlayerBrewedPotionEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PlayerBrewedPotionEvent from WASM")
+        Ok(())
     }
 }
 

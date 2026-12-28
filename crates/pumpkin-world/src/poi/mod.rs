@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{Cursor, ErrorKind, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -268,11 +268,8 @@ impl PoiRegion {
         }
         root.put_compound("Sections", sections_comp);
 
-        let uncompressed = pumpkin_nbt::Nbt::from(root)
-            .write()
-            .map_err(std::io::Error::other)?;
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&uncompressed)?;
+        pumpkin_nbt::Nbt::from(root).write_to_writer(&mut encoder)?;
         encoder.finish()
     }
 

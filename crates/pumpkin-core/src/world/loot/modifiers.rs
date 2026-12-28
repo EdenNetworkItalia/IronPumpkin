@@ -351,7 +351,7 @@ pub(super) fn generate_with_rng(
     params: &LootContextParameters<'_>,
     modifiers: &LootModifiers,
 ) -> Vec<ItemStack> {
-    let loot = generation::generate_with_rng(handle.into(), random.rng(), params);
+    let loot = generation::generate_with_random(handle.into(), random.rng(), params);
     let mut context = LootContext {
         params,
         queried_loot_table_id: handle.id.as_deref().unwrap_or(UNKNOWN_LOOT_TABLE),
@@ -403,7 +403,7 @@ impl<'a, 'b> LootContext<'a, 'b> {
     /// result. An unknown table yields nothing.
     pub fn roll_loot_table_raw(&mut self, id: &str) -> Vec<ItemStack> {
         get_context_loot_table(self.params, id).map_or_else(Vec::new, |handle| {
-            generation::generate_with_rng((&handle).into(), self.random.rng(), self.params)
+            generation::generate_with_random((&handle).into(), self.random.rng(), self.params)
         })
     }
 

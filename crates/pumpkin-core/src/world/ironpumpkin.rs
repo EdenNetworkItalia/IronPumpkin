@@ -185,7 +185,7 @@ impl World {
             if !snapshot
                 .flags
                 .contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-                && Block::from_state_id(snapshot.state) != new_block
+                && snapshot.state != current
             {
                 self.on_block_placed(
                     &snapshot.pos,
@@ -923,6 +923,15 @@ impl World {
     /// `ItemSpawnEvent`, then the item entity with the velocity of the drop, which fires
     /// `EntityJoinLevelEvent`. An empty stack spawns nothing.
     pub fn spawn_item_drops(self: &Arc<Self>, drops: Vec<ItemDrop>) {
+        self.spawn_item_drops_with_delay(drops, ItemEntity::DEFAULT_PICKUP_DELAY);
+    }
+
+    /// [`Self::spawn_item_drops`] with `pickup_delay` for each item entity.
+    pub(crate) fn spawn_item_drops_with_delay(
+        self: &Arc<Self>,
+        drops: Vec<ItemDrop>,
+        pickup_delay: u8,
+    ) {
         for drop in drops {
             if drop.stack.is_empty() {
                 continue;
@@ -931,12 +940,8 @@ impl World {
             if self.item_spawn_cancelled(&entity, &drop.stack) {
                 continue;
             }
-            let item_entity = ItemEntity::new_with_velocity(
-                entity,
-                drop.stack,
-                drop.velocity,
-                ItemEntity::DEFAULT_PICKUP_DELAY,
-            );
+            let item_entity =
+                ItemEntity::new_with_velocity(entity, drop.stack, drop.velocity, pickup_delay);
             if drop.extended_lifetime {
                 item_entity.set_extended_lifetime();
             }

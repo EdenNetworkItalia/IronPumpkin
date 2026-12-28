@@ -29,7 +29,7 @@ use crate::{
     chunk::{
         ChunkEntityData, ChunkReadingError, ChunkSerializingError,
         format::anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
-        io::{Dirtiable, file_manager::PathFromLevelFolder},
+        io::{Dirtiable, converter::ChunkConversionError, file_manager::PathFromLevelFolder},
         post_processing::{POST_PROCESSING_TAG, PostProcessing},
     },
     generation::{
@@ -598,7 +598,6 @@ fn read_pump_light(
         Ok(LightContainer::Empty(0))
     }
 }
-
 const fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if is_readable_data_version(data_version) {
         Ok(())
@@ -648,8 +647,11 @@ const fn chunk_status_name(status: ChunkStatus) -> &'static str {
 
 /// The status of a saved chunk. A chunk that waits for its block biomes has its real status in
 /// `retrogen` (vanilla `MoveNoiseBiomesFix`). The tag is taken out, because a save writes a new one
-/// with the status of that time. Under `Status` an older build saved the real status, next to a tag
-/// that it had not updated.
+/// with the status of that time.
+///
+/// An older build saved the real status under `Status`, next to a `status` and a `retrogen` that it
+/// had not updated. It could also save partial progress or an unknown stage there, next to the
+/// `status` of a complete vanilla chunk: `minecraft:full` always counts.
 ///
 /// The tag of a below zero upgrade stays: only vanilla can finish that upgrade. This server uses
 /// the chunk as it is. Its generation would replace the blocks of the old chunk.
@@ -657,23 +659,29 @@ fn take_chunk_status(root_tag: &mut NbtCompound) -> ChunkStatus {
     use pumpkin_nbt::tag::NbtTag;
 
     let retrogen = match root_tag.child_tags.remove("retrogen") {
-        Some(NbtTag::Compound(retrogen)) if !root_tag.has("Status") => Some(retrogen),
+        Some(NbtTag::Compound(retrogen)) => Some(retrogen),
         _ => None,
     };
-    let status = root_tag
-        .get_string("status")
-        .or_else(|| root_tag.get_string("Status"))
-        .unwrap_or("minecraft:empty");
+    let below_zero =
+        !root_tag.has("Status") && retrogen.as_ref().is_some_and(is_below_zero_retrogen);
+    let old = root_tag
+        .get_string("Status")
+        .map_or(ChunkStatus::Empty, parse_chunk_status);
+    let status = root_tag.get_string("status").unwrap_or("minecraft:empty");
     let waits = status == NOISE_BIOMES_STATUS;
-    let status = retrogen
+    let current = retrogen
         .as_ref()
-        .filter(|retrogen| waits || is_below_zero_retrogen(retrogen))
+        .filter(|_| waits || below_zero)
         .and_then(|retrogen| retrogen.get_string("target_status"))
         .map_or_else(|| parse_chunk_status(status), parse_chunk_status);
-    if let Some(retrogen) = retrogen.filter(is_below_zero_retrogen) {
+    if below_zero && let Some(retrogen) = retrogen {
         root_tag.put_compound("retrogen", retrogen);
     }
-    status
+    if old == ChunkStatus::Empty || current == ChunkStatus::Full {
+        current
+    } else {
+        old
+    }
 }
 
 fn is_below_zero_retrogen(retrogen: &NbtCompound) -> bool {
@@ -1349,8 +1357,7 @@ impl ChunkData {
         crate::attachments::write_chunk(self, &mut root_compound);
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
-        nbt.write()
-            .map_err(ChunkSerializingError::ErrorSerializingChunk)
+        nbt.try_write().map_err(Into::into)
     }
 
     pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
@@ -1635,26 +1642,12 @@ impl ChunkData {
         }
 
         out.put_u32(block_entities_nbt.len() as u32);
-        for entity_comp in block_entities_nbt {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp)
-                .write_unnamed()
-                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
-        }
-
-        if has_custom {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone())
-                .write_unnamed()
-                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
-        }
-
-        if has_preserved {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), preserved_tags)
-                .write_unnamed()
-                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
+        for compound in block_entities_nbt
+            .into_iter()
+            .chain(has_custom.then(|| custom_data.clone()))
+            .chain(has_preserved.then_some(preserved_tags))
+        {
+            let bytes = pumpkin_nbt::Nbt::from(compound).try_write_unnamed()?;
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1675,15 +1668,16 @@ impl ChunkData {
     pub(crate) fn pump_to_anvil_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
-    ) -> Result<Bytes, ChunkParsingError> {
+    ) -> Result<Bytes, ChunkConversionError> {
         let mut names = std::collections::HashMap::new();
         let chunk = Self::decode_pump(chunk_data, position, content_pending(), |id, name| {
             names.insert(id, Box::<str>::from(name));
             Some(id)
-        })?;
+        })
+        .map_err(ChunkReadingError::ParsingError)?;
         chunk
             .to_anvil_bytes(|id| names.get(&id).cloned())
-            .map_err(|error| ChunkParsingError::ErrorDeserializingChunk(error.to_string()))
+            .map_err(Into::into)
     }
 
     /// Upgrades a legacy `PCHK` v1/v2/v3 payload to v4 while preserving custom biome names
@@ -1691,15 +1685,16 @@ impl ChunkData {
     pub(crate) fn upgrade_pump_chunk_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
-    ) -> Result<Bytes, ChunkParsingError> {
+    ) -> Result<Bytes, ChunkConversionError> {
         let mut names = std::collections::HashMap::new();
         let chunk = Self::decode_pump(chunk_data, position, content_pending(), |id, name| {
             names.insert(id, Box::<str>::from(name));
             Some(id)
-        })?;
+        })
+        .map_err(ChunkReadingError::ParsingError)?;
         chunk
             .to_pump_bytes_with_custom_biomes(|id| names.get(&id).cloned())
-            .map_err(|err| ChunkParsingError::ErrorDeserializingChunk(err.to_string()))
+            .map_err(Into::into)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2178,6 +2173,13 @@ impl ChunkData {
         stored_block_entities.append(&mut block_entities_nbt);
         let mut block_entities_nbt = stored_block_entities;
 
+        // An older conversion lost the status and left the tag of the source in the preserved tags.
+        if status == ChunkStatus::Empty {
+            status = take_chunk_status(&mut preserved_tags);
+        }
+        for tag in ["Status", "status"] {
+            preserved_tags.child_tags.remove(tag);
+        }
         if data_version < WORLD_DATA_VERSION {
             upgrade_pump_nbt(
                 data_version,
@@ -2449,16 +2451,13 @@ impl ChunkEntityData {
             ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
         })?;
         check_chunk_data_version(data_version)?;
-        let upgraded = if data_version < WORLD_DATA_VERSION {
-            pumpkin_datafix::update_to_current(
+        let upgraded = data_version < WORLD_DATA_VERSION
+            && pumpkin_datafix::update_to_current(
                 pumpkin_datafix::DataFixType::EntityChunk,
                 &mut root_tag,
                 data_version,
                 &pumpkin_datafix::FixContext::default(),
-            )
-        } else {
-            false
-        };
+            );
 
         let pos_array = match (
             root_tag.get_int("Position-X"),
@@ -2529,8 +2528,7 @@ impl ChunkEntityData {
         self.unread_tags.write_into(&mut root);
 
         let nbt = pumpkin_nbt::Nbt::from(root);
-        nbt.write()
-            .map_err(ChunkSerializingError::ErrorSerializingChunk)
+        nbt.try_write().map_err(Into::into)
     }
 }
 
@@ -2719,6 +2717,104 @@ mod tests {
         pumpkin_nbt::Nbt::new(String::new(), root)
     }
 
+    fn pump_chunk_with_leftover_status(stage: ChunkStatus, leftover: &str) -> Bytes {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = stage;
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_string("status", leftover.to_string());
+        chunk.to_pump_bytes().expect("chunk serializes")
+    }
+
+    #[test]
+    fn pump_chunk_recorded_as_empty_recovers_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Empty, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+
+        let converted =
+            ChunkData::pump_to_anvil_bytes(&bytes, Vector2::new(0, 0)).expect("chunk converts");
+        let chunk = ChunkData::from_bytes(&converted, Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// An older converter could export `Status` as empty next to the original `status`.
+    #[test]
+    fn empty_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:empty".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// A `Status` this server can't read says no more about the chunk than an empty one.
+    #[test]
+    fn unknown_uppercase_status_falls_back_to_the_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:not_a_stage".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    #[test]
+    fn full_lowercase_status_survives_partial_uppercase_progress() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:structure_starts".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// A recorded stage past empty means the server has worked on the chunk since.
+    #[test]
+    fn pump_chunk_with_a_recorded_stage_ignores_its_leftover_status() {
+        let bytes = pump_chunk_with_leftover_status(ChunkStatus::Features, "minecraft:full");
+
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Features);
+    }
+
+    /// Vanilla 26.4 only writes the lowercase label.
+    #[test]
+    fn chunk_with_only_the_lowercase_status_keeps_its_stage() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag.child_tags.remove("Status");
+        nbt.root_tag
+            .put_string("status", "minecraft:full".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
+    /// Older builds wrote `Status` and carried an outdated `status` along with it.
+    #[test]
+    fn uppercase_status_wins_over_a_stale_lowercase_one() {
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        nbt.root_tag
+            .put_string("Status", "minecraft:full".to_string());
+        nbt.root_tag
+            .put_string("status", "minecraft:empty".to_string());
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
     #[test]
     fn legacy_pump_chunk_reads_and_rewrites_as_v4() {
         let [v0, v1, v2, v3] = WORLD_DATA_VERSION.to_be_bytes();
@@ -2815,7 +2911,7 @@ mod tests {
 
         // The datafixer writes Y as an int, so the test must too.
         let bytes = test_chunk(vec![test_section(-4, "minecraft:stone", true)])
-            .write()
+            .try_write()
             .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk without yPos parses");
@@ -2834,7 +2930,7 @@ mod tests {
             test_section(-4, "minecraft:stone", true),
             test_section(0, "minecraft:dirt", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("int Y chunk parses");
         assert_eq!(
@@ -2863,7 +2959,7 @@ mod tests {
             test_section(0, "minecraft:stone", true),
             test_section(4, "minecraft:dirt", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("mixed Y chunk parses");
@@ -2895,7 +2991,7 @@ mod tests {
             light_section,
             test_section(0, "minecraft:stone", true),
         ])
-        .write()
+        .try_write()
         .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("light section ignored");
@@ -2912,7 +3008,7 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         let bytes = test_chunk(vec![test_section(1, "minecraft:stone", true)])
-            .write()
+            .try_write()
             .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("caps at zero");
         // The only section sits at Y=1, so the cap has to bring the chunk down
@@ -2940,7 +3036,7 @@ mod tests {
             NbtTag::ByteArray(vec![0x0Fi8; 2048].into_boxed_slice()),
         );
 
-        let bytes = test_chunk(vec![light_section]).write().unwrap();
+        let bytes = test_chunk(vec![light_section]).try_write().unwrap();
         let Err(error) = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)) else {
             panic!("chunk without yPos and without biomes must fail");
         };
@@ -3089,6 +3185,25 @@ mod tests {
         assert_eq!(sky_levels(&reloaded), before);
     }
 
+    /// An upgraded chunk keeps its real stage in `retrogen` until it is saved again.
+    #[test]
+    fn pump_chunk_recovers_its_leftover_retrogen_status() {
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let mut chunk =
+            ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk.status = ChunkStatus::Empty;
+        let mut retrogen = NbtCompound::new();
+        retrogen.put_string("target_status", "minecraft:full".to_string());
+        let mut preserved = chunk.preserved_tags.lock().unwrap();
+        preserved.put_string("status", "minecraft:noise_biomes".to_string());
+        preserved.put_compound("retrogen", retrogen);
+        drop(preserved);
+
+        let bytes = chunk.to_pump_bytes().expect("chunk serializes");
+        let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("pump chunk parses");
+        assert_eq!(chunk.status, ChunkStatus::Full);
+    }
+
     #[test]
     fn pump_uniform_light_level_above_15_is_rejected() {
         let mut buf: &[u8] = &[16];
@@ -3113,6 +3228,26 @@ mod tests {
         }
     }
 
+    /// Vanilla `NbtIo.write` writes `""` for a string past the limit, so the rest of the chunk is
+    /// saved.
+    #[test]
+    fn chunk_writers_save_a_chunk_with_an_oversized_string() {
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_custom_data("plugin", "text", NbtTag::String("x".repeat(65_536).into()));
+        let mut entity = NbtCompound::new();
+        entity.put_string("text", "x".repeat(65_536));
+        let entities = ChunkEntityData::new(Vector2::new(0, 0), vec![entity]);
+        entities.mark_dirty(true);
+        for result in [chunk.to_bytes(), chunk.to_pump_bytes(), entities.to_bytes()] {
+            assert!(result.is_ok(), "{result:?}");
+        }
+        let entities =
+            ChunkEntityData::from_bytes(&entities.to_bytes().unwrap(), Vector2::new(0, 0));
+        let entities = entities.expect("the entities parse");
+        let entities = entities.data.lock().unwrap();
+        assert_eq!(entities[0].get_string("text"), Some(""));
+    }
+
     #[test]
     fn saved_ticks_outside_the_chunk_are_dropped() {
         // Vanilla `SavedTick.filterTickListForChunk`; x = 32 is chunk (2, 0).
@@ -3123,7 +3258,7 @@ mod tests {
                 .schedule_tick(&observer_tick(x, 64), 0, order);
         }
         let pump = chunk.internal_to_pump_bytes().expect("chunk saves");
-        let anvil = chunk.internal_to_bytes().unwrap();
+        let anvil = chunk.internal_to_bytes().expect("chunk saves");
         for bytes in [&pump[..], &anvil[..]] {
             let reloaded =
                 ChunkData::internal_from_bytes(bytes, Vector2::new(0, 0)).expect("chunk loads");
@@ -3284,8 +3419,8 @@ mod tests {
         nbt.root_tag.put_long("LastUpdate", 1_287_805);
 
         let written = nbt.root_tag.clone();
-        let chunk =
-            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk = ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0))
+            .expect("chunk parses");
         let saved = chunk.to_bytes().expect("chunk serializes");
 
         let mut cursor = std::io::Cursor::new(saved.as_ref());
@@ -3311,8 +3446,8 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
-        let chunk =
-            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk = ChunkData::from_bytes(&nbt.try_write().unwrap(), Vector2::new(0, 0))
+            .expect("chunk parses");
         chunk
             .preserved_tags
             .lock()
@@ -3340,7 +3475,7 @@ mod tests {
             .root_tag
             .put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         assert!(matches!(
-            ChunkData::from_bytes(&old_anvil.write().unwrap(), Vector2::new(0, 0)),
+            ChunkData::from_bytes(&old_anvil.try_write().unwrap(), Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(
                 ChunkParsingError::UnsupportedDataVersion(_)
             ))
@@ -3348,7 +3483,7 @@ mod tests {
 
         let valid = ChunkData::from_bytes(
             &test_chunk(vec![test_section(-4, "minecraft:stone", true)])
-                .write()
+                .try_write()
                 .unwrap(),
             Vector2::new(0, 0),
         )
@@ -3366,7 +3501,7 @@ mod tests {
         old_entity.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         old_entity.put("Position", NbtTag::IntArray(vec![0, 0]));
         let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity)
-            .write()
+            .try_write()
             .unwrap();
         assert!(matches!(
             ChunkEntityData::from_bytes(&old_entity_bytes, Vector2::new(0, 0)),

@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use pumpkin_data::item::Item;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -220,7 +221,10 @@ impl BedrockClient {
                             )
                         };
                         if let Some(used_stack) = used() {
-                            if before_use.is_damageable() && used_stack.is_empty() {
+                            if before_use.is_damageable()
+                                && used_stack.is_empty()
+                                && held_item.item == &Item::AIR
+                            {
                                 player.increment_stat(
                                     pumpkin_data::statistic::StatisticCategory::Broken,
                                     i32::from(before_use.item.id),
@@ -498,7 +502,7 @@ impl BedrockClient {
                         {
                             server
                                 .item_registry
-                                .use_on_entity(&mut stack, player, event.target);
+                                .use_on_entity(&mut stack, player, &event.target);
                         }
                         if native_interaction.is_none() && !stack.are_equal(&before) {
                             player.increment_stat(

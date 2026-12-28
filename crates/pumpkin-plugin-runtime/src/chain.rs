@@ -351,6 +351,7 @@ impl ReentryContext {
     /// The context of the running guest call. Host imports are polled by the Store driver
     /// outside the call's task-local scope, so there it is a child of the guest call that made
     /// the import, possibly beyond the depth limit (see [`Self::within_depth_limit`]).
+    #[must_use]
     pub fn current() -> Option<Self> {
         REENTRY_CONTEXT
             .try_with(|scoped| scoped.map(|scoped| scoped.context))
@@ -361,6 +362,25 @@ impl ReentryContext {
                     ..context
                 })
             })
+    }
+
+    /// Whether the store that this thread polls still runs a guest call of the chain.
+    #[must_use]
+    pub fn is_running(admission_id: u64, chain_id: u64) -> bool {
+        DRIVER_REENTRY.with_borrow(|reentry| {
+            reentry.as_ref().is_some_and(|reentry| {
+                let is_of_chain = |context: &Self| {
+                    context.admission_id == admission_id && context.chain_id == chain_id
+                };
+                reentry.groups().contexts.values().any(is_of_chain)
+                    || reentry
+                        .active_contexts
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .any(|(_, context)| is_of_chain(context))
+            })
+        })
     }
 
     /// The context for host work started on behalf of the current guest call: one level

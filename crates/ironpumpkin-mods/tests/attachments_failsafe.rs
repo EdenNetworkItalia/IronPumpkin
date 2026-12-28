@@ -582,7 +582,7 @@ fn an_unknown_attachment_survives_on_a_chunk() {
     let mut root = nbt_root(&ChunkData::empty(31, 31).internal_to_bytes().unwrap());
     root.put_compound(ATTACHMENTS_NBT_KEY, unusable());
     root.put_compound(REPLACED, replaced_mana());
-    let bytes = Nbt::new(String::new(), root).write().unwrap();
+    let bytes = Nbt::new(String::new(), root).try_write().unwrap();
 
     let loaded = ChunkData::internal_from_bytes(&bytes, pos).unwrap();
     assert!(!loaded.attachments.has_attachments());

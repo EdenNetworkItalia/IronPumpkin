@@ -54,6 +54,7 @@ const MODELLED_KEYS: &[&str] = &[
     "Pos",
     "PumpkinBeaconRefunds",
     "PumpkinCustomData",
+    "PumpkinDeathKeepsInventory",
     "RootVehicle",
     "Rotation",
     "Score",

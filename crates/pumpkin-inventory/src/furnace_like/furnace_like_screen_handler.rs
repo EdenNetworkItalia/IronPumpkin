@@ -145,10 +145,6 @@ impl ScreenHandler for FurnaceLikeScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-    }
-
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();

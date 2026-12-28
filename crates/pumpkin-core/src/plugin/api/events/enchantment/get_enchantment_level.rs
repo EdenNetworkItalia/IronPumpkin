@@ -1,6 +1,6 @@
 use pumpkin_data::Enchantment;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 /// The highest level that an item can hold (`ItemEnchantments.Mutable.set`).
 const MAX_LEVEL: i32 = 255;
@@ -16,7 +16,7 @@ const MAX_LEVEL: i32 = 255;
 /// of 0 or less removes the enchantment and a level above 255 becomes 255, as in
 /// `ItemEnchantments.Mutable.set`. A handler must not read the gameplay levels of `stack`: the
 /// lookup of a handler returns the levels before the event.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct GetEnchantmentLevelEvent {
     /// The stack that the server asks about.
     pub stack: ItemStack,

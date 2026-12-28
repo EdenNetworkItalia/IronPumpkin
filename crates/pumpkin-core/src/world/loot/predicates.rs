@@ -18,7 +18,6 @@ use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
 use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
-use pumpkin_util::random::RandomGenerator;
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,
@@ -409,7 +408,7 @@ pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {
         Value::String(value) => NbtTag::String(value.clone().into()),
         Value::Number(value) => {
             if let Some(value) = value.as_i64() {
-                i32::try_from(value).map_or_else(|_| NbtTag::Long(value), NbtTag::Int)
+                i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int)
             } else if value.is_f64() {
                 NbtTag::Double(value.as_f64()?)
             } else {
@@ -701,13 +700,7 @@ fn match_enchantments(tool: &ItemStack, requirements: &Value, stored: bool) -> b
     };
 
     requirements.as_array().map_or_else(
-        || {
-            if requirements.is_object() {
-                check_requirement(requirements)
-            } else {
-                false
-            }
-        },
+        || requirements.is_object() && check_requirement(requirements),
         |req_array| req_array.iter().all(check_requirement),
     )
 }
@@ -969,7 +962,7 @@ pub(super) fn matches_value(
     value: LootNumberProvider,
     range: &Value,
     _params: &LootContextParameters<'_>,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     let num = match value {
         LootNumberProvider::Constant(c) => c as f32,

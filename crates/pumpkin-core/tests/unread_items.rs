@@ -286,11 +286,15 @@ fn a_player_keeps_unknown_items_and_slots() {
 fn a_shulker_box_keeps_its_items_as_an_item() {
     let _serial = start();
     let all = items(27);
-    // The last one has no slot number. It can also be the only one.
+    // The last one has no slot number. Alone, it goes into slot 0.
     let without_slot = all[all.len() - 1..].to_vec();
-    for expected in [all, without_slot] {
+    let mut in_slot_0 = without_slot.clone();
+    if let NbtTag::Compound(entry) = &mut in_slot_0[0] {
+        entry.put_byte("Slot", 0);
+    }
+    for (loaded, expected) in [(all.clone(), all), (without_slot, in_slot_0)] {
         let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
-        block_entity("shulker_box", expected.clone()).collect_item_components(&mut stack);
+        block_entity("shulker_box", loaded).collect_item_components(&mut stack);
         let stack = ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap();
         for id in ["shulker_box", "campfire"] {
             let placed = block_entity(id, Vec::new());

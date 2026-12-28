@@ -29,7 +29,7 @@ Rules for every task:
 
 - [ ] 6.42 Regenerate the inventory on 26.4.1
   - Needs: M4 closed, the merged 26.4.1 tree compiles.
-  - Files: `tools/openspec-sync/`, `tools/modpack-scan/extension_moves.tsv`, the inventory (`design.md` and `mapping-table.md` of `openspec/changes/neoforge-shaped-plugin-api/`, or `docs/neoforge-inventory/` after M4 task 2.52), `docs/porting-from-neoforge/`, `tools/pumpkin-neoforge-client/`.
+  - Files: `tools/openspec-sync/`, `tools/modpack-scan/extension_moves.tsv`, the inventory (`inventory.md` and `mapping-table.md` in `docs/neoforge-inventory/`), `docs/porting-from-neoforge/`, `tools/pumpkin-neoforge-client/`.
   - Run `extension_methods.py` and `extension_table.py` on the NeoForge 26.4.1 sources.
   - Add one line to `extension_moves.tsv` for each renamed hook, for example `IBlockExtension#getSounds` with the old key `IBlockExtension#getSoundType`. Compare the demand of each removed row with the new rows: a removed row with demand must have a move line or a written reason.
   - Update the registry, data map, event, tag and payload tables: `fluid_type` goes, `command_suggestion_type` and `dispense_behavior_type` come, `rule_test` becomes `rule_test_type`, `game_rule` and `context_key_set` become synced, `FLUID_TEMPERATURES` comes, `DeferredRegister#makeRegistry` and `#getRegistry` go.

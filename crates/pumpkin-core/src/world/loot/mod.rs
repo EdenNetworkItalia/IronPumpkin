@@ -6,6 +6,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::CookingRecipeKind;
 use pumpkin_data::tag::Taggable;
+use pumpkin_util::identifier::Identifier;
 pub use pumpkin_util::loot_table::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, LootBonusFormula, LootCondition, LootEntityTarget,
@@ -255,7 +256,7 @@ fn check_dynamic_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         DynamicLootCondition::None => true,
@@ -357,7 +358,7 @@ fn check_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         LootCondition::None => true,
@@ -474,7 +475,7 @@ fn apply_bonus_formula(
     base_count: i32,
     bonus: LootBonusFormula,
     fortune_level: i32,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> i32 {
     match bonus {
         LootBonusFormula::OreDrops => {
@@ -553,10 +554,10 @@ impl LootTableHandle {
     /// The `random_sequence` of the table: the id of the server random sequence that a roll
     /// without a seed draws from. The tables of the vanilla data name their own id.
     #[must_use]
-    pub fn random_sequence(&self) -> Option<&str> {
+    pub fn random_sequence(&self) -> Option<Identifier> {
         match &self.table {
-            LootTableRef::Static(_) => self.id.as_deref(),
-            LootTableRef::Dynamic(table) => table.random_sequence.as_deref(),
+            LootTableRef::Static(_) => self.id.as_deref().and_then(|id| Identifier::parse(id).ok()),
+            LootTableRef::Dynamic(table) => table.random_sequence.clone(),
         }
     }
 
@@ -656,11 +657,9 @@ pub fn evaluate_predicate_value(
     })
     .map_or_else(
         || {
-            if value.is_object() && params.this_entity.is_some() {
-                predicates::matches_entity(LootEntityTarget::This, value, params)
-            } else {
-                false
-            }
+            value.is_object()
+                && params.this_entity.is_some()
+                && predicates::matches_entity(LootEntityTarget::This, value, params)
         },
         |cond| {
             let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -719,7 +718,7 @@ pub fn generate_loot_from_handle_with_rng(
     if let Some(modifiers) = modifiers::active(params) {
         return modifiers::generate_with_rng(handle, random, params, &modifiers);
     }
-    generation::generate_with_rng(handle.into(), random.rng(), params)
+    generation::generate_with_random(handle.into(), random.rng(), params)
 }
 
 /// Vanilla `RandomSource.create(seed)`: the legacy random source of an explicit seed. The loot
@@ -783,7 +782,6 @@ impl RollRandom {
         }
         let link = table
             .random_sequence()
-            .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok())
             .zip(params.world.and_then(|world| world.server.upgrade()));
         let Some((id, server)) = link else {
             return Self::seeded(rand::random());
@@ -925,7 +923,7 @@ pub fn fill_chest_inventory(
     seed: i64,
 ) {
     let mut rng = random_source(seed);
-    let items_to_place = generation::generate_with_rng(
+    let items_to_place = generation::generate_with_random(
         generation::Table::Static(table),
         &mut rng,
         &LootContextParameters::default(),
@@ -972,8 +970,11 @@ fn shuffle_and_split_items(
 
     result.extend(splittable);
 
-    let n = result.len();
-    for i in (1..n).rev() {
+    shuffle(result, rng);
+}
+
+fn shuffle<T>(result: &mut [T], rng: &mut impl RandomImpl) {
+    for i in (1..result.len()).rev() {
         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
         result.swap(i, j);
     }

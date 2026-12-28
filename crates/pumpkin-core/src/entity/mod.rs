@@ -90,6 +90,8 @@ pub mod bucketable;
 pub mod crackiness;
 pub mod custom;
 pub mod custom_sound;
+#[cfg(test)]
+mod death_drop_tests;
 pub mod decoration;
 pub mod dismount_helper;
 pub mod effect;
@@ -699,6 +701,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
+        self.get_shared_team()
+    }
+
+    /// The team on the server's scoreboard, ignoring any scoreboard a plugin gave the player.
+    fn get_shared_team(&self) -> Option<crate::world::scoreboard::Team> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -719,6 +726,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
+        self.get_shared_team_name()
+    }
+
+    fn get_shared_team_name(&self) -> Option<String> {
         let world = self.get_entity().world.load();
         let scoreboard = world
             .scoreboard
@@ -1592,30 +1603,31 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .load()
             .as_ref()
             .clone()
-            .unwrap_or_else(|| {
-                let key = description_id(entity.entity_type);
-                TextComponent::translate_cross(key.clone(), key, [])
-            })
+            .unwrap_or_else(|| self.get_type_name())
+    }
+
+    /// The name of an entity without a custom name.
+    fn get_type_name(&self) -> TextComponent {
+        let key = description_id(self.get_entity().entity_type);
+        TextComponent::translate_cross(key.clone(), key, [])
     }
 
     fn get_display_name(&self) -> TextComponent {
-        // TODO: team color
+        self.get_display_name_with_team(self.get_team().as_ref())
+    }
+
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         let entity = self.get_entity();
-        let mut name = entity
-            .custom_name
-            .load()
-            .as_ref()
-            .clone()
-            .unwrap_or_else(|| {
-                let key = description_id(entity.entity_type);
-                TextComponent::translate_cross(key.clone(), key, [])
-            });
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let mut name = crate::world::scoreboard::Team::format_member_name(team, raw_name.clone());
         // The client resolves the type of a hover event, so a custom type sends its display type.
         name = name.hover_event(HoverEvent::show_entity(
             entity.entity_uuid.to_string(),
             entity.entity_type.display_type().resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name = name.insertion(entity.entity_uuid.to_string());
         name
@@ -2008,8 +2020,11 @@ pub struct Entity {
     /// The saved passengers that did not join the world.
     unread_passengers: std::sync::Mutex<pumpkin_nbt::unread::Unread<Vec<NbtTag>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
-    /// The vehicle that entity is in
-    pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// The vehicle that entity is in. Write it through `set_vehicle`, which keeps `riding` in step.
+    pub(crate) vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
+    /// a vehicle never loads the cache line of the mutex.
+    riding: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
@@ -2394,6 +2409,7 @@ impl Entity {
             unread_passengers: std::sync::Mutex::default(),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
+            riding: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),
             delayed_leash: std::sync::Mutex::new(None),
@@ -4199,11 +4215,9 @@ impl Entity {
 
     /// Vanilla `gameEvent(event)`: at the entity, with itself as the source.
     pub(crate) fn emit_own_game_event(&self, caller: &dyn EntityBase, event: GameEvent) {
-        self.world.load().emit_game_event_with_context(
-            event.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::of_entity(Some(caller)),
-        );
+        self.world
+            .load()
+            .game_event(Some(caller), event, self.pos.load());
     }
 
     pub fn push_out_of_blocks(&self, center_pos: Vector3<f64>) {
@@ -6973,15 +6987,33 @@ impl Entity {
             .any(|passenger| passenger.get_entity().entity_id == id)
     }
 
-    pub fn has_vehicle(&self) -> bool {
-        self.vehicle
+    /// Replaces the vehicle and returns the previous one.
+    pub fn set_vehicle(
+        &self,
+        vehicle: Option<Weak<dyn EntityBase>>,
+    ) -> Option<Weak<dyn EntityBase>> {
+        let mut current = self
+            .vehicle
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|v| v.strong_count() > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.riding.store(vehicle.is_some(), Ordering::Release);
+        std::mem::replace(&mut *current, vehicle)
+    }
+
+    pub fn has_vehicle(&self) -> bool {
+        self.riding.load(Ordering::Acquire)
+            && self
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|v| v.strong_count() > 0)
     }
 
     pub fn get_vehicle(&self) -> Option<Arc<dyn EntityBase>> {
+        if !self.riding.load(Ordering::Acquire) {
+            return None;
+        }
         self.vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -7175,10 +7207,7 @@ impl Entity {
         }
 
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
 
         // `Entity.startRiding` triggers `StartedRiding` only with `sendEventAndTriggers`.
         if send_event_and_triggers {
@@ -7311,10 +7340,7 @@ impl Entity {
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
         passenger.on_started_riding();
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
+        passenger_entity.set_vehicle(Some(Arc::downgrade(&vehicle)));
         let mut passengers = self
             .passengers
             .lock()
@@ -7386,11 +7412,7 @@ impl Entity {
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
             .map(|index| {
                 let passenger = passengers.remove(index);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                passenger.get_entity().set_vehicle(None);
                 passenger
             });
         let is_last_passenger = passengers.is_empty();
@@ -7471,12 +7493,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    let vehicle = passenger
-                        .get_entity()
-                        .vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
+                    let vehicle = passenger.get_entity().set_vehicle(None);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
@@ -7491,7 +7508,8 @@ impl Entity {
         let chunk_pos = self.chunk_pos.load();
 
         if let Some((passenger, vehicle)) = removed_passenger {
-            if let Some(this) = self.world.load().get_entity_by_id(self.entity_id) {
+            let world = self.world.load();
+            if let Some(this) = world.get_entity_by_id(self.entity_id) {
                 this.on_passenger_removed(passenger.as_ref(), is_last_passenger);
             }
             let vehicle_box = self.bounding_box.load();
@@ -7526,7 +7544,6 @@ impl Entity {
             passenger_entity.send_bedrock_actor_data(&rider_meta);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
-            let world = self.world.load();
             let passengers_packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
             let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
                 link: pumpkin_protocol::bedrock::client::common::ActorLink {

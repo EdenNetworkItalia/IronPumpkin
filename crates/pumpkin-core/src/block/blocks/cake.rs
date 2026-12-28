@@ -73,11 +73,7 @@ impl CakeBlock {
             1,
         );
         player.hunger_manager.eat(player, 2, 0.4);
-        world.emit_game_event_by(
-            GameEvent::Eat.name(),
-            location.to_centered_f64(),
-            &player.living_entity.entity,
-        );
+        world.game_event(Some(player), GameEvent::Eat, location.to_centered_f64());
 
         if last_slice {
             world.emit_game_event_by(
@@ -117,10 +113,10 @@ impl BlockBehaviour for CakeBlock {
                     SoundCategory::Blocks,
                     &args.position.to_f64(),
                 );
-                args.world.emit_game_event_by(
-                    GameEvent::BlockChange.name(),
+                args.world.game_event(
+                    Some(args.player.as_ref()),
+                    GameEvent::BlockChange,
                     args.position.to_centered_f64(),
-                    &args.player.living_entity.entity,
                 );
                 args.player.increment_stat(
                     pumpkin_data::statistic::StatisticCategory::Used,

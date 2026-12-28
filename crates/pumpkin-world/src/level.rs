@@ -157,6 +157,7 @@ pub struct Level {
     tasks: TaskTracker,
     pub rt_handle: OnceLock<tokio::runtime::Handle>,
     pub chunk_system_tasks: TaskTracker,
+    pub(crate) generation_stopped: CancellationToken,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
     /// Ends the wait for refused entity chunks when the level closes.
@@ -476,10 +477,6 @@ impl Level {
         crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
         let level_folder = Arc::new(folder);
 
-        if let Some(cache) = world_gen.global_structure_cache() {
-            cache.ensure_strongholds_generated();
-        }
-
         let chunk_saver = match &level_config.chunk {
             ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
             ChunkConfig::Anvil(config) => {
@@ -533,6 +530,7 @@ impl Level {
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
             refused_retries: ArcSwap::from_pointee(cancel_token.child_token()),
+            generation_stopped: CancellationToken::new(),
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             waiting_terrain: Arc::default(),
@@ -620,6 +618,12 @@ impl Level {
     pub fn stay_open(&self) {
         let retries = self.cancel_token.child_token();
         self.refused_retries.store(Arc::new(retries));
+    }
+
+    /// Waits for all generation workers to exit after shutdown, including jobs
+    /// that outlast the scheduler's bounded wait. This does not initiate shutdown.
+    pub async fn wait_for_generation_shutdown(&self) {
+        self.generation_stopped.cancelled().await;
     }
 
     /// Ends the level, and writes what no save has written.
@@ -1671,7 +1675,7 @@ impl Level {
         self.unload_pass.notify_all();
     }
 
-    pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
+    pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
         f: F,
@@ -2496,7 +2500,9 @@ mod tests {
         .unwrap();
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root)
+            .try_write()
+            .unwrap();
         let entities = &level.level_folder.entities_folder;
         std::fs::create_dir_all(entities).unwrap();
         let mut region = PumpFile::open(&entities.join(PumpFile::file_name(pos)), pos).unwrap();

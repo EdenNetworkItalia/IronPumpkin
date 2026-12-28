@@ -1,7 +1,7 @@
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::Modifier;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 /// Fires when the server reads the attribute modifiers of an item stack.
 ///
@@ -13,7 +13,7 @@ use pumpkin_macros::Event;
 /// `modifiers` is settable: the reader takes the list as the last handler left it. The event
 /// has the methods of `NeoForge` that change it (`add_modifier`, `remove_modifier`,
 /// `replace_modifier`, `remove_if`, `remove_all_modifiers_for`, `clear_modifiers`).
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ItemAttributeModifierEvent {
     /// The stack whose modifiers the server reads.
     pub item_stack: ItemStack,

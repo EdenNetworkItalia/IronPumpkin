@@ -23,12 +23,13 @@ pub struct EntityDamageEvent {
     /// The ID of the entity taking damage.
     pub entity_id: i32,
 
+    /// The damage container of the hit. A handler reads it with [`container`](Self::container) and
+    /// changes it with [`container_mut`](Self::container_mut). A Wasm plugin sees the damage only.
+    #[event(accessor = "f32")]
+    pub(crate) damage: DamageContainer,
+
     /// The damage type.
     pub damage_type: DamageType,
-
-    /// The damage container of the hit. A handler reads it with [`container`](Self::container) and
-    /// changes it with [`container_mut`](Self::container_mut).
-    pub(crate) container: DamageContainer,
 }
 
 impl EntityDamageEvent {
@@ -58,8 +59,8 @@ impl EntityDamageEvent {
         Self {
             world,
             entity_id,
+            damage: container,
             damage_type,
-            container,
             cancelled: false,
         }
     }
@@ -67,7 +68,7 @@ impl EntityDamageEvent {
     /// The damage container of the hit.
     #[must_use]
     pub const fn container(&self) -> &DamageContainer {
-        &self.container
+        &self.damage
     }
 
     /// The damage container of the hit, to add a reduction function to it.
@@ -75,17 +76,17 @@ impl EntityDamageEvent {
     /// A handler changes the container, it does not replace it: a replacement drops the reduction
     /// functions, the source and the blocked damage that other handlers set.
     pub const fn container_mut(&mut self) -> &mut DamageContainer {
-        &mut self.container
+        &mut self.damage
     }
 
     /// The amount of damage taken.
     #[must_use]
     pub const fn damage(&self) -> f32 {
-        self.container.new_damage()
+        self.damage.new_damage()
     }
 
     /// Sets the amount of damage taken, as [`DamageContainer::set_new_damage`] does.
     pub const fn set_damage(&mut self, damage: f32) {
-        self.container.set_new_damage(damage);
+        self.damage.set_new_damage(damage);
     }
 }

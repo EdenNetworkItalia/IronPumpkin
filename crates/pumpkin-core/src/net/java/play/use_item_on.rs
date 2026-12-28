@@ -50,6 +50,7 @@ impl JavaClient {
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
             player.sync_block_state(&world, position);
+            player.resync_hand_slot(hand);
             return Ok(());
         }
 
@@ -365,15 +366,13 @@ impl JavaClient {
                 ));
                 Ok(true)
             }
-            result @ (Ok(None) | Err(crate::block::registry::BlockPlacingError::Cancelled)) => {
-                if result.is_err() {
-                    player.resync_hand_slot(hand);
-                }
+            Ok(None) | Err(crate::block::registry::BlockPlacingError::Cancelled) => {
                 resend_use_item_on(
                     player,
                     &placement_world,
                     place_context.clicked_pos,
                     place_context.clicked_face,
+                    hand,
                 );
                 Ok(false)
             }
@@ -387,15 +386,19 @@ impl JavaClient {
     }
 }
 
-/// Resends the clicked block and the one next to it, like the end of `handleUseItemOn`.
+/// Resends the clicked block and the one next to it, like the end of `handleUseItemOn`,
+/// and the used hand's slot.
 fn resend_use_item_on(
     player: &Player,
     world: &Arc<World>,
     position: BlockPos,
     face: BlockDirection,
+    hand: Hand,
 ) {
     player.sync_block_state(world, position);
     player.sync_block_state(world, position.offset(face.to_offset()));
+    // The client already took the item that it predicted placing out of the hand.
+    player.resync_hand_slot(hand);
 }
 
 fn trigger_item_used_on_block_advancement(
@@ -445,7 +448,8 @@ fn sync_used_hand_item(
 
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
-    if before.is_damageable() && stack.is_empty() {
+    // A transferred tool keeps its item ID at count zero. Durability breakage clears it.
+    if before.is_damageable() && stack.is_empty() && after.item == &Item::AIR {
         let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
@@ -472,13 +476,18 @@ mod tests {
     use crate::entity::ai::test_support;
     use crate::plugin::block::block_place::BlockPlaceEvent;
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use crate::test_support::TestServer;
     use pumpkin_data::{
-        item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
-        packet::clientbound::play::BLOCK_UPDATE,
+        item::Item,
+        item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
+        packet::clientbound::play::{BLOCK_UPDATE, SET_PLAYER_INVENTORY},
     };
     use pumpkin_protocol::{
-        codec::var_int::VarInt, java::client::play::CKeepAlive,
-        java::packet_decoder::TCPNetworkDecoder, ser::NetworkReadExt,
+        codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
+        java::client::play::CKeepAlive,
+        java::packet_decoder::TCPNetworkDecoder,
+        ser::NetworkReadExt,
     };
     use pumpkin_util::permission::PermissionLvl;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
@@ -530,14 +539,188 @@ mod tests {
         }
     }
 
+    fn start_offhand_brushing(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        pos: BlockPos,
+    ) -> Result<ItemStack, Box<dyn std::error::Error>> {
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let world = player.world();
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world.set_block_state(
+            &pos,
+            Block::SUSPICIOUS_SAND.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut tag = NbtCompound::new();
+        tag.put_string("LootTable", "minecraft:archaeology/desert_pyramid".into());
+        tag.put_int("LootTableSeed", 1);
+        assert_eq!(world.load_block_entity_nbt(pos, &tag), Some(true));
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(player);
+        player.teleport(Vector3::new(8.5, 64.0, 11.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 0.0);
+        let brush = ItemStack::new(1, &Item::BRUSH);
+        player
+            .inventory
+            .set_stack_in_hand(Hand::Left, brush.clone());
+        let packet = SUseItemOn {
+            hand: VarInt(1),
+            position: pos,
+            face: VarInt(BlockDirection::South.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 0.5, 1.0),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+        player
+            .client
+            .java()
+            .ok_or("missing client")?
+            .handle_use_item_on(player, &packet, server)?;
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            200
+        );
+        Ok(brush)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spectator_switch_stops_brushing() -> Result<(), Box<dyn std::error::Error>> {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Spectator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        start_offhand_brushing(&server, &player, pos)?;
+        assert!(player.set_gamemode(GameMode::Spectator));
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brush_offhand_excavates_seeded_loot_on_tenth_stroke()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Excavator")?;
+        let pos = BlockPos::new(8, 65, 8);
+        let brush = start_offhand_brushing(&server, &player, pos)?;
+        let tick = |time| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .load_from(0, i64::from(time));
+            server
+                .item_registry
+                .on_use_tick(&brush, player.as_ref(), 201 - time);
+        };
+        let stage =
+            || SuspiciousSandLikeProperties::from_state_id(world.get_block_state_id(&pos)).dusted;
+        tick(4);
+        assert_eq!(stage(), 0);
+        for (time, expected) in [
+            (5, 1),
+            (15, 1),
+            (25, 2),
+            (35, 2),
+            (45, 2),
+            (55, 3),
+            (65, 3),
+            (75, 3),
+            (85, 3),
+        ] {
+            tick(time);
+            assert_eq!(stage(), expected, "tick {time}");
+        }
+        assert!(
+            player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .progress
+                .map
+                .get(pumpkin_data::advancement::Advancement::ADVENTURE_SALVAGE_SHERD)
+                .is_some_and(|progress| progress
+                    .get_completed_criteria()
+                    .any(|key| &*key == "desert_pyramid"))
+        );
+        let entity = world.get_block_entity(&pos).ok_or("missing brushable")?;
+        let update = entity.chunk_data_nbt().ok_or("missing update")?;
+        assert_eq!(update.get_byte("hit_direction"), Some(3));
+        assert_eq!(
+            update
+                .get_compound("item")
+                .and_then(|item| item.get_string("id")),
+            Some("minecraft:tnt")
+        );
+        let mut save = NbtCompound::new();
+        entity.write_nbt(&mut save);
+        assert!(save.get("LootTable").is_none());
+        assert!(save.get_compound("item").is_some());
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            0
+        );
+        tick(95);
+        assert_eq!(world.get_block(&pos).id, Block::SAND.id);
+        assert_eq!(
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+            1
+        );
+        let drops = world.get_nearby_entities(pos.to_centered_f64(), 2.0);
+        assert_eq!(drops.len(), 1);
+        let drop = drops.values().next().ok_or("missing drop")?;
+        assert_eq!(drop.get_entity().pos.load(), Vector3::new(8.5, 65.625, 9.5));
+        assert_eq!(drop.get_entity().velocity.load(), Vector3::default());
+        player.get_entity().set_rotation(0.0, 0.0);
+        tick(96);
+        assert_eq!(
+            player.living_entity.item_use_time.load(Ordering::Relaxed),
+            0
+        );
+        Ok(())
+    }
+
+    fn use_on_top(position: BlockPos) -> SUseItemOn {
+        SUseItemOn {
+            hand: VarInt(0),
+            position,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sign_formatting_and_applicator_statistics() -> Result<(), Box<dyn std::error::Error>> {
         use crate::block::entities::sign::SignEntityRef;
         use pumpkin_data::{
             packet::clientbound::play::OPEN_SIGN_EDITOR, statistic::StatisticCategory,
         };
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let server = TestServer::new();
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "SignWriter")?;
         let pos = BlockPos::new(8, 64, 8);
@@ -555,19 +738,10 @@ mod tests {
         player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
         player.get_entity().set_rotation(180.0, 35.0);
         let client = player.client.java().ok_or("missing Java client")?;
-        let packet = |position| SUseItemOn {
-            hand: VarInt(0),
-            position,
-            face: VarInt(BlockDirection::Up.to_index().into()),
-            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(1),
-        };
         player
             .inventory()
             .set_stack(0, ItemStack::new(1, &Item::OAK_SIGN));
-        client.handle_use_item_on(&player, &packet(pos.down()), &server)?;
+        client.handle_use_item_on(&player, &use_on_top(pos.down()), &server)?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         assert!(client.try_send_packet(&CKeepAlive::new(1)));
         let packets =
@@ -603,7 +777,7 @@ mod tests {
             .inventory()
             .set_stack(0, ItemStack::new(2, &Item::RED_DYE));
         for _ in 0..2 {
-            client.handle_use_item_on(&player, &packet(pos), &server)?;
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
             assert_eq!(
                 player.get_stat(StatisticCategory::Used, i32::from(Item::RED_DYE.id)),
                 1
@@ -613,8 +787,228 @@ mod tests {
         Ok(())
     }
 
+    fn place_vault(player: &Arc<Player>, ominous: bool) -> BlockPos {
+        use pumpkin_data::block_properties::VaultLikeProperties;
+        let world = player.world();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let mut props = VaultLikeProperties::default(&Block::VAULT);
+        props.ominous = ominous;
+        world.set_block_state(
+            &pos,
+            props.to_state_id(&Block::VAULT),
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        pos
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_placement_resends_clicked_and_neighbour_block()
+    async fn vault_preview_does_not_replace_the_reward_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
+        use pumpkin_nbt::NbtCompound;
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "VaultPreview")?;
+        let pos = place_vault(&player, true);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut packet = use_on_top(pos);
+        packet.hand = VarInt(1);
+        let key = ItemStack::new(1, &Item::OMINOUS_TRIAL_KEY);
+        player.inventory.set_stack_in_hand(Hand::Left, key.clone());
+        let mut config = NbtCompound::new();
+        config.put_compound("key_item", key.to_nbt().ok_or("missing key")?);
+        config.put_string(
+            "override_loot_table_to_display",
+            "minecraft:blocks/poppy".into(),
+        );
+        let mut nbt = NbtCompound::new();
+        for (table, mode, expected) in [
+            (
+                "minecraft:blocks/vault",
+                pumpkin_util::GameMode::Survival,
+                VaultState::Active,
+            ),
+            (
+                "minecraft:chests/trial_chambers/reward_ominous",
+                pumpkin_util::GameMode::Creative,
+                VaultState::Unlocking,
+            ),
+        ] {
+            player.gamemode.store(mode);
+            config.put_string("loot_table", table.into());
+            nbt.put_compound("config", config.clone());
+            world.load_block_entity_nbt(pos, &nbt).ok_or("load vault")?;
+            let vault = world.get_block_entity(&pos).ok_or("vault")?;
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = 20;
+            vault.tick(&world);
+            let update = vault.chunk_data_nbt().ok_or("missing update")?;
+            assert_eq!(
+                update
+                    .get_compound("shared_data")
+                    .and_then(|data| data.get_compound("display_item"))
+                    .and_then(|item| item.get_string("id")),
+                Some("minecraft:poppy")
+            );
+            client.handle_use_item_on(&player, &packet, &server)?;
+            assert_eq!(
+                VaultLikeProperties::from_state_id(world.get_block_state_id(&pos)).vault_state,
+                expected
+            );
+            assert!(player.inventory.off_hand_item().are_equal(&key));
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vault_fail_sound_cooldown_and_successful_key_statistics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "VaultUser")?;
+        let (other, _peer) = test_support::java_sound_recipient(&server, &world, "NextUser")?;
+        let pos = place_vault(&player, false);
+        other.get_entity().set_pos(Vector3::new(10.5, 64.0, 8.5));
+        let client = player.client.java().ok_or("missing Java client")?;
+        let vault = world.get_block_entity(&pos).ok_or("missing vault")?;
+        let age = |time| {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = time;
+        };
+        age(20);
+        vault.tick(&world);
+        let use_item = || client.handle_use_item_on(&player, &use_on_top(pos), &server);
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::EMERALD));
+        for time in [20, 34, 35] {
+            age(time);
+            use_item()?;
+        }
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::EMERALD.id)),
+            0
+        );
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(2, &Item::TRIAL_KEY));
+        use_item()?;
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        let saved = world.get_block_entity_nbt(&pos).ok_or("vault save")?;
+        let count = saved
+            .get_compound("server_data")
+            .and_then(|data| data.get_list("items_to_eject"))
+            .ok_or("no rewards")?
+            .len();
+        for i in 0..=count + 1 {
+            age(49 + 20 * i as i64);
+            vault.tick(&world);
+        }
+        let saved = world.get_block_entity_nbt(&pos).ok_or("completed vault")?;
+        world.load_block_entity_nbt(pos, &saved).ok_or("reload")?;
+        use_item()?;
+        assert_eq!(player.inventory().held_item().item_count, 1);
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::TRIAL_KEY.id)),
+            1
+        );
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert!(client.try_send_packet(&CKeepAlive::new(42)));
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 42)
+                .await?;
+        let mut sounds = Vec::new();
+        for packet in packets.iter().filter(|packet| packet.id == SOUND.0) {
+            let mut payload = packet.payload.as_ref();
+            let id = payload.get_var_int()?.0 - 1;
+            payload.get_var_int()?;
+            sounds.push((id, (&payload[16..]).get_f32_be()?));
+        }
+        let fail = (Sound::BlockVaultInsertItemFail as i32, 1.0);
+        assert_eq!(sounds.len(), count + 6);
+        assert_eq!(&sounds[..2], &[fail, fail]);
+        assert_eq!(sounds[2], (Sound::BlockVaultInsertItem as i32, 1.0));
+        assert_eq!(sounds[3], (Sound::BlockVaultOpenShutter as i32, 1.0));
+        let ejections = &sounds[4..4 + count];
+        assert!(
+            ejections
+                .iter()
+                .all(|(id, _)| *id == Sound::BlockVaultEjectItem as i32)
+        );
+        assert_eq!(ejections.first().map(|s| s.1), Some(0.8));
+        assert!(ejections.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert_eq!(ejections.last().map(|s| s.1), Some(1.2));
+        assert_eq!(
+            sounds[4 + count],
+            (Sound::BlockVaultCloseShutter as i32, 1.0)
+        );
+        assert_eq!(
+            sounds[5 + count],
+            (Sound::BlockVaultRejectRewardedPlayer as i32, 1.0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pot_insertion_counts_only_accepted_items_and_never_breaks_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::statistic::StatisticCategory;
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PotUser")?;
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos,
+            Block::DECORATED_POT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 10.5), None, None, player.world());
+        player.get_entity().set_rotation(180.0, 35.0);
+        let client = player.client.java().ok_or("missing Java client")?;
+        let tool = &Item::IRON_PICKAXE;
+        for item in [tool, &Item::EMERALD] {
+            player.inventory().set_stack(0, ItemStack::new(1, item));
+            client.handle_use_item_on(&player, &use_on_top(pos), &server)?;
+        }
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(tool.id)),
+            1
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Broken, i32::from(tool.id)),
+            0
+        );
+        assert_eq!(
+            player.get_stat(StatisticCategory::Used, i32::from(Item::EMERALD.id)),
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(clippy::too_many_lines)]
+    async fn cancelled_placement_resends_blocks_and_hand_slot()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -658,11 +1052,15 @@ mod tests {
         player
             .inventory()
             .set_stack(0, ItemStack::new(8, &Item::STONE));
+        player.inventory().set_stack(
+            PlayerInventory::OFF_HAND_SLOT,
+            ItemStack::new(5, &Item::STONE),
+        );
         player.teleport(Vector3::new(8.5, 65.0, 9.5), None, None, player.world());
 
         let client = player.client.java().ok_or("missing Java client")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let packet = SUseItemOn {
+        let mut packet = SUseItemOn {
             hand: VarInt(0),
             position: clicked,
             face: VarInt(BlockDirection::Up.to_index().into()),
@@ -672,11 +1070,19 @@ mod tests {
             sequence: VarInt(1),
         };
 
-        for (marker, cancel, switches_world) in [
-            (1, &cancel_interact.0, false),
-            (2, &cancel_place.0, false),
-            (3, &switch_world.0, true),
+        for (marker, cancel, switches_world, hand, slot, count) in [
+            (1, &cancel_interact.0, false, 0, 0, 8),
+            (
+                2,
+                &cancel_place.0,
+                false,
+                1,
+                PlayerInventory::OFF_HAND_SLOT,
+                5,
+            ),
+            (3, &switch_world.0, true, 0, 0, 8),
         ] {
+            packet.hand = VarInt(hand);
             cancel.store(true, Ordering::Relaxed);
             // drop what the setup sent so only the answer to the click is read
             assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -690,16 +1096,28 @@ mod tests {
             client.handle_use_item_on(&player, &packet, &server)?;
 
             assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
-            let resent: Vec<BlockPos> = test_support::read_java_packets_through_marker(
+            let answer = test_support::read_java_packets_through_marker(
                 &mut decoder,
                 CURRENT_MC_VERSION,
                 marker + 10,
             )
-            .await?
-            .iter()
-            .filter(|p| p.id == BLOCK_UPDATE.0)
-            .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
-            .collect::<Result<_, _>>()?;
+            .await?;
+            let mut slot_update = answer
+                .iter()
+                .find(|p| p.id == SET_PLAYER_INVENTORY.0)
+                .ok_or("used hand slot not resent")?
+                .payload
+                .as_ref();
+            assert_eq!(slot_update.get_var_int()?.0, slot as i32);
+            let stack =
+                ItemStackSerializer::read_with_version(&mut slot_update, &CURRENT_MC_VERSION)?
+                    .to_stack();
+            assert_eq!((stack.item, stack.item_count), (&Item::STONE, count));
+            let resent: Vec<BlockPos> = answer
+                .iter()
+                .filter(|p| p.id == BLOCK_UPDATE.0)
+                .map(|p| p.payload.as_ref().get_block_pos(&CURRENT_MC_VERSION))
+                .collect::<Result<_, _>>()?;
             if switches_world {
                 assert!(
                     resent.is_empty(),

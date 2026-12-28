@@ -81,7 +81,8 @@ impl HopperBlockEntity {
         &self,
         world: &Arc<World>,
         target_pos: &BlockPos,
-        target: &dyn ItemTarget,
+        side: BlockDirection,
+        mut target: Box<dyn ItemTarget>,
     ) -> bool {
         if target.is_full() {
             return false;
@@ -91,7 +92,9 @@ impl HopperBlockEntity {
             if item.is_empty() {
                 continue;
             }
+            let mut is_fired = false;
             if world.cancelled_by_plugin(|| {
+                is_fired = true;
                 InventoryMoveItemEvent::new(
                     world.clone(),
                     self.position,
@@ -101,6 +104,13 @@ impl HopperBlockEntity {
                 )
             }) {
                 continue;
+            }
+            // A handler can give the target another block entity.
+            if is_fired {
+                let Some(found) = Self::capability_target(world, target_pos, side, None) else {
+                    return false;
+                };
+                target = found;
             }
             let Some(one_item) = Self::take_one(self, slot, &item) else {
                 continue;
@@ -119,6 +129,8 @@ impl HopperBlockEntity {
     /// `VanillaInventoryCodeHooks.extractHook`: pulls one item from the item capability
     /// `source` of the block above into `into`, a hopper or a hopper minecart.
     pub(crate) fn extract_from_handler(source: &dyn ItemTarget, into: &dyn Inventory) -> bool {
-        source.extract_one(&mut |item| Self::add_one_item(into, into, item))
+        source.extract_one(&mut |item| {
+            Self::add_item(Some(into), into, item.copy_with_count(1), None).is_empty()
+        })
     }
 }

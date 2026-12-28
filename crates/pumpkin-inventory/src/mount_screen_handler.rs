@@ -100,10 +100,6 @@ impl ScreenHandler for MountScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-    }
-
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let mount_container_size = self.mount_inventory.size() as i32;
         let slots = &self.get_behaviour().slots;
@@ -183,8 +179,8 @@ impl ScreenHandler for NautilusInventoryScreenHandler {
         self.mount_handler.get_behaviour_mut()
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.mount_handler.on_closed(player);
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) -> Vec<ItemStack> {
+        self.mount_handler.on_closed(player)
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::{cos, position::BlockPos};
 use pumpkin_world::world::BlockFlags;
@@ -17,13 +16,7 @@ pub struct DaylightDetectorBlock;
 
 impl BlockBehaviour for DaylightDetectorBlock {
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        let allow_modify_world = args
-            .player
-            .abilities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .allow_modify_world;
-        if !allow_modify_world {
+        if !args.player.may_build() {
             return BlockActionResult::Pass;
         }
 
@@ -35,13 +28,10 @@ impl BlockBehaviour for DaylightDetectorBlock {
         if !args.change_block(state.id, new_state, BlockFlags::NOTIFY_LISTENERS) {
             return BlockActionResult::Consume;
         }
-        args.world.emit_game_event_with_context(
-            GameEvent::BlockChange.name(),
-            args.position.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::of_entity_state(
-                Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
-                new_state,
-            ),
+        args.world.block_change_event(
+            Some(args.player.as_ref()),
+            args.position,
+            new_state.to_state(),
         );
 
         Self::update_signal_strength(args.world, args.position);

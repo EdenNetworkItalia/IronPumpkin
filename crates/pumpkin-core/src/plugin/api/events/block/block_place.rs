@@ -33,9 +33,11 @@ pub struct BlockPlaceEvent {
     pub can_build: bool,
 
     /// The state that the placement sets (`EntityPlaceEvent#getPlacedBlock`).
+    #[event(native)]
     pub placed_state: &'static BlockState,
 
     /// The state that the placement replaces (`getBlockSnapshot().getState()`).
+    #[event(native)]
     pub replaced_state: &'static BlockState,
 }
 

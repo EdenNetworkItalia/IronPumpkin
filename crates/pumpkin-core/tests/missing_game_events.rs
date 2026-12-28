@@ -23,6 +23,7 @@ use std::{
 use pumpkin_core::{
     block::blocks::redstone::sculk_sensor::SculkSensorBlock,
     block::entities::lectern::LecternBlockEntity,
+    block::viewer::change_viewers,
     entity::passive::copper_golem::CopperGolemEntity,
     entity::{EntityBase, r#type::from_type},
     entity::{
@@ -282,11 +283,11 @@ fn a_killed_entity_that_is_not_alive_emits_entity_die() {
     assert_eq!(deaths(&seen), [Some(stand_id)]);
 }
 
-/// A container block whose last viewer closes emits `container_close` at the block center, with
-/// the viewer as the cause (`ContainerOpenersCounter.decrementOpeners`). The close shows on the
-/// tick of the block entity, as the sound of the close does.
+/// The first viewer of a container block emits `container_open` and the last one
+/// `container_close`, at the block center and with the viewer as the cause
+/// (`ContainerOpenersCounter`).
 #[test]
-fn a_container_block_emits_container_close_with_the_viewer() {
+fn a_container_block_emits_open_and_close_with_the_viewer() {
     let _serial = support::serial();
     let world = support::world();
     let player = support::player("ChestViewer");
@@ -303,18 +304,16 @@ fn a_container_block_emits_container_close_with_the_viewer() {
         let inventory = container.clone().get_inventory().unwrap();
         let seen = watch(f64::from(x) + 0.5);
 
-        inventory.on_open();
-        container.tick(&world);
-        assert!(taken(&seen).is_empty(), "an open emits no close");
-        inventory.on_close_by(Some(player_id));
-        container.tick(&world);
-
-        assert_eq!(
-            taken(&seen),
-            [("container_close".to_owned(), Some(player_id), None)],
-            "{}",
-            block.name
-        );
+        for (opening, event) in [(true, "container_open"), (false, "container_close")] {
+            change_viewers(player.as_ref(), inventory.as_ref(), opening);
+            container.tick(&world);
+            assert_eq!(
+                taken(&seen),
+                [(event.to_owned(), Some(player_id), None)],
+                "{}",
+                block.name
+            );
+        }
     }
 }
 
@@ -617,15 +616,15 @@ fn a_landing_entity_that_is_not_alive_emits_hit_ground() {
     assert!(taken(&seen).is_empty(), "no fall distance, no landing");
 }
 
-/// A viewer that closes through `Inventory::on_close` names no cause, and does not inherit the
-/// cause of an earlier viewer (vanilla `decrementOpeners(entity)` names the entity that closes
-/// last).
+/// Only the first and the last viewer emit, each with itself as the cause (vanilla
+/// `incrementOpeners` and `decrementOpeners`).
 #[test]
-fn a_close_without_a_cause_does_not_inherit_the_earlier_closer() {
+fn the_first_and_the_last_viewer_are_the_causes() {
     let _serial = support::serial();
     let world = support::world();
-    let player = support::player("StaleCloser");
-    let player_id = player.living_entity.entity.entity_id;
+    let first = support::player("FirstViewer");
+    let last = support::player("LastViewer");
+    let ids = [&first, &last].map(|player| player.living_entity.entity.entity_id);
     let x = 34_300;
     let pos = BlockPos::new(x, 100, 0);
     place(&world, pos, &Block::CHEST);
@@ -633,22 +632,22 @@ fn a_close_without_a_cause_does_not_inherit_the_earlier_closer() {
     let inventory = container.clone().get_inventory().unwrap();
     let seen = watch(f64::from(x) + 0.5);
 
-    inventory.on_open();
-    inventory.on_open();
-    container.tick(&world);
-    inventory.on_close_by(Some(player_id));
-    container.tick(&world);
-    assert!(
-        taken(&seen).is_empty(),
-        "a viewer is still open, so nothing closed"
-    );
-    inventory.on_close();
-    container.tick(&world);
+    for (player, opening) in [
+        (&first, true),
+        (&last, true),
+        (&first, false),
+        (&last, false),
+    ] {
+        change_viewers(player.as_ref(), inventory.as_ref(), opening);
+        container.tick(&world);
+    }
 
     assert_eq!(
         taken(&seen),
-        [("container_close".to_owned(), None, None)],
-        "the last viewer names the cause, and a close without one has none"
+        [
+            ("container_open".to_owned(), Some(ids[0]), None),
+            ("container_close".to_owned(), Some(ids[1]), None),
+        ]
     );
 }
 
@@ -677,17 +676,20 @@ fn a_copper_golem_that_closes_a_chest_is_the_cause_of_container_close() {
         .unwrap();
     let seen = watch(f64::from(x) + 0.5);
 
-    inventory.on_open();
+    change_viewers(player.as_ref(), inventory.as_ref(), true);
     golem_entity.open_chest(pos, inventory.clone());
     container.tick(&world);
-    inventory.on_close_by(Some(player_id));
+    change_viewers(player.as_ref(), inventory.as_ref(), false);
     container.tick(&world);
     golem_entity.close_opened_chest();
     container.tick(&world);
 
     assert_eq!(
         taken(&seen),
-        [("container_close".to_owned(), Some(golem_id), None)]
+        [
+            ("container_open".to_owned(), Some(player_id), None),
+            ("container_close".to_owned(), Some(golem_id), None),
+        ]
     );
 }
 
@@ -952,9 +954,10 @@ fn a_spectator_that_closes_a_chest_vehicle_emits_container_close() {
     }
 }
 
-/// A player emits `entity_die` before every other event of its death (`ServerPlayer.die`).
+/// A player emits `entity_die` right after the damage (`Player.actuallyHurt`) and before every
+/// other event of its death (`ServerPlayer.die`).
 #[test]
-fn a_dying_player_emits_entity_die_first() {
+fn a_dying_player_emits_entity_die_right_after_the_damage() {
     let _serial = support::serial();
     let x = 35_200.0;
     let player = support::player("DieFirst");
@@ -967,9 +970,8 @@ fn a_dying_player_emits_entity_die_first() {
     player.kill();
 
     let keys: Vec<String> = taken(&seen).into_iter().map(|(key, ..)| key).collect();
-    assert_eq!(
-        keys.first().map(String::as_str),
-        Some("entity_die"),
+    assert!(
+        keys.starts_with(&["entity_damage".to_owned(), "entity_die".to_owned()]),
         "{keys:?}"
     );
 }
@@ -1443,8 +1445,8 @@ fn count_inventory_closes(name: &'static str) -> Arc<AtomicUsize> {
 /// the next player tick (`ServerPlayer.doTick` -> `AbstractContainerMenu.stillValid` ->
 /// `Container.stillValidBlockEntity`: the block entity at the position is the same object, and the
 /// player is within the block interaction range plus 4 blocks). The close fires one
-/// `InventoryCloseEvent`. A container that is still there emits `container_close` on its next
-/// tick, as for a close by the client; a removed block entity emits none
+/// `InventoryCloseEvent`. A container that is still there emits `container_close`, as for a close
+/// by the client; a removed block entity emits none
 /// (`ChestBlockEntity.stopOpen` and its siblings check `remove`).
 #[test]
 fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gone_or_far() {
@@ -1482,8 +1484,6 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         player.tick(support::server());
         assert!(has_open_screen(&player), "{name}: in reach");
         assert_eq!(closes.load(Ordering::Relaxed), closed_before, "{name}");
-        // The container sees the open on its tick, so the close shows on a later one.
-        world.get_block_entity(&pos).unwrap().tick(&world);
         taken(&seen);
 
         // Out of reach: the tick closes it and the container emits the close.
@@ -1491,7 +1491,6 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         player.tick(support::server());
         assert!(!has_open_screen(&player), "{name}: far");
         assert_eq!(closes.load(Ordering::Relaxed), closed_before + 1, "{name}");
-        world.get_block_entity(&pos).unwrap().tick(&world);
         assert_eq!(
             taken(&seen),
             [("container_close".to_owned(), Some(player_id), None)],
@@ -1503,6 +1502,7 @@ fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gon
         assert!(open_block_screen(&world, &player, block, pos), "{name}");
         player.tick(support::server());
         assert!(has_open_screen(&player), "{name}: back in reach");
+        taken(&seen);
         world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
         player.tick(support::server());
         assert!(!has_open_screen(&player), "{name}: broken");

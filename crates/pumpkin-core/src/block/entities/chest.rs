@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex as StdMutex, RwLock, atomic::AtomicBool};
 
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::Closed;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{
@@ -11,6 +12,7 @@ use crate::{
 pub struct ChestBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 

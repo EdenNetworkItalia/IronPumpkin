@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::player::Player;
@@ -24,7 +24,7 @@ use crate::entity::player::Player;
 /// A handler can close the screen. The result and the new inputs go to the player then, and to the
 /// ground when the player left the server.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct GrindstoneEventOnTakeItem {
     /// The player who took the result (`getPlayer`).
     pub player: Arc<Player>,

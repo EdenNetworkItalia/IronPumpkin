@@ -46,7 +46,7 @@ use ironpumpkin_mods::{
         SimpleEnergyHandler, Transaction, TransactionContext,
     },
 };
-use pumpkin_inventory::{Clearable, Inventory, SimpleInventory};
+use pumpkin_inventory::{Clearable, Inventory, SimpleInventory, ViewerCountTracker};
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::{
@@ -980,8 +980,8 @@ fn a_second_close_runs_nothing() {
     open_menu(&player, definition, Arc::new(Removals(log.clone()))).unwrap();
     let handler = player.current_screen_handler.lock().unwrap().clone();
     let mut handler = handler.lock().unwrap();
-    handler.on_closed(player.as_ref());
-    handler.on_closed(player.as_ref());
+    assert!(handler.on_closed(player.as_ref()).is_empty());
+    assert!(handler.on_closed(player.as_ref()).is_empty());
     assert_eq!(entries(&log), ["removed"]);
 }
 
@@ -1155,12 +1155,9 @@ impl Inventory for Counting {
         self.items.set_stack(slot, stack);
     }
 
-    fn on_open(&self) {
-        self.opens.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn on_close(&self) {
-        self.closes.fetch_add(1, Ordering::Relaxed);
+    fn change_viewers(&self, opening: bool, _notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        let count = if opening { &self.opens } else { &self.closes };
+        count.fetch_add(1, Ordering::Relaxed);
     }
 
     fn mark_dirty(&self) {

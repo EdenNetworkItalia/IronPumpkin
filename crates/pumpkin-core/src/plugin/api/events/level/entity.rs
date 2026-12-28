@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{damage::DamageType, entity::EntityType};
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::{
     position::BlockPos,
     vector3::{Vector3, unpacked_chunk_pos},
@@ -21,7 +21,7 @@ use crate::world::World;
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent`, fired in
 /// `ServerLevel.EntityCallbacks.onTrackingEnd`. It fires after the entity left the entity list,
 /// so a lookup in `world` no longer finds it.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityLeaveLevelEvent {
     pub entity: Arc<dyn EntityBase>,
     /// `getLevel`.
@@ -40,7 +40,7 @@ impl EntityLeaveLevelEvent {
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.EntityMobGriefingEvent`, fired by
 /// `EventHooks.canEntityGrief` where vanilla reads the game rule for an entity. `can_grief` is
 /// settable and starts at the game rule.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityMobGriefingEvent {
     pub entity: Arc<dyn EntityBase>,
     /// `isMobGriefingEnabled`: the game rule.
@@ -66,7 +66,7 @@ impl EntityMobGriefingEvent {
 /// `EventHooks.onEntityStruckByLightning` in `LightningBolt.tick` before `thunderHit`. A cancel
 /// spares the entity from this bolt.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityStruckByLightningEvent {
     pub entity: Arc<dyn EntityBase>,
     /// `getLightning`.
@@ -91,7 +91,7 @@ impl EntityStruckByLightningEvent {
 /// `SpreadPlayersCommand.setPlayerPositions`. `target` is settable. A cancel leaves the entity
 /// where it is; the command still counts it. The previous position is the position of `entity`.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityTeleportEventSpreadPlayersCommand {
     pub entity: Arc<dyn EntityBase>,
     /// `getTargetLevel`.
@@ -118,7 +118,7 @@ impl EntityTeleportEventSpreadPlayersCommand {
 /// `EventHooks.onProjectileImpact` before the projectile handles the hit. A cancel skips the hit,
 /// and the projectile flies on.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ProjectileImpactEvent {
     pub projectile: Arc<dyn EntityBase>,
     /// `getRayTraceResult`.
@@ -142,7 +142,7 @@ impl ProjectileImpactEvent {
 /// `CommonHooks.shouldSuppressEnderManAnger` in `EnderMan.isBeingStaredBy` after the stare
 /// check found the stare. A cancel makes the stare not count.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EndermanAngerEvent {
     /// The enderman.
     pub entity: Arc<dyn EntityBase>,
@@ -177,7 +177,7 @@ pub enum MobDespawnResult {
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.MobDespawnEvent`, fired by
 /// `EventHooks.checkMobDespawn` at the start of `Mob.checkDespawn`, once per mob and tick, also
 /// for a persistent mob. `result` is settable.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct MobDespawnEvent {
     pub entity: Arc<dyn EntityBase>,
     pub world: Arc<World>,
@@ -222,7 +222,7 @@ pub enum MobSpawnResult {
 /// `EventHooks.checkSpawnPositionSpawner` in `BaseSpawner.serverTick`. `result` is settable.
 /// The default is the check of Pumpkin at the site: the obstruction check of the summon,
 /// and no check for the others, which have no `Mob.checkSpawnRules`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct MobSpawnEventPositionCheck {
     pub entity: Arc<dyn EntityBase>,
     pub world: Arc<World>,
@@ -260,7 +260,7 @@ impl MobSpawnEventPositionCheck {
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.MobSpawnEvent.SpawnPlacementCheck`,
 /// fired by `EventHooks.checkSpawnPlacements` at the end of `SpawnPlacements.checkSpawnRules`.
 /// `result` is settable. It has no random source: the spawn rules of Pumpkin use their own.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct MobSpawnEventSpawnPlacementCheck {
     pub entity_type: &'static EntityType,
     pub world: Arc<World>,
@@ -309,7 +309,7 @@ impl MobSpawnEventSpawnPlacementCheck {
 /// settable: the children are new entities that are not in the world yet, and the server spawns
 /// the list that the last handler left. A cancel spawns no child.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct MobSplitEvent {
     pub parent: Arc<dyn EntityBase>,
     pub children: Vec<Arc<dyn EntityBase>>,
@@ -331,7 +331,7 @@ impl MobSplitEvent {
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.SpawnClusterSizeEvent`, fired by
 /// `EventHooks.getMaxSpawnClusterSize` in `NaturalSpawner.spawnCategoryForPosition` after each
 /// spawn of the pack. `size` is settable and starts at the limit of the entity type.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct SpawnClusterSizeEvent {
     /// The mob that spawned last.
     pub entity: Arc<dyn EntityBase>,
@@ -351,7 +351,7 @@ impl SpawnClusterSizeEvent {
 /// `CommonHooks.isEntityInvulnerableTo` at the end of `Entity.isInvulnerableToBase`, which the
 /// damage of living entities, item entities, item frames, paintings and end crystals reads.
 /// `invulnerable` is settable and starts at the vanilla result.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityInvulnerabilityCheckEvent {
     pub entity: Arc<dyn EntityBase>,
     /// The type of the damage source.
@@ -391,7 +391,7 @@ impl EntityInvulnerabilityCheckEvent {
 /// when the handlers ended. A handler picks another player, also one farther than
 /// `scan_distance` (the orb then asks again after the vanilla check of 8 blocks), or `None` to
 /// follow nobody. The orb never follows a spectator or a dying player, whatever the handlers pick.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct XpOrbTargetingEvent {
     pub xp_orb: Arc<dyn EntityBase>,
     /// The maximum distance of the default search: 8 for a vanilla orb.
@@ -422,7 +422,7 @@ impl XpOrbTargetingEvent {
 /// `CommonHooks.onEntityEnterSection` in `PersistentEntitySectionManager.Callback.onMove` when
 /// the section of the block position changes. It fires in `Entity::set_pos` for an entity of the
 /// world, players included, and not for an entity that has not joined its world yet.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityEventEnteringSection {
     pub entity: Arc<dyn EntityBase>,
     /// The old section in the `SectionPos.asLong` format (`getPackedOldPos`).
@@ -470,7 +470,7 @@ impl EntityEventEnteringSection {
 /// A mod attaches data here (`AttachmentAccess` of `ironpumpkin_mods`); a saved value of the same
 /// type replaces it when the entity loads. The event owns the entity while it fires: the type of
 /// the mob that holds it does not exist yet, as the subclass fields of `NeoForge` are not set.
-#[derive(Event)]
+#[derive(NeoForgeEvent)]
 pub struct EntityEventEntityConstructing {
     /// The entity under construction (`getEntity`).
     pub entity: Entity,

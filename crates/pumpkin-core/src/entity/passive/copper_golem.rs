@@ -178,14 +178,14 @@ impl CopperGolemEntity {
     }
 
     pub fn open_chest(&self, pos: BlockPos, container: Arc<dyn Inventory>) {
-        container.on_open();
+        crate::block::viewer::change_viewers(self, container.as_ref(), true);
         let previous = self
             .opened_chest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace((pos, container));
         if let Some((_, previous)) = previous {
-            previous.on_close_by(Some(self.get_entity().entity_id));
+            crate::block::viewer::change_viewers(self, previous.as_ref(), false);
         }
     }
 
@@ -196,7 +196,7 @@ impl CopperGolemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some((_, container)) = opened {
-            container.on_close_by(Some(self.get_entity().entity_id));
+            crate::block::viewer::change_viewers(self, container.as_ref(), false);
         }
     }
 
@@ -395,6 +395,12 @@ impl CustomSound for CopperGolemEntity {
 impl Mob for CopperGolemEntity {
     fn on_removed(&self) {
         self.close_opened_chest();
+    }
+
+    // `CopperGolem.dropEquipment` drops the preserved equipment at every death, with or without
+    // loot.
+    fn drop_inventory(&self) {
+        self.mob_entity.drop_preserved_equipment();
     }
 
     fn make_brain(&self, packed: &PackedMemories) -> Brain {

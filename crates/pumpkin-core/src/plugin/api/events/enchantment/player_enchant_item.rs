@@ -1,6 +1,6 @@
 use pumpkin_data::Enchantment;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use std::sync::Arc;
 
 use crate::entity::player::Player;
@@ -17,7 +17,7 @@ use crate::plugin::player::PlayerEvent;
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.player.PlayerEnchantItemEvent`, fired by
 /// `CommonHooks.onPlayerEnchantItem` in `EnchantmentMenu.clickMenuButton` after the item went
 /// back into the table.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEnchantItemEvent {
     /// The player who enchanted the item.
     pub player: Arc<Player>,

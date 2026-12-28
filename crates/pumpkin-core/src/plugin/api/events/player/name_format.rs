@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_util::text::TextComponent;
 
 use super::PlayerEvent;
@@ -11,7 +11,7 @@ use crate::entity::player::Player;
 /// Fires in `Player::get_display_name` when no display name is set through
 /// `Player::set_display_name`. `display_name` is read back. The name is not cached, so the
 /// event fires on every read and `refreshDisplayName` needs no counterpart.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventNameFormat {
     pub player: Arc<Player>,
     pub username: TextComponent,
@@ -40,7 +40,7 @@ impl PlayerEvent for PlayerEventNameFormat {
 /// Fires in `Player::get_tab_list_name` when no name is set through
 /// `Player::set_tab_list_name`. `display_name` is read back, and `None` shows the player name.
 /// `Player::set_tab_list_name` sends a change to the clients, as `refreshTabListName` does.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventTabListNameFormat {
     pub player: Arc<Player>,
     pub display_name: Option<TextComponent>,

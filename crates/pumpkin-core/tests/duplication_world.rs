@@ -30,11 +30,12 @@ use pumpkin_core::{
         entities::{
             BlockEntity, brushable_block::BrushableBlockBlockEntity, furnace::FurnaceBlockEntity,
             furnace_like_block_entity::CookingBlockEntityBase, lectern::LecternBlockEntity,
+            sculk_catalyst::SculkCatalystBlockEntity,
         },
     },
     command::CommandSender,
     entity::{
-        Entity, EntityBase,
+        Entity, EntityBase, NBTStorage,
         ai::goal::{Goal, pick_up_block::PickUpBlockGoal, place_block::PlaceBlockGoal},
         experience_orb::ExperienceOrbEntity,
         item::ItemEntity,
@@ -43,14 +44,15 @@ use pumpkin_core::{
         player::Player,
         r#type::from_type,
     },
+    item::{ItemBehaviour, items::brush::BrushItem},
     net::java::{JavaClient, neoforge::NegotiatedState},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         block::{
-            block_cook::BlockCookEvent, block_dispense::BlockDispenseEvent,
-            block_drop_item::BlockDropItemEvent, block_fertilize::BlockFertilizeEvent,
-            block_place::BlockPlaceEvent, crafter_craft::CrafterCraftEvent,
-            entity_block_form::EntityBlockFormEvent,
+            BlockDispenseLootEvent, SculkBloomEvent, block_cook::BlockCookEvent,
+            block_dispense::BlockDispenseEvent, block_drop_item::BlockDropItemEvent,
+            block_fertilize::BlockFertilizeEvent, block_place::BlockPlaceEvent,
+            crafter_craft::CrafterCraftEvent, entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_resurrect::EntityResurrectEvent,
@@ -65,15 +67,16 @@ use pumpkin_core::{
         vehicle::vehicle_destroy::VehicleDestroyEvent,
     },
     server::Server,
-    world::ExplosionInteraction,
+    world::{ExplosionInteraction, fire_deferral::FireDeferral},
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Enchantment,
     block_properties::{
-        BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
-        ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
-        RespawnAnchorLikeProperties, StickyPistonLikeProperties, SuspiciousSandLikeProperties,
-        TallSeagrassLikeProperties, VaultLikeProperties, VaultState, WhiteBedLikeProperties,
+        AcaciaShelfLikeProperties, BedPart, BeeNestLikeProperties, CaveVinesLikeProperties,
+        ChestLikeProperties, ChestType, ComposterLikeProperties, DoubleBlockHalf, HorizontalFacing,
+        OakDoorLikeProperties, PistonHeadLikeProperties, RespawnAnchorLikeProperties,
+        StickyPistonLikeProperties, TallSeagrassLikeProperties, VaultLikeProperties, VaultState,
+        WhiteBedLikeProperties,
     },
     damage::DamageType,
     data_component_impl::{
@@ -84,7 +87,9 @@ use pumpkin_data::{
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
 };
-use pumpkin_inventory::{Clearable, Inventory, screen_handler::ScreenHandler};
+use pumpkin_inventory::{
+    Clearable, Inventory, player::player_inventory::PlayerInventory, screen_handler::ScreenHandler,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::{
     RawPacket,
@@ -124,6 +129,12 @@ impl Gate {
             .opened
             .wait_timeout_while(arrived, GATE_TIMEOUT, |arrived| *arrived < 2)
             .unwrap();
+    }
+
+    /// Counts an actor that does not wait.
+    fn pass(&self) {
+        *self.arrived.lock().unwrap() += 1;
+        self.opened.notify_all();
     }
 }
 
@@ -261,6 +272,15 @@ fn everywhere(players: &[Arc<Player>], item: &Item) -> u32 {
     on_ground(item) + players.iter().map(|p| held_by(p, item)).sum::<u32>()
 }
 
+/// Starts the short side of a race later in some rounds: a slot empties in less than a microsecond
+/// and a use takes tens, so with equal starts the use hardly ever wins.
+fn spread_start(round: u32) {
+    let start = Instant::now() + Duration::from_micros(u64::from(round % 16) * 20);
+    while Instant::now() < start {
+        std::hint::spin_loop();
+    }
+}
+
 /// Runs `action` for both players at the same time.
 fn race(players: &[Arc<Player>; 2], action: impl Fn(&Arc<Player>) + Sync) {
     let start = Barrier::new(2);
@@ -297,6 +317,15 @@ fn use_block_face(
     let _ = java(player).handle_use_item_on(player, &packet, support::server());
 }
 
+/// The use tick of a brush in the main hand that strokes the block in view.
+fn brush_stroke(player: &Arc<Player>) {
+    let brush = player.inventory().get_stack(0);
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, brush.clone(), BrushItem::USE_DURATION);
+    BrushItem.on_use_tick(&brush, player.as_ref(), BrushItem::USE_DURATION - 4);
+}
+
 fn interact(player: &Arc<Player>, entity_id: i32) {
     let packet = SInteract {
         entity_id: VarInt(entity_id),
@@ -308,12 +337,16 @@ fn interact(player: &Arc<Player>, entity_id: i32) {
     java(player).handle_interact(player, &packet, support::server());
 }
 
+/// A position as the packets have it.
+fn packed(pos: BlockPos) -> [u8; 8] {
+    let [x, y, z] = [pos.0.x, pos.0.y, pos.0.z].map(i64::from);
+    (((x & 0x3FF_FFFF) << 38) | ((z & 0x3FF_FFFF) << 12) | (y & 0xFFF)).to_be_bytes()
+}
+
 /// Queues the packet that starts to dig `pos` for both players. The next tick handles it.
 fn start_digging(players: &[Arc<Player>; 2], pos: BlockPos) {
-    let [x, y, z] = [pos.0.x, pos.0.y, pos.0.z].map(i64::from);
-    let packed = ((x & 0x3FF_FFFF) << 38) | ((z & 0x3FF_FFFF) << 12) | (y & 0xFFF);
     let mut payload = vec![Status::StartedDigging as u8];
-    payload.extend_from_slice(&packed.to_be_bytes());
+    payload.extend_from_slice(&packed(pos));
     payload.extend_from_slice(&[1, 1]);
     for player in players {
         player.inbound_packets.push(RawPacket {
@@ -579,14 +612,122 @@ fn a_broken_furnace_gives_its_experience() {
     world.add_block_entity(Arc::new(FurnaceBlockEntity::from_nbt(&nbt, pos)));
     player.break_block(&world, &pos);
 
-    let given: i32 = world
-        .entities
-        .load()
+    assert_eq!(take_orbs(), stored);
+}
+
+/// Removes the experience orbs of the world and returns their experience.
+fn take_orbs() -> i32 {
+    let entities = support::world().entities.load_full();
+    entities
         .iter()
-        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
-        .map(|orb| orb.value() * orb.count())
-        .sum();
-    assert_eq!(given, stored);
+        .filter(|entity| !entity.get_entity().is_removed())
+        .filter_map(|entity| {
+            let orb = entity.cast_any().downcast_ref::<ExperienceOrbEntity>()?;
+            entity.get_entity().remove();
+            Some(orb.value() * orb.count())
+        })
+        .sum()
+}
+
+/// `SculkCatalystBlockEntity.CatalystListener`: a death next to catalysts gives its experience
+/// once, as charge or as orbs, and gives none again after a reload.
+#[test]
+fn a_death_next_to_catalysts_gives_its_experience_once() {
+    fn saved(pos: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        if let Some(entity) = support::world().get_block_entity(&pos) {
+            entity.write_nbt(&mut nbt);
+        }
+        nbt
+    }
+    fn charge(nbt: &NbtCompound) -> i32 {
+        let cursors = nbt.get_list("cursors").unwrap_or_default().iter();
+        cursors
+            .map(|cursor| {
+                cursor
+                    .extract_compound()
+                    .unwrap()
+                    .get_int("charge")
+                    .unwrap()
+            })
+            .sum()
+    }
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_512, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let player = player_at("CatalystKiller", pos);
+    let places = [pos.add(-2, 0, 0), pos.add(0, 0, 3)];
+    let refusals = Arc::new(Mutex::new(0));
+    let left = refusals.clone();
+    on::<SculkBloomEvent, _>(move |event| {
+        let mut left = left.lock().unwrap();
+        event.cancelled |= *left > 0;
+        *left -= i32::from(*left > 0);
+    });
+    let mut wrong = Vec::new();
+    for (catalysts, refused, deferred, as_charge) in [
+        (0, 0, false, false),
+        (1, 0, false, true),
+        (2, 0, false, true),
+        (2, 1, false, true),
+        (2, 2, false, false),
+        (2, 0, true, false),
+    ] {
+        take_orbs();
+        for (index, place) in places.iter().enumerate() {
+            set(*place, Block::AIR.default_state.id);
+            if index < catalysts {
+                set(*place, Block::SCULK_CATALYST.default_state.id);
+            }
+        }
+        *refusals.lock().unwrap() = refused;
+        let mob = spawn(&EntityType::ZOMBIE, pos);
+        let reward = i32::try_from(mob.get_experience_reward(None)).unwrap();
+        assert!(reward > 0);
+        {
+            let _fires = deferred.then(FireDeferral::start);
+            hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
+        }
+        assert!(mob.get_living_entity().unwrap().health.load() <= 0.0);
+        let charges = places.map(|place| charge(&saved(place)));
+        let given = (charges.iter().sum::<i32>(), take_orbs());
+        let expected = if as_charge { (reward, 0) } else { (0, reward) };
+
+        // The world stops during the death animation and starts again.
+        let mut nbt = NbtCompound::new();
+        mob.write_nbt(&mut nbt);
+        mob.get_entity().remove();
+        for place in places.iter().take(catalysts) {
+            let reloaded = SculkCatalystBlockEntity::from_nbt(&saved(*place), *place);
+            world.add_block_entity(Arc::new(reloaded));
+        }
+        let mob = from_type(
+            &EntityType::ZOMBIE,
+            pos.to_centered_f64(),
+            &world,
+            Uuid::new_v4(),
+        );
+        mob.read_nbt_non_mut(&nbt);
+        assert!(world.spawn_entity(mob.clone()));
+        hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
+        for _ in 0..25 {
+            mob.tick(mob.as_ref(), support::server());
+        }
+        let again = places.map(|place| charge(&saved(place)));
+        let after = (again == charges, take_orbs());
+        mob.get_entity().remove();
+        if given != expected || after != (true, 0) {
+            wrong.push((catalysts, refused, deferred, reward, given, after));
+        }
+    }
+    for place in places {
+        set(place, Block::AIR.default_state.id);
+    }
+    assert!(
+        wrong.is_empty(),
+        "(catalysts, refusals, deferred, reward, (charge, orbs), after the reload): {wrong:?}"
+    );
 }
 
 /// `FlowerPotBlock.useWithoutItem`: one plant leaves the pot.
@@ -2094,7 +2235,7 @@ fn a_map_taken_during_its_use_is_drawn_or_taken() {
     let players = two_players(pos);
     let owner = &players[0];
     let (mut wrong, mut drawn) = (Vec::new(), 0);
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         clear_ground();
         owner.inventory().clear();
         owner.inventory().set_selected_slot(0);
@@ -2107,6 +2248,7 @@ fn a_map_taken_during_its_use_is_drawn_or_taken() {
                     .item_registry
                     .on_use(&map, player, Hand::Right);
             } else {
+                spread_start(round);
                 *taken.lock().unwrap() = owner.inventory().remove_stack(0);
             }
         });
@@ -2499,22 +2641,22 @@ fn two_players_brush_one_item_out_of_a_block() {
     set(pos.down(), Block::STONE.default_state.id);
     let world = support::world();
     let players = two_players(pos);
-    let mut props = SuspiciousSandLikeProperties::default(&Block::SUSPICIOUS_SAND);
-    props.dusted = 3;
-    let sand = props.to_state_id(&Block::SUSPICIOUS_SAND);
+    for player in &players {
+        let entity = player.get_entity();
+        entity.set_pos(pos.up().to_f64());
+        entity.set_rotation(0.0, 90.0);
+    }
+    let sand = Block::SUSPICIOUS_SAND.default_state.id;
     let mut wrong = Vec::new();
     for has_item in [true, false] {
         for _ in 0..ROUNDS {
             clear_ground();
             set(pos, Block::AIR.default_state.id);
             set(pos, sand);
-            let entity = world.get_block_entity(&pos).unwrap();
-            let brushable = entity
-                .as_any()
-                .downcast_ref::<BrushableBlockBlockEntity>()
-                .unwrap();
             if has_item {
-                *brushable.item.lock().unwrap() = Some(ItemStack::new(1, &Item::DIAMOND));
+                let mut nbt = NbtCompound::new();
+                nbt.put_compound("item", ItemStack::new(1, &Item::DIAMOND).to_nbt().unwrap());
+                world.add_block_entity(Arc::new(BrushableBlockBlockEntity::from_nbt(&nbt, pos)));
             }
             for player in &players {
                 player.inventory().clear();
@@ -2523,7 +2665,12 @@ fn two_players_brush_one_item_out_of_a_block() {
                     .inventory()
                     .set_stack(0, ItemStack::new(1, &Item::BRUSH));
             }
-            race(&players, |player| use_block(player, pos));
+            // Ten strokes, with the cooldown of the block between them.
+            for _ in 0..10 {
+                assert_eq!(world.get_block(&pos), &Block::SUSPICIOUS_SAND);
+                race(&players, brush_stroke);
+                world.level_time.lock().unwrap().world_age += 10;
+            }
             assert_eq!(world.get_block(&pos), &Block::SAND);
             let items = live_entities(&EntityType::ITEM);
             let diamonds = on_ground(&Item::DIAMOND);
@@ -2583,7 +2730,7 @@ fn a_key_taken_during_its_use_opens_no_vault() {
     props.vault_state = VaultState::Active;
     let vault = props.to_state_id(&Block::VAULT);
     let (mut opened, mut wrong) = (0, Vec::new());
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         clear_ground();
         set(pos, Block::AIR.default_state.id);
         set(pos, vault);
@@ -2597,19 +2744,95 @@ fn a_key_taken_during_its_use_opens_no_vault() {
             if Arc::ptr_eq(player, owner) {
                 use_block(player, pos);
             } else {
+                spread_start(round);
                 let key = owner.inventory().remove_stack(0);
                 *taken.lock().unwrap() = matching(&key, &Item::TRIAL_KEY);
             }
         });
-        let loot = u32::from(live_entities(&EntityType::ITEM) > 0);
+        let loot = u32::from(support::world().get_block_state_id(&pos) != vault);
         let keys = *taken.lock().unwrap() + held_by(owner, &Item::TRIAL_KEY);
         opened += loot;
-        if keys + loot != 1 || support::world().get_block_state_id(&pos) != vault {
+        let (rewarded, items) = vault_rewards(pos);
+        if keys + loot != 1 || rewarded != loot || (items > 0) != (loot > 0) {
             wrong.push((keys, loot));
         }
     }
     assert!(opened > 0, "no round opened the vault");
     assert!(wrong.is_empty(), "(keys, vault opened): {wrong:?}");
+}
+
+/// The players that the vault rewarded and the number of its stacks to eject.
+fn vault_rewards(pos: BlockPos) -> (u32, usize) {
+    let mut nbt = NbtCompound::new();
+    let vault = support::world().get_block_entity(&pos).unwrap();
+    vault.write_nbt(&mut nbt);
+    let server = nbt.get_compound("server_data");
+    let count = |key| {
+        server
+            .and_then(|data| data.get_list(key))
+            .map_or(0, <[_]>::len)
+    };
+    (
+        u32::try_from(count("rewarded_players")).unwrap(),
+        count("items_to_eject"),
+    )
+}
+
+/// Two players put their keys in one vault in one tick: one key is used and one reward exists. A
+/// refused reward keeps both keys.
+#[test]
+fn two_players_open_a_vault_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_600, 150, 8);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let mut props = VaultLikeProperties::default(&Block::VAULT);
+    props.vault_state = VaultState::Active;
+    let vault = props.to_state_id(&Block::VAULT);
+    let refuses = Arc::new(AtomicBool::new(false));
+    // The first player waits in the event until the second one is there or is done.
+    let gate = Arc::new(Gate::default());
+    let (refuse, meeting) = (refuses.clone(), gate.clone());
+    on::<BlockDispenseLootEvent, _>(move |event| {
+        if event.block_pos == pos {
+            meeting.meet();
+            event.cancelled |= refuse.load(Ordering::Relaxed);
+        }
+    });
+    let mut wrong = Vec::new();
+    for round in 0..40 {
+        let refused = round % 2 == 0;
+        refuses.store(refused, Ordering::Relaxed);
+        *gate.arrived.lock().unwrap() = 0;
+        set(pos, Block::AIR.default_state.id);
+        set(pos, vault);
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(1, &Item::TRIAL_KEY));
+        }
+        race(&players, |player| {
+            use_block(player, pos);
+            gate.pass();
+        });
+        let keys: u32 = players.iter().map(|p| held_by(p, &Item::TRIAL_KEY)).sum();
+        let opened = support::world().get_block_state_id(&pos) != vault;
+        let (rewarded, items) = vault_rewards(pos);
+        let expected = u32::from(!refused);
+        if keys != 2 - expected
+            || opened == refused
+            || rewarded != expected
+            || (items > 0) == refused
+        {
+            wrong.push((refused, keys, opened, rewarded, items));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(refused, keys, opened, rewarded players, stacks): {wrong:?}"
+    );
 }
 
 /// `BoneMealItem.useOn` shrinks the stack, also when a handler moved it to another slot.
@@ -2647,4 +2870,275 @@ fn a_stack_moved_during_its_use_is_used_up() {
         );
         assert_eq!(held_by(&player, &Item::BONE_MEAL), left);
     }
+}
+
+/// Queues `times` clicks of the main hand on the top left of the north face of `pos`.
+fn queue_clicks(player: &Player, pos: BlockPos, times: usize) {
+    let mut payload = vec![0];
+    payload.extend_from_slice(&packed(pos));
+    payload.push(BlockDirection::North.to_index());
+    for part in [0.9f32, 0.9, 0.0] {
+        payload.extend_from_slice(&part.to_be_bytes());
+    }
+    payload.extend_from_slice(&[0, 0, 1]);
+    for _ in 0..times {
+        player.inbound_packets.push(RawPacket {
+            id: SUseItemOn::to_id(CURRENT_MC_VERSION),
+            payload: payload.clone().into(),
+        });
+    }
+}
+
+/// Fills the slots after the first one, so an item that comes back finds no other place.
+fn fill_inventory(player: &Player, hand: ItemStack) {
+    player.inventory().clear();
+    player.inventory().set_selected_slot(0);
+    player.inventory().set_stack(0, hand);
+    for slot in 1..PlayerInventory::MAIN_SIZE {
+        player
+            .inventory()
+            .set_stack(slot, ItemStack::new(64, &Item::COBBLESTONE));
+    }
+}
+
+/// What one round of [`race_of_a_click`] left.
+struct Round {
+    stays: Arc<Player>,
+    save: NbtCompound,
+    containers: Vec<Arc<dyn Inventory>>,
+}
+
+impl Round {
+    fn in_containers(&self, item: &Item) -> u32 {
+        let containers = self.containers.iter();
+        containers.map(|c| in_container(c.as_ref(), item)).sum()
+    }
+
+    /// The items of the player that stays, of the save of the other one, of the containers and of
+    /// the ground.
+    fn count(&self, item: &Item) -> u32 {
+        let id = format!("minecraft:{}", item.registry_key);
+        let saved: i32 = self
+            .save
+            .get_list("Inventory")
+            .into_iter()
+            .flatten()
+            .filter_map(|tag| tag.extract_compound())
+            .filter(|stack| stack.get_string("id") == Some(id.as_str()))
+            .map(|stack| stack.get_int("count").unwrap_or(1))
+            .sum();
+        on_ground(item)
+            + held_by(&self.stays, item)
+            + u32::try_from(saved).unwrap()
+            + self.in_containers(item)
+    }
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        support::RUNTIME.block_on(self.stays.remove(false));
+    }
+}
+
+/// Two players click `clicked` in one tick, `times` times each. A hopper under it takes items, and
+/// the connection of the second player ends: in even rounds during its first click, in odd rounds
+/// at any moment. `prepare` sets the blocks and gives the items. `containers` are the positions of
+/// the inventories, without the one of the hopper.
+fn race_of_a_click(
+    clicked: BlockPos,
+    containers: &[BlockPos],
+    times: usize,
+    round: u32,
+    prepare: impl FnOnce(&[Arc<Player>; 2]),
+) -> Round {
+    let world = support::world();
+    // The peers stay open: a player with a closed connection handles no packets.
+    let joined =
+        ["Stays", "Leaves"].map(|name| support::player_with_peer(name, NegotiatedState::default()));
+    let players = [joined[0].0.clone(), joined[1].0.clone()];
+    for player in &players {
+        place_player(player, clicked);
+    }
+    for pos in containers.iter().copied().chain([clicked.down()]) {
+        set(pos, Block::AIR.default_state.id);
+    }
+    clear_ground();
+    set(clicked.down(), Block::HOPPER.default_state.id);
+    prepare(&players);
+    for player in &players {
+        queue_clicks(player, clicked, times);
+    }
+    let entities = containers.iter().copied().chain([clicked.down()]);
+    let entities: Vec<_> = entities
+        .map(|pos| world.get_block_entity(&pos).unwrap())
+        .collect();
+    let hopper = entities.last().unwrap();
+
+    let [stays, leaves] = &players;
+    let start = Barrier::new(4);
+    let save = std::thread::scope(|scope| {
+        for player in &players {
+            let (start, world) = (&start, &world);
+            scope.spawn(move || {
+                start.wait();
+                player.process_inbound_packets(world);
+            });
+        }
+        scope.spawn(|| {
+            start.wait();
+            for _ in 0..40 {
+                hopper.tick(&world);
+            }
+        });
+        let leave = scope.spawn(|| {
+            start.wait();
+            let deadline = Instant::now() + GATE_TIMEOUT;
+            while round.is_multiple_of(2) && leaves.inbound_packets.len() == times {
+                assert!(Instant::now() < deadline, "nobody handles the packets");
+                std::hint::spin_loop();
+            }
+            support::RUNTIME.block_on(leaves.remove(false));
+            let mut save = NbtCompound::new();
+            leaves.inventory().write_nbt(&mut save);
+            save
+        });
+        leave.join().unwrap()
+    });
+    Round {
+        stays: stays.clone(),
+        save,
+        containers: entities
+            .into_iter()
+            .map(|entity| entity.get_inventory().unwrap())
+            .collect(),
+    }
+}
+
+/// Rounds of [`race_of_a_click`]: each one joins two players.
+const CLICK_ROUNDS: u32 = 100;
+
+/// `ShelfBlock.swapHotbar`: a row of three powered shelves swaps with the whole hotbar.
+#[test]
+fn a_hotbar_swap_beside_a_hopper_and_a_leave_keeps_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_700, 150, 8);
+    load_chunk(pos);
+    let row = [0, 1, 2].map(|x| pos.add(x, 0, 0));
+    let items = [&Item::DIAMOND, &Item::EMERALD, &Item::GOLD_INGOT];
+    for part in row {
+        set(part.add(0, 0, 1), Block::REDSTONE_BLOCK.default_state.id);
+    }
+    let mut powered = AcaciaShelfLikeProperties::default(&Block::OAK_SHELF);
+    powered.facing = HorizontalFacing::North;
+    powered.powered = true;
+    let powered = powered.to_state_id(&Block::OAK_SHELF);
+    let mut wrong = Vec::new();
+    for round in 0..CLICK_ROUNDS {
+        let result = race_of_a_click(pos.add(1, 0, 0), &row, 1, round, |players| {
+            for part in row {
+                set(part, powered);
+            }
+            for part in row {
+                let shelf = support::world().get_block_entity(&part).unwrap();
+                let shelf = shelf.get_inventory().unwrap();
+                for slot in 0..shelf.size() {
+                    shelf.set_stack(slot, ItemStack::new(3, items[2]));
+                }
+            }
+            for (player, item) in players.iter().zip(items) {
+                player.inventory().clear();
+                player.inventory().set_selected_slot(0);
+                for slot in 0..9 {
+                    player.inventory().set_stack(slot, ItemStack::new(3, item));
+                }
+            }
+        });
+        let shelves = &result.containers[..row.len()];
+        let gold: u32 = shelves
+            .iter()
+            .map(|shelf| in_container(shelf.as_ref(), items[2]))
+            .sum();
+        assert_eq!(gold, 0, "a swap takes all nine stacks of the row");
+        let counts = items.map(|item| result.count(item));
+        if counts != [27; 3] {
+            wrong.push((round, counts));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(round, [diamonds, emeralds, gold] of 27): {wrong:?}"
+    );
+}
+
+/// `ChiseledBookShelfBlock.addBook` and `removeBook` with an inventory that has no place left.
+#[test]
+fn a_book_moved_beside_a_hopper_and_a_leave_stays_one() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_900, 150, 8);
+    load_chunk(pos);
+    let mut wrong = Vec::new();
+    let mut moved = [0, 0];
+    for round in 0..CLICK_ROUNDS {
+        let is_take = round % 4 < 2;
+        let result = race_of_a_click(pos, &[pos], 1, round, |players| {
+            set(pos, Block::CHISELED_BOOKSHELF.default_state.id);
+            if is_take {
+                let shelf = support::world().get_block_entity(&pos).unwrap();
+                let shelf = shelf.get_inventory().unwrap();
+                for slot in 0..shelf.size() {
+                    shelf.set_stack(slot, ItemStack::new(1, &Item::BOOK));
+                }
+            }
+            for player in players {
+                let hand = if is_take {
+                    ItemStack::new(64, &Item::COBBLESTONE)
+                } else {
+                    ItemStack::new(1, &Item::BOOK)
+                };
+                fill_inventory(player, hand);
+            }
+        });
+        moved[usize::from(is_take)] += if is_take {
+            on_ground(&Item::BOOK)
+        } else {
+            result.in_containers(&Item::BOOK)
+        };
+        let count = result.count(&Item::BOOK);
+        if count != if is_take { 6 } else { 2 } {
+            wrong.push((round, is_take, count));
+        }
+    }
+    assert!(
+        moved.iter().all(|&n| n > 0),
+        "[put, taken] books: {moved:?}"
+    );
+    assert!(wrong.is_empty(), "(round, is a take, books): {wrong:?}");
+}
+
+/// `DecoratedPotBlock.useItemOn` puts one item in the pot for each click.
+#[test]
+fn a_pot_filled_beside_a_hopper_and_a_leave_keeps_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(10_100, 150, 8);
+    load_chunk(pos);
+    let mut wrong = Vec::new();
+    let mut filled = 0;
+    for round in 0..CLICK_ROUNDS {
+        let result = race_of_a_click(pos, &[pos], 3, round, |players| {
+            set(pos, Block::DECORATED_POT.default_state.id);
+            let pot = support::world().get_block_entity(&pos).unwrap();
+            let pot = pot.get_inventory().unwrap();
+            pot.set_stack(0, ItemStack::new(2, &Item::DIAMOND));
+            for player in players {
+                fill_inventory(player, ItemStack::new(3, &Item::DIAMOND));
+            }
+        });
+        filled += u32::from(result.in_containers(&Item::DIAMOND) > 2);
+        let count = result.count(&Item::DIAMOND);
+        if count != 8 {
+            wrong.push((round, count));
+        }
+    }
+    assert!(filled > 0, "no click filled the pot");
+    assert!(wrong.is_empty(), "(round, diamonds of 8): {wrong:?}");
 }

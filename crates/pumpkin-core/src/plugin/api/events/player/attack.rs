@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use super::PlayerEvent;
 use crate::entity::{EntityBase, player::Player};
@@ -13,7 +13,7 @@ use crate::entity::{EntityBase, player::Player};
 /// sweep, as in vanilla. A forced critical hit keeps the sprint knockback and the mace smash.
 /// `vanilla_critical` is `false` for a falling mace hit: Pumpkin's `AttackType::new` makes it a
 /// mace smash, never a critical hit.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CriticalHitEvent {
     pub player: Arc<Player>,
     pub target: Arc<dyn EntityBase>,
@@ -58,7 +58,7 @@ impl PlayerEvent for CriticalHitEvent {
 /// Fires in `Player::attack` after [`CriticalHitEvent`]. `sweeping` is read back, also when a
 /// handler cancels the event.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct SweepAttackEvent {
     pub player: Arc<Player>,
     pub target: Arc<dyn EntityBase>,

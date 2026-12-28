@@ -60,6 +60,13 @@ pub fn toggle_fence_gate(
         fence_gate_props.open = true;
     }
 
+    world.set_block_state_if(
+        block_pos,
+        fence_gate_props.to_state_id(block),
+        BlockFlags::NOTIFY_LISTENERS,
+        |id| id == state,
+    );
+
     world.play_block_sound_expect(
         player,
         get_sound(block, fence_gate_props.open),
@@ -72,18 +79,7 @@ pub fn toggle_fence_gate(
     } else {
         pumpkin_data::game_event::GameEvent::BlockClose
     };
-    world.emit_game_event_by(
-        game_event.name(),
-        block_pos.to_centered_f64(),
-        &player.living_entity.entity,
-    );
-
-    world.set_block_state_if(
-        block_pos,
-        fence_gate_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-        |id| id == state,
-    );
+    world.game_event(Some(player), game_event, block_pos.to_centered_f64());
     fence_gate_props.to_state_id(block)
 }
 

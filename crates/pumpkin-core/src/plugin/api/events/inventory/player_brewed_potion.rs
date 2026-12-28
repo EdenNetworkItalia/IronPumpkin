@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use crate::entity::player::Player;
 
@@ -11,7 +11,7 @@ use crate::entity::player::Player;
 /// `EventHooks.onPlayerBrewedPotion` in `BrewingStandMenu.PotionSlot.onTake`, before the
 /// `BREWED_POTION` advancement trigger. It fires after the player released the lock of its screen
 /// handler, at the end of the click. It has no cancel and no result.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerBrewedPotionEvent {
     pub player: Arc<Player>,
     /// A copy of the potion that the player took. `NeoForge` hands out the live stack; a change to

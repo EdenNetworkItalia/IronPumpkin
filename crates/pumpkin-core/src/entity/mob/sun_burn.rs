@@ -77,6 +77,9 @@ fn burn(mob: &dyn Mob) {
             equipment_break_status(&slot),
             ActorEventID::None,
         );
+        mob.get_mob_entity()
+            .living_entity
+            .note_equipment_mutation(&slot);
     }
 }
 

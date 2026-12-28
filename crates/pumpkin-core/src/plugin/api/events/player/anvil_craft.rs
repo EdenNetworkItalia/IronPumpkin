@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -27,7 +27,7 @@ use crate::entity::player::Player;
 /// stacks fall to the ground. Without a cancel the take is undone, because the player cannot pay
 /// any more: the inputs fall to the ground, there is no output, and the Post does not fire.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct AnvilCraftEventPre {
     pub player: Arc<Player>,
     pub left: ItemStack,
@@ -72,7 +72,7 @@ impl PlayerEvent for AnvilCraftEventPre {
 /// Fires at the end of the take, after the levels are paid, the inputs are used and the anvil
 /// update event of the new inputs fired, outside the screen-handler lock. `left` and `right`
 /// are the inputs before the take; the anvil has the inputs after it.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct AnvilCraftEventPost {
     pub player: Arc<Player>,
     pub left: ItemStack,

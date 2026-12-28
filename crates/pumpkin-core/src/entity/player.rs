@@ -4,6 +4,8 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ironpumpkin;
+#[cfg(test)]
+mod item_use_tests;
 mod live_slot;
 use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;
@@ -27,8 +29,9 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::entity::r#type::self_and_passengers;
+use crate::plugin::api::events::living::ItemDrop;
 use crate::world::has_exactly_one_player_passenger;
-use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
+use crate::world::scoreboard::{BedrockScoreboard, Scoreboard, criteria::ObjectiveCriterion};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
@@ -319,6 +322,7 @@ use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
+use pumpkin_inventory::generic_container_screen_handler::GenericContainerScreenHandler;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -443,6 +447,8 @@ fn read_attach(root_vehicle: &NbtCompound) -> Option<Uuid> {
             | uuid[3] as u32 as u128,
     ))
 }
+
+const DEATH_KEEPS_INVENTORY_KEY: &str = "PumpkinDeathKeepsInventory";
 
 fn write_last_death_location(nbt: &mut NbtCompound, dimension: &ResourceLocation, pos: &BlockPos) {
     let mut death_compound = NbtCompound::new();
@@ -701,6 +707,63 @@ impl PendingTransfer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct ScoreboardPlayerValues {
+    health_and_absorption: f32,
+    food: u8,
+    air: i32,
+    armor: i32,
+    experience: i32,
+    level: i32,
+}
+
+/// The experience of a player at one moment.
+#[derive(Clone, Copy, Default)]
+struct Experience {
+    level: i32,
+    progress: f32,
+    /// The points in the level.
+    points: i32,
+    total: i32,
+}
+
+impl Experience {
+    fn at_level(self, level: i32, keep_progress: bool) -> Self {
+        let mut points = self.points;
+        // Vanilla doesn't seem to recalculate the progress, so only the points are scaled.
+        if keep_progress {
+            let scale = experience::points_in_level(level) as f32
+                / experience::points_in_level(self.level) as f32;
+            points = (points as f32 * scale) as i32;
+        }
+        Self {
+            level,
+            points,
+            ..self
+        }
+    }
+
+    fn with_points(self, added: i32) -> Self {
+        let (level, points) = experience::add_points_to_level(self.level, self.points, added);
+        let is_spent = level == 0
+            && points == 0
+            && i64::from(experience::points_to_level(self.level))
+                + i64::from(self.points)
+                + i64::from(added)
+                < 0;
+        Self {
+            level,
+            progress: experience::progress_in_level(points, level),
+            points,
+            total: if is_spent {
+                0
+            } else {
+                self.total.wrapping_add(added).max(0)
+            },
+        }
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -742,6 +805,7 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
     pub open_container_pos: AtomicCell<Option<BlockPos>>,
+    pub(crate) open_container_vehicle: AtomicCell<Option<Arc<dyn EntityBase>>>,
     /// Sync id and Bedrock equipment slot of an open mount screen.
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
@@ -758,6 +822,7 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
+    scoreboard_values: AtomicCell<Option<ScoreboardPlayerValues>>,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -820,6 +885,9 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    experience_total: AtomicI32,
+    /// One change of the experience at a time, see [`Self::change_experience`].
+    experience_change: std::sync::Mutex<()>,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -838,9 +906,12 @@ pub struct Player {
     leaving: AtomicBool,
     /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
+    /// What the last death keeps, until the respawn. It is saved, so that a player that joins
+    /// again dead neither loses the items that it kept nor keeps the experience that it dropped.
+    pub(crate) death_keeps_inventory: AtomicCell<Option<bool>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
-    pending_beacon_refunds: Mutex<Vec<ItemStack>>,
+    pending_item_refunds: Mutex<Vec<ItemStack>>,
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
@@ -1132,6 +1203,7 @@ impl Player {
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
+            open_container_vehicle: AtomicCell::new(None),
             bedrock_mount_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
@@ -1151,6 +1223,7 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            scoreboard_values: AtomicCell::new(None),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
@@ -1198,6 +1271,8 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            experience_total: AtomicI32::new(0),
+            experience_change: std::sync::Mutex::new(()),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1213,9 +1288,10 @@ impl Player {
             unread: Mutex::default(),
             leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
+            death_keeps_inventory: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
-            pending_beacon_refunds: Mutex::default(),
+            pending_item_refunds: Mutex::default(),
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
@@ -1363,6 +1439,16 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = footer.clone();
         self.try_send_client_packet(&CTabList::new(header, footer));
+    }
+
+    pub(crate) fn apply_use_cooldown(&self, stack: &ItemStack) {
+        if let Some(cooldown) = stack.get_use_cooldown() {
+            let group = cooldown
+                .cooldown_group
+                .clone()
+                .unwrap_or_else(|| stack.item.registry_key.to_string());
+            self.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+        }
     }
 
     pub fn start_cooldown(&self, group: String, duration: i32) {
@@ -1705,7 +1791,7 @@ impl Player {
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
+                Self::award_kill(adv, trigger);
             }
         });
         if let Err(error) = award.await {
@@ -1727,15 +1813,8 @@ impl Player {
         drop(root_vehicle);
         // The action that runs ends first, so the save has all of its steps or none.
         self.action_gate.wait_until_idle().await;
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
+
+        if self.has_open_handled_screen() {
             // A stack of the screen goes to the inventory or to the ground.
             self.world()
                 .saves()
@@ -1751,13 +1830,14 @@ impl Player {
         );
         self.leave_vehicle_on_disconnect().await;
 
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::LeaveGame as i32, 1)),
+        );
         let world = self.world();
-        if world.remove_player(self, fire_event).await.is_none() {
-            // A dimension change can detach the player before disconnect.
+        if world.remove_player(self, fire_event).await.is_none() || !fire_event {
+            // A dimension change can detach the player before disconnect. A join that ended early
+            // is in the tab lists already.
             world.broadcast_player_list_removal(self);
         }
 
@@ -1789,10 +1869,14 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        let cylindrical = {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sender.reset();
-        }
+            self.watched_section.load()
+        };
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
         // Given enough time, all of these chunks will be in memory.
@@ -2052,14 +2136,6 @@ impl Player {
             Some((stack, slot)) => (stack, slot),
             None => (inventory.held_item(), None),
         };
-        if !item_stack.is_empty() && !is_spin_attack {
-            self.increment_stat(
-                statistics::StatisticCategory::Used,
-                item_stack.item.id as i32,
-                1,
-            );
-        }
-
         let base_damage = if is_spin_attack {
             f64::from(self.living_entity.auto_spin_attack_dmg.load())
         } else {
@@ -2220,6 +2296,7 @@ impl Player {
         // Item.hurtEnemy targets the parent, while enchantments still target the hit part.
         let parent = victim_entity.parent_entity();
         let hurt_target = parent.as_deref().unwrap_or(victim.as_ref());
+        self.count_weapon_use(&item_stack, hurt_target);
         let is_mace_smash_living = is_mace_smash && hurt_target.get_living_entity().is_some();
         if is_mace_smash_living {
             let attacker = &self.living_entity.entity;
@@ -2369,6 +2446,21 @@ impl Player {
         if config.swing {}
     }
 
+    /// Vanilla `ItemStack.hurtEnemy`: a hit with a weapon on a living entity counts as a use.
+    pub(crate) fn count_weapon_use(&self, stack: &ItemStack, hurt_target: &dyn EntityBase) {
+        if hurt_target.get_living_entity().is_some()
+            && stack
+                .get_data_component::<pumpkin_data::data_component_impl::WeaponImpl>()
+                .is_some()
+        {
+            self.increment_stat(
+                statistics::StatisticCategory::Used,
+                i32::from(stack.item.id),
+                1,
+            );
+        }
+    }
+
     /// Returns the durability cost for using the held item as a weapon in combat.
     /// Derived from the `Weapon` data component: items without it (e.g. shears, tools
     /// not designed for combat) take no durability damage on attack.
@@ -2499,7 +2591,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true)
+        self.damage_item_stack_internal(stack, amount, true, None)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2528,7 +2620,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false)
+        self.damage_item_stack_internal(stack, amount, false, None)
     }
 
     fn damage_item_stack_internal(
@@ -2536,6 +2628,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
+        inventory_slot: Option<(usize, &ItemStack)>,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2561,7 +2654,11 @@ impl Player {
                     amount,
                 );
             event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
+            if event.cancelled
+                || inventory_slot.is_some_and(|(index, original)| {
+                    !self.inventory.get_slot(index).are_equal(original)
+                })
+            {
                 return DamageResult::Untouched;
             }
             event.damage
@@ -2586,6 +2683,12 @@ impl Player {
                     vehicle_type,
                 },
             );
+            // Vanilla applies damage after the criterion and before the break callback.
+            if let Some((index, original)) = inventory_slot
+                && !self.replace_slot(index, original, stack.clone())
+            {
+                return DamageResult::Untouched;
+            }
         }
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
@@ -2611,8 +2714,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let before = self.inventory.get_slot(slot_index);
-        let mut stack = before.clone();
+        let original = self.inventory.get_slot(slot_index);
+        let mut stack = original.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2620,14 +2723,13 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let result = self.damage_item_stack(&mut stack, amount);
-        let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
-
-        if let Some((result, updated_stack)) = updated {
-            // The player can have moved the item during the damage event.
-            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
-                return false;
-            }
+        let result = self.damage_item_stack_internal(
+            &mut stack,
+            amount,
+            true,
+            Some((slot_index, &original)),
+        );
+        if result != DamageResult::Untouched {
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -2646,8 +2748,10 @@ impl Player {
                     super::equipment_break_status(slot),
                     ActorEventID::None,
                 );
+                self.living_entity.note_equipment_mutation(slot);
             }
 
+            let updated_stack = self.inventory.get_slot(slot_index);
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
                 &ItemStackSerializer::from(updated_stack),
@@ -2939,11 +3043,7 @@ impl Player {
 
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`, and `needsSync` for the
         // others.
         self.send_position_correction();
@@ -3130,11 +3230,7 @@ impl Player {
 
         self.stop_sleeping(!moved_by_handler);
 
-        self.set_stat(
-            statistics::StatisticCategory::Custom,
-            statistics::CustomStatistic::TimeSinceRest as i32,
-            0,
-        );
+        self.reset_custom_stat(statistics::CustomStatistic::TimeSinceRest);
 
         if update_level_list {
             world.update_sleeping_player_list();
@@ -3870,8 +3966,10 @@ impl Player {
         server: &'a Server,
         tick_events: TickEventHandlers,
     ) {
+        use statistics::CustomStatistic;
+
         let _action = self.action_gate.enter();
-        if self.is_leaving() {
+        if self.is_leaving() || self.client.spawn_pending() {
             return;
         }
         crate::plugin::level_events::player_tick_pre(self, tick_events);
@@ -4038,26 +4136,25 @@ impl Player {
             }
         }
 
-        // Statistics updates
-        {
-            let mut stats = self
-                .stats
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
-            stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
-            if !self.living_entity.dead.load(Ordering::Relaxed)
-                && self.living_entity.health.load() > 0.0
-            {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceDeath, 1);
-            }
-            if !self.is_sleeping() {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceRest, 1);
-            }
-            if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
-                stats.increment_custom(statistics::CustomStatistic::SneakTime, 1);
-            }
-        }
+        let ticking_stats = [
+            (CustomStatistic::PlayTime, true),
+            (CustomStatistic::TotalWorldTime, true),
+            (
+                CustomStatistic::TimeSinceDeath,
+                !self.living_entity.is_dead_or_dying(),
+            ),
+            (CustomStatistic::TimeSinceRest, !self.is_sleeping()),
+            (
+                CustomStatistic::SneakTime,
+                self.living_entity.entity.sneaking.load(Ordering::Relaxed),
+            ),
+        ];
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            ticking_stats
+                .into_iter()
+                .filter_map(|(stat, active)| active.then_some((stat as i32, 1))),
+        );
 
         if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
             && *xp > 0
@@ -4287,7 +4384,7 @@ impl Player {
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             if !self.living_entity.is_dead_or_dying()
-                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+                && let Ok(mut pending) = self.pending_item_refunds.try_lock()
             {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
@@ -4309,6 +4406,7 @@ impl Player {
         self.tick_experience();
         self.stop_flying_unless_may_fly();
         self.tick_health();
+        self.tick_scoreboard_criteria(server);
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -4515,10 +4613,10 @@ impl Player {
 
     pub fn jump(&self) {
         crate::plugin::living_events::player_jump(self);
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::Jump, 1);
+        self.record_stat_increments(
+            StatisticCategory::Custom,
+            std::iter::once((statistics::CustomStatistic::Jump as i32, 1)),
+        );
         if self.living_entity.entity.is_sprinting() {
             self.add_exhaustion(0.2);
         } else {
@@ -4615,11 +4713,7 @@ impl Player {
                     self.damage_item_in_slot(&slots[rand::random_range(0..slots.len())], 1);
                 }
             }
-            self.world().emit_game_event_by(
-                pumpkin_data::game_event::GameEvent::ElytraGlide.name(),
-                entity.pos.load(),
-                entity,
-            );
+            entity.emit_own_game_event(self, pumpkin_data::game_event::GameEvent::ElytraGlide);
         }
     }
 
@@ -5041,7 +5135,100 @@ impl Player {
     }
 
     pub fn increment_stat(&self, category: statistics::StatisticCategory, stat: i32, amount: i32) {
-        crate::plugin::stat_events::increment_stat(self, category, stat, amount);
+        let increment = std::iter::once((stat, amount));
+        // The event changes the stored statistic. The scoreboard gets the amount of the award, as
+        // in `ServerPlayer.awardStat`.
+        if crate::plugin::stat_events::increment_stat(self, category, stat, amount) {
+            self.record_score_increments(category, increment);
+        } else {
+            self.record_stat_increments(category, increment);
+        }
+    }
+
+    /// Adds to the scores that count the statistics of `category`.
+    fn record_score_increments(
+        &self,
+        category: StatisticCategory,
+        increments: impl Iterator<Item = (i32, i32)>,
+    ) {
+        let world = self.world();
+        if !Self::tracks_statistics(&world) {
+            return;
+        }
+        let mut scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (stat, amount) in increments {
+            scoreboard.add_criterion_score(
+                &world,
+                self,
+                ObjectiveCriterion::Statistic(category, stat),
+                amount,
+            );
+        }
+    }
+
+    fn record_stat_increments(
+        &self,
+        category: StatisticCategory,
+        increments: impl Iterator<Item = (i32, i32)> + Clone,
+    ) {
+        let world = self.world();
+        let track_scores = Self::tracks_statistics(&world);
+        // Serialize stat awards and resets from different dimensions in the same order.
+        let scoreboard = track_scores.then(|| {
+            world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        {
+            let mut stats = self
+                .stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (stat, amount) in increments.clone() {
+                stats.increment(category, stat, amount);
+            }
+        }
+        let Some(mut scoreboard) = scoreboard else {
+            return;
+        };
+        for (stat, amount) in increments {
+            scoreboard.add_criterion_score(
+                &world,
+                self,
+                ObjectiveCriterion::Statistic(category, stat),
+                amount,
+            );
+        }
+    }
+
+    fn tracks_statistics(world: &World) -> bool {
+        world
+            .server
+            .upgrade()
+            .is_none_or(|server| server.tracked_criteria.statistics.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn reset_custom_stat(&self, stat: statistics::CustomStatistic) {
+        // Handlers of the statistic event run here, before the scoreboard lock.
+        self.set_custom_stat(stat, 0);
+        let world = self.world();
+        if !Self::tracks_statistics(&world) {
+            return;
+        }
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_criterion_score(
+                &world,
+                self,
+                ObjectiveCriterion::Statistic(StatisticCategory::Custom, stat as i32),
+                0,
+            );
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
@@ -5577,15 +5764,7 @@ impl Player {
             return Some(team.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name).cloned()
+        self.get_shared_team()
     }
 
     pub fn get_team_name(&self) -> Option<String> {
@@ -5600,16 +5779,7 @@ impl Player {
             return Some(team.name.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name)
-            .map(|team| team.name.clone())
+        self.get_shared_team_name()
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
@@ -5678,10 +5848,12 @@ impl Player {
     }
 
     pub fn set_experience_progress(&self, progress: f32) {
-        let level = self.get_experience_level();
-        let max_points = experience::points_in_level(level);
-        let points = (progress.clamp(0.0, 1.0) * max_points as f32) as i32;
-        self.set_experience(level, progress, points);
+        self.change_own_experience(|now| Experience {
+            progress,
+            points: (progress.clamp(0.0, 1.0) * experience::points_in_level(now.level) as f32)
+                as i32,
+            ..now
+        });
     }
 
     pub fn set_total_experience(&self, points: i32) {
@@ -5818,17 +5990,23 @@ impl Player {
     }
 
     pub fn unload_watched_chunks(&self, world: &Arc<World>) {
-        let radial_chunks = self.watched_section.load().all_chunks_within();
+        let radial_chunks = {
+            let _sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.watched_section
+                .swap(Cylindrical::new(
+                    Vector2::new(0, 0),
+                    NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
+                ))
+                .all_chunks_within()
+        };
         let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
         for chunk in &chunks_to_clean {
             self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
         world.queue_unload(chunks_to_clean);
-
-        self.watched_section.store(Cylindrical::new(
-            Vector2::new(0, 0),
-            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-        ));
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -6164,6 +6342,7 @@ impl Player {
                 if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
+                let transfer = self.client.java().map(|client| client.world_transfers.token());
                 new_world.players.rcu(|current_list| {
                     let mut new_list = (**current_list).clone();
                     new_list.push(player.clone());
@@ -6225,7 +6404,12 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                            // Keep membership changes synchronous while the join can be cancelled.
+                            if self.client.spawn_pending() {
+                                java.try_enqueue_packet(data);
+                            } else {
+                                java.send_packet_now(data).await;
+                            }
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
@@ -6258,6 +6442,7 @@ impl Player {
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
+                drop(transfer);
 
                 self.send_abilities_update();
 
@@ -6943,6 +7128,9 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        if self.client.spawn_pending() {
+            return false;
+        }
         if self
             .abilities
             .lock()
@@ -7104,6 +7292,77 @@ impl Player {
             self.last_food_saturation
                 .store(saturation == 0.0, Ordering::Relaxed);
             self.send_health();
+        }
+    }
+
+    fn tick_scoreboard_criteria(&self, server: &Server) {
+        let current = ScoreboardPlayerValues {
+            health_and_absorption: self.living_entity.health.load()
+                + self.living_entity.get_absorption(),
+            food: self.hunger_manager.level.load(),
+            air: self.breath_manager.air_supply.load(Ordering::Relaxed),
+            armor: self
+                .living_entity
+                .get_attribute_value(&Attributes::ARMOR)
+                .floor() as i32,
+            experience: self.experience_total.load(Ordering::Relaxed),
+            level: self.get_experience_level(),
+        };
+        let previous = self.scoreboard_values.swap(Some(current));
+        if previous == Some(current)
+            || !server
+                .tracked_criteria
+                .player_values
+                .load(Ordering::Acquire)
+        {
+            return;
+        }
+        let world = self.world();
+        let mut board = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut update = |criterion, value, changed| {
+            if changed {
+                board.set_criterion_score(&world, self, criterion, value);
+            }
+        };
+        update(
+            ObjectiveCriterion::Health,
+            current.health_and_absorption.ceil() as i32,
+            previous.is_none_or(|old| old.health_and_absorption != current.health_and_absorption),
+        );
+        update(
+            ObjectiveCriterion::Food,
+            i32::from(current.food),
+            previous.is_none_or(|old| old.food != current.food),
+        );
+        update(
+            ObjectiveCriterion::Air,
+            current.air,
+            previous.is_none_or(|old| old.air != current.air),
+        );
+        update(
+            ObjectiveCriterion::Armor,
+            current.armor,
+            previous.is_none_or(|old| old.armor != current.armor),
+        );
+        update(
+            ObjectiveCriterion::Experience,
+            (current.experience as f32).ceil() as i32,
+            previous.is_none_or(|old| old.experience != current.experience),
+        );
+        update(
+            ObjectiveCriterion::Level,
+            (current.level as f32).ceil() as i32,
+            previous.is_none_or(|old| old.level != current.level),
+        );
+    }
+
+    pub(crate) fn reset_scoreboard_values_on_respawn(&self, keep_experience: bool) {
+        self.scoreboard_values.store(None);
+        if !keep_experience {
+            self.experience_total.store(0, Ordering::Relaxed);
         }
     }
 
@@ -7437,9 +7696,23 @@ impl Player {
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
     ) -> bool {
+        let keep_inventory = self.world().level_info.load().game_rules.keep_inventory;
+        self.handle_killed_keeping(death_msg, keep_inventory, source)
+    }
+
+    /// [`Self::handle_killed`] with the `keep_inventory` of `PlayerDeathEvent`.
+    pub(crate) fn handle_killed_keeping(
+        &self,
+        death_msg: &TextComponent,
+        keep_inventory: bool,
+        source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
+    ) -> bool {
         // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
         // for the main slots and every equipment slot.
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
+        let spectator = self.is_spectator();
+        let keep_inventory = keep_inventory || spectator;
+        // Before the stacks leave the inventory: a save from then on has the decision with them.
+        self.death_keeps_inventory.store(Some(keep_inventory));
         let inventory = self.inventory();
         let stacks = if keep_inventory {
             inventory.main_to_change().map(|_| Vec::new())
@@ -7455,7 +7728,6 @@ impl Player {
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
         );
         crate::entity::mob::neutral::tell_neutral_mobs_player_died(self, &self.world());
-        let block_pos = self.position().to_block_pos();
         // Vanilla `ServerPlayer` records the containing (floored) block
         // position on death for the recovery compass.
         *self
@@ -7468,27 +7740,14 @@ impl Player {
 
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
-        let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
-        let mut held_drops = Vec::new();
-        if !keep_inventory {
-            crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
-                for stack in stacks {
-                    if stack.is_empty() || prevents_equipment_drop(&stack) {
-                        continue;
-                    }
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
-                }
-            });
-        }
+        // A spectator runs no `dropAllDeathLoot`.
+        let holds_drops =
+            !spectator && crate::plugin::living_events::listens_to_drops(&self.living_entity);
+        let drops: Vec<_> = stacks
+            .into_iter()
+            .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
+            .map(|stack| self.death_drop(stack))
+            .collect();
         if holds_drops {
             let recently_hit = self
                 .living_entity
@@ -7498,9 +7757,12 @@ impl Player {
             crate::plugin::living_events::living_drops(
                 &self.living_entity,
                 source,
-                held_drops,
+                drops,
                 recently_hit,
             );
+        } else {
+            self.world()
+                .spawn_item_drops_with_delay(drops, ItemEntity::DROPPED_PICKUP_DELAY);
         }
 
         // Reset air supply & drowning ticks on death
@@ -7513,6 +7775,19 @@ impl Player {
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
         true
+    }
+
+    /// Vanilla `LivingEntity.createItemStackToDrop(stack, true, false)`.
+    fn death_drop(&self, stack: ItemStack) -> ItemDrop {
+        let entity = &self.living_entity.entity;
+        let power = f64::from(rand::random::<f32>()) * 0.5;
+        let direction = rand::random::<f64>() * TAU;
+        ItemDrop {
+            stack,
+            position: entity.pos.load() + Vector3::new(0.0, entity.get_eye_height() - 0.3, 0.0),
+            velocity: Vector3::new(-direction.sin() * power, 0.2, direction.cos() * power),
+            extended_lifetime: false,
+        }
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -7568,6 +7843,7 @@ impl Player {
         // Stop elytra flight and reset sneaking when switching to spectator mode
         if gamemode == GameMode::Spectator {
             self.release_shoulders();
+            self.living_entity.clear_active_hand();
             let entity = self.get_entity();
             if let Some(vehicle) = entity.get_vehicle() {
                 vehicle.get_entity().remove_passenger(entity.entity_id);
@@ -7794,12 +8070,12 @@ impl Player {
         }
     }
 
-    /// Whether the leave goes on beside a death that has not dropped the items.
+    /// Whether the leave goes on beside a death that has not dropped the items and the experience.
     pub(crate) fn dies_with_items(&self) -> bool {
         let gate = &self.action_gate;
         (self.keeps_items.load(Ordering::SeqCst) || gate.has_left() && gate.is_running())
             && self.living_entity.health.load() <= 0.0
-            && !self.inventory.is_empty()
+            && !self.inventory.has_dropped()
     }
 
     /// Whether the player is on its way out of the server, so its save can already be done.
@@ -7871,13 +8147,18 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        ItemEntity::new_with_velocity(entity, item_stack, velocity, 40)
+        ItemEntity::new_with_velocity(
+            entity,
+            item_stack,
+            velocity,
+            ItemEntity::DROPPED_PICKUP_DELAY,
+        )
     }
 
-    fn refund_beacon_payment(&self, mut payment: ItemStack) {
-        let item = self.create_dropped_item(payment.clone());
+    pub(crate) fn drop_or_refund(&self, mut stack: ItemStack) {
+        let item = self.create_dropped_item(stack.clone());
         let world = self.world();
-        if world.fire_item_spawn_event(item.get_entity(), &payment)
+        if world.fire_item_spawn_event(item.get_entity(), &stack)
             && world.spawn_entity(Arc::new(item))
         {
             return;
@@ -7885,13 +8166,13 @@ impl Player {
 
         // Respawn can clear the inventory again before restoring health.
         if !self.living_entity.is_dead_or_dying() {
-            self.inventory.insert_stack_anywhere(&mut payment);
+            self.inventory.insert_stack_anywhere(&mut stack);
         }
-        if !payment.is_empty() {
-            self.pending_beacon_refunds
+        if !stack.is_empty() {
+            self.pending_item_refunds
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(payment);
+                .push(stack);
         }
     }
 
@@ -8151,9 +8432,10 @@ impl Player {
                         let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
                         let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
 
-                        let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+                        let yaw = f64::from(self.living_entity.entity.yaw.load());
+                        let icon_direction = ((if yaw < 0.0 { yaw - 8.0 } else { yaw + 8.0 } * 16.0
+                            / 360.0) as i32)
+                            .rem_euclid(16) as i8;
 
                         let decoration_type = if (-63.0..=63.0).contains(&fx)
                             && (-63.0..=63.0).contains(&fz)
@@ -8213,57 +8495,68 @@ impl Player {
 
     /// Sets the player's experience level and notifies the client.
     pub fn set_experience(&self, level: i32, progress: f32, points: i32) {
-        self.set_experience_for(level, progress, points, || {
+        self.change_own_experience(|now| Experience {
+            level,
+            progress,
+            points,
+            ..now
+        });
+    }
+
+    fn change_own_experience(&self, change: impl Fn(Experience) -> Experience) {
+        self.change_experience(change, || {
             self.world().get_player_by_uuid(self.gameprofile.id)
         });
     }
 
-    fn set_experience_for(
+    fn experience(&self) -> Experience {
+        Experience {
+            level: self.experience_level.load(Ordering::Relaxed),
+            progress: self.experience_progress.load(),
+            points: self.experience_points.load(Ordering::Relaxed),
+            total: self.experience_total.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Gives the player what `change` makes of its experience, in one step. The event of a new level
+    /// fires before, as in `NeoForge`, so `change` runs again on what its handlers and other threads
+    /// left: else experience that they spend comes back.
+    fn change_experience(
         &self,
-        level: i32,
-        progress: f32,
-        points: i32,
+        change: impl Fn(Experience) -> Experience,
         player: impl FnOnce() -> Option<Arc<Self>>,
     ) {
-        let old_level = self.experience_level.load(Ordering::Relaxed);
-        if old_level != level
+        let old = self.experience();
+        let level = change(old).level;
+        if old.level != level
             && let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = player()
         {
             let event = crate::plugin::api::events::player::player_level_change::PlayerLevelChangeEvent::new(
                 player_arc,
-                old_level,
+                old.level,
                 level,
             );
             server.plugin_manager.fire_blocking(&server, event);
         }
-        // TODO: These should be atomic together, not isolated; make a struct containing these. can cause ABA issues
-        self.experience_level.store(level, Ordering::Relaxed);
-        self.experience_progress.store(progress.clamp(0.0, 1.0));
-        self.experience_points.store(points, Ordering::Relaxed);
+        {
+            let _change = self
+                .experience_change
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let new = change(self.experience());
+            self.experience_level.store(new.level, Ordering::Relaxed);
+            self.experience_progress.store(new.progress.clamp(0.0, 1.0));
+            self.experience_points.store(new.points, Ordering::Relaxed);
+            self.experience_total.store(new.total, Ordering::Relaxed);
+        }
         self.last_sent_xp.store(-1, Ordering::Relaxed);
         self.tick_experience();
     }
 
     /// Sets the player's experience level directly.
     pub fn set_experience_level(&self, new_level: i32, keep_progress: bool) {
-        let progress = self.experience_progress.load();
-        let mut points = self.experience_points.load(Ordering::Relaxed);
-
-        // If `keep_progress` is `true` then calculate the number of points needed to keep the same progress scaled.
-        if keep_progress {
-            // Get our current level
-            let current_level = self.experience_level.load(Ordering::Relaxed);
-            let current_max_points = experience::points_in_level(current_level);
-            // Calculate the max value for the new level
-            let new_max_points = experience::points_in_level(new_level);
-            // Calculate the scaling factor
-            let scale = new_max_points as f32 / current_max_points as f32;
-            // Scale the points (Vanilla doesn't seem to recalculate progress so we won't)
-            points = (points as f32 * scale) as i32;
-        }
-
-        self.set_experience(new_level, progress, points);
+        self.change_own_experience(|now| now.at_level(new_level, keep_progress));
     }
 
     pub fn add_effect(&self, effect: Effect) -> bool {
@@ -8382,14 +8675,15 @@ impl Player {
 
     /// Add experience levels to the player.
     pub fn add_experience_levels(&self, added_levels: i32) {
-        let current_level = self.experience_level.load(Ordering::Relaxed);
-        // Vanilla uses IntMath.saturatedAdd here and resets everything when the level goes negative.
-        let new_level = current_level.saturating_add(added_levels);
-        if new_level < 0 {
-            self.set_experience(0, 0.0, 0);
-        } else {
-            self.set_experience_level(new_level, true);
-        }
+        self.change_own_experience(|now| {
+            // Vanilla uses IntMath.saturatedAdd here and resets everything when the level goes negative.
+            let new_level = now.level.saturating_add(added_levels);
+            if new_level < 0 {
+                Experience::default()
+            } else {
+                now.at_level(new_level, true)
+            }
+        });
     }
 
     /// Set the player's experience points directly. Returns `true` if successful.
@@ -8407,8 +8701,17 @@ impl Player {
             return false;
         }
 
-        let progress = new_points as f32 / max_points as f32;
-        self.set_experience(current_level, progress, new_points);
+        self.change_own_experience(|now| {
+            let max_points = experience::points_in_level(now.level);
+            if new_points > max_points {
+                return now;
+            }
+            Experience {
+                progress: new_points as f32 / max_points as f32,
+                points: new_points,
+                ..now
+            }
+        });
         true
     }
 
@@ -8421,15 +8724,8 @@ impl Player {
             added_points = event.amount;
         }
 
-        let current_level = self.experience_level.load(Ordering::Relaxed);
-        let current_points = self.experience_points.load(Ordering::Relaxed);
-
-        let (new_level, new_points) =
-            experience::add_points_to_level(current_level, current_points, added_points);
-        let progress = experience::progress_in_level(new_points, new_level);
-
         // A pending advancement can finish after this player has left the world.
-        self.set_experience_for(new_level, progress, new_points, || Some(self.clone()));
+        self.change_experience(|now| now.with_points(added_points), || Some(self.clone()));
     }
 
     /// Vanilla `ExperienceOrb.repairPlayerItems`: repairs a random damaged mending item of the
@@ -8564,24 +8860,6 @@ impl Player {
         self.on_handled_screen_closed();
     }
 
-    /// Closes the open screen, unless it is the own screen of the player. A screen that another one
-    /// replaces without a close keeps its items.
-    fn close_container_screen(&self) {
-        let current = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let is_container = !current
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>();
-        if is_container {
-            self.close_handled_screen();
-        }
-    }
-
     pub fn on_handled_screen_closed(&self) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -8589,21 +8867,26 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let (window_type, payment) = {
-            // The close of a container emits a game event, and its handlers must not run under
-            // the screen handler lock.
+        let vehicle = self.open_container_vehicle.take();
+        let (window_type, payment, viewer, items) = {
+            // The close code of a menu can emit a sound or a game event, and its handlers must not
+            // run under the screen handler lock.
             let _fires = crate::world::fire_deferral::FireDeferral::start();
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
-            handler.on_closed(self);
+            let viewer = handler
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::take_viewer);
+            let items = handler.on_closed(self);
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
                 .map(BeaconScreenHandler::take_payment)
                 .filter(|stack| !stack.is_empty());
-            (wt, payment)
+            (wt, payment, viewer, items)
         };
 
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
@@ -8629,13 +8912,28 @@ impl Player {
             }
         }
 
+        // The items of the screen are back before a handler of the close events runs: it can kill
+        // or move the player.
+        self.return_screen_items(items);
+
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
-            self.refund_beacon_payment(payment);
+            self.drop_or_refund(payment);
+        }
+
+        let world = self.living_entity.entity.world.load();
+        if let Some(inventory) = viewer {
+            crate::block::viewer::change_viewers(self, inventory.as_ref(), false);
+        }
+        if let Some(vehicle) = vehicle {
+            vehicle.get_entity().world.load().game_event(
+                Some(self),
+                pumpkin_data::game_event::GameEvent::ContainerClose,
+                vehicle.get_entity().pos.load(),
+            );
         }
 
         // Last, because a handler can open a screen, which stays open then.
-        let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -8688,6 +8986,42 @@ impl Player {
         }
     }
 
+    pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
+        for item in items {
+            self.inventory.offer_or_drop_stack(item, self);
+        }
+    }
+
+    fn close_unopened_screen(&self, handler: &SharedScreenHandler) {
+        let items = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+        self.return_screen_items(items);
+    }
+
+    /// Closes the open screen, unless it is the own screen of the player: a screen that another
+    /// one replaces without a close keeps its items. `false` when a close handler opened another
+    /// screen, which stays.
+    fn close_previous_screen(&self) -> bool {
+        if !self.has_open_handled_screen() {
+            return true;
+        }
+        self.close_handled_screen();
+        !self.has_open_handled_screen()
+    }
+
+    fn has_open_handled_screen(&self) -> bool {
+        !self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>()
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -8716,7 +9050,9 @@ impl Player {
             return None;
         }
 
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return None;
+        }
 
         let world = self.world();
 
@@ -8728,11 +9064,12 @@ impl Player {
             self,
         ) {
             let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
+                let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
+                    drop(screen_handler_temp);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 };
                 (screen_handler_temp.sync_id(), window_type)
@@ -8750,14 +9087,14 @@ impl Player {
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
+                    self.close_unopened_screen(&screen_handler);
                     return None;
                 }
                 // A handler can open a screen of its own.
-                self.close_container_screen();
+                if !self.close_previous_screen() {
+                    self.close_unopened_screen(&screen_handler);
+                    return None;
+                }
             }
 
             let java_packet =
@@ -8775,12 +9112,22 @@ impl Player {
 
             self.try_enqueue_packet_editioned(&java_packet, &bedrock_packet);
 
+            let viewer = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_any_mut()
+                .downcast_mut::<GenericContainerScreenHandler>()
+                .and_then(GenericContainerScreenHandler::register_viewer);
             self.on_screen_handler_opened(&screen_handler);
             *self
                 .current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
             self.open_container_pos.store(block_pos);
+            if let Some(inventory) = viewer {
+                screen_handler_factory.on_opened();
+                crate::block::viewer::change_viewers(self, inventory.as_ref(), true);
+            }
             Some(self.screen_handler_sync_id.load(Ordering::Relaxed))
         } else {
             if self.is_spectator() {
@@ -8851,7 +9198,9 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return false;
+        }
 
         let world = self.world();
         if let Some(server) = world.server.upgrade()
@@ -8869,7 +9218,9 @@ impl Player {
                 return false;
             }
             // A handler can open a screen of its own.
-            self.close_container_screen();
+            if !self.close_previous_screen() {
+                return false;
+            }
         }
 
         self.increment_screen_handler_sync_id();
@@ -8909,7 +9260,9 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        self.close_container_screen();
+        if !self.close_previous_screen() {
+            return;
+        }
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -9278,7 +9631,7 @@ impl Player {
         // that leaves is saved already.
         if self.is_leaving()
             || i32::from(screen_handler.sync_id()) != packet.sync_id.0
-            || screen_handler.get_behaviour().closed
+            || screen_handler.get_behaviour().is_closed()
             || !screen_handler.can_use(self.as_ref())
         {
             return;
@@ -10074,15 +10427,19 @@ impl EntityBase for Player {
 
     fn is_pushable(&self) -> bool {
         // Creative players get pushed too.
-        !self.is_spectator() && self.living_entity.can_be_pushed(self.on_climbable())
+        !self.client.spawn_pending()
+            && !self.is_spectator()
+            && self.living_entity.can_be_pushed(self.on_climbable())
     }
 
     fn get_name(&self) -> TextComponent {
-        //TODO: team color
         TextComponent::text(self.gameprofile.name.clone())
     }
 
-    fn get_display_name(&self) -> TextComponent {
+    fn get_display_name_with_team(
+        &self,
+        team: Option<&crate::world::scoreboard::Team>,
+    ) -> TextComponent {
         if let Some(display_name) = self
             .display_name
             .lock()
@@ -10091,15 +10448,16 @@ impl EntityBase for Player {
         {
             return display_name.clone();
         }
-        let name = crate::plugin::player_events::name_format(self, self.get_name());
-        let name_clone = name.clone();
+        let raw_name = self.get_name();
+        let name = crate::plugin::player_events::name_format(self, raw_name.clone());
+        let name = crate::world::scoreboard::Team::format_member_name(team, name);
         let mut name = name.click_event(ClickEvent::SuggestCommand {
             command: format!("/tell {} ", self.gameprofile.name.clone()).into(),
         });
         name = name.hover_event(HoverEvent::show_entity(
             self.living_entity.entity.entity_uuid.to_string(),
             self.living_entity.entity.entity_type.resource_name.into(),
-            Some(name_clone),
+            Some(raw_name),
         ));
         name.insertion(self.gameprofile.name.clone())
     }
@@ -10128,11 +10486,12 @@ impl EntityBase for Player {
         self.write_shoulders(nbt);
         nbt.put_int("DataVersion", DATA_VERSION);
         let refunds = self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.inventory.write_nbt(nbt);
         if !refunds.is_empty() {
+            // Keep the original key so existing beacon refunds survive upgrades.
             nbt.put(
                 "PumpkinBeaconRefunds",
                 NbtTag::List(
@@ -10152,11 +10511,16 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
-        nbt.put_float("XpP", self.experience_progress.load());
-        nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        let experience = {
+            let _change = self
+                .experience_change
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.experience()
+        };
+        nbt.put_float("XpP", experience.progress);
+        nbt.put_int("XpLevel", experience.level);
+        nbt.put_int("XpTotal", experience.total);
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -10249,6 +10613,10 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
+        if let Some(keeps) = self.death_keeps_inventory.load() {
+            nbt.put_bool(DEATH_KEEPS_INVENTORY_KEY, keeps);
+        }
+
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10260,7 +10628,7 @@ impl EntityBase for Player {
         self.read_shoulders(nbt);
         self.inventory.read_nbt_non_mut(nbt);
         *self
-            .pending_beacon_refunds
+            .pending_item_refunds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
             .get_list("PumpkinBeaconRefunds")
@@ -10276,6 +10644,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.experience_total.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);
@@ -10284,7 +10653,7 @@ impl EntityBase for Player {
             self.experience_points.store(points, Ordering::Relaxed);
         } else {
             let (level, points) = experience::total_to_level_and_points(total_exp);
-            let progress = experience::progress_in_level(level, points);
+            let progress = experience::progress_in_level(points, level);
             self.experience_level.store(level, Ordering::Relaxed);
             self.experience_progress.store(progress);
             self.experience_points.store(points, Ordering::Relaxed);
@@ -10446,6 +10815,11 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
+        // A leave can cut a death short: the file of a living player can have its decision.
+        self.death_keeps_inventory.store(
+            nbt.get_bool(DEATH_KEEPS_INVENTORY_KEY)
+                .filter(|_| self.living_entity.health.load() <= 0.0),
+        );
         let root_vehicle = nbt.get_compound("RootVehicle");
         let ride = root_vehicle.filter(|root_vehicle| root_vehicle.has("Entity"));
         self.root_vehicle_uuid.store(match ride {
@@ -10464,7 +10838,14 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
-        // vanilla: min(level * 7, 100)
+        // `Player.getBaseExperienceReward`
+        let keeps_inventory = self
+            .death_keeps_inventory
+            .load()
+            .unwrap_or_else(|| self.world().level_info.load().game_rules.keep_inventory);
+        if self.is_spectator() || keeps_inventory {
+            return 0;
+        }
         let level = self.experience_level.load(Ordering::Relaxed);
         level.saturating_mul(7).clamp(0, 100) as u32
     }
@@ -10798,11 +11179,8 @@ impl LastSeenMessagesValidator {
         let mut last_seen_entries = Vec::new();
 
         for i in 0..self.last_seen_count {
-            let is_acknowledged = if i / 8 < acknowledged.len() {
-                (acknowledged[i / 8] & (1 << (i % 8))) != 0
-            } else {
-                false
-            };
+            let is_acknowledged =
+                i / 8 < acknowledged.len() && (acknowledged[i / 8] & (1 << (i % 8))) != 0;
 
             let message = self.tracked_messages.get(i).cloned().flatten();
             if is_acknowledged {
@@ -11518,6 +11896,7 @@ mod tests {
         Player, attach_only_root_vehicle, bedrock_container_slot, bedrock_container_type,
         read_attach, read_last_death_location, write_last_death_location,
     };
+    use crate::test_support::TestServer;
     use crate::{
         data::VanillaData,
         net::{
@@ -11556,6 +11935,66 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn screen_handler_spills_cursor_after_unlocking() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::{
+            entity::ai::test_support, plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        };
+        use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        struct CheckLocks(std::sync::Weak<Player>, AtomicBool);
+        impl EventRwHandler<EntitySpawnEvent> for CheckLocks {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                if let Some(player) = self.0.upgrade() {
+                    let handler = player.player_screen_handler.try_lock().unwrap();
+                    assert!(
+                        handler
+                            .get_behaviour()
+                            .cursor_stack
+                            .try_lock()
+                            .unwrap()
+                            .is_empty()
+                    );
+                    assert!(!self.1.swap(true, Ordering::Relaxed));
+                }
+                event.cancelled = true;
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cursor")?;
+        player
+            .inventory()
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::STONE));
+        *player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap() = ItemStack::new(1, &Item::EMERALD);
+        let listener = Arc::new(CheckLocks(Arc::downgrade(&player), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+        player.on_handled_screen_closed();
+        assert!(listener.1.load(Ordering::Relaxed));
+        player.on_handled_screen_closed();
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
@@ -11846,14 +12285,16 @@ mod tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
-        let server = Server::new(
-            basic,
-            advanced,
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            vec![],
-        )
-        .await?;
+        let server = TestServer::configured(
+            directory,
+            Server::new(
+                basic,
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                vec![],
+            ),
+        )?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(8192);
         let (read, write) = tokio::io::split(transport);
@@ -11871,12 +12312,9 @@ mod tests {
             properties: ArcSwap::from_pointee(vec![]),
             profile_actions: None,
         };
-        let mut client = JavaClient::from_pending(
-            pending,
-            profile.clone(),
-            PlayerConfig::default(),
-            crate::net::java::neoforge::NegotiatedState::default(),
-        );
+        let state = crate::net::java::neoforge::NegotiatedState::default();
+        let mut client =
+            JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default(), state);
         client.connection_state.store(ConnectionState::Play);
         client.start_outgoing_packet_task();
         let player = Arc::new(Player::new(

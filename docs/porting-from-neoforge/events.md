@@ -257,6 +257,12 @@ async fn on_lookup_done(
 
 A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches, a data pack function and a data pack change run between two ticks. When a handler or a command of the plugin makes the call, they run at once, as a part of the tick that waits for it.
 
+A task of a Wasm plugin that still moves an item follows these rules, because a hopper or a player can take the item between two calls:
+
+- Take the item with the function that removes and returns the stack: `remove-stack` of a container or `remove-item` of an inventory. Do not write back a stack that the task read before.
+- `set-block-entity-nbt` returns an error when an item moved since the same guest call read the data with `get-block-entity-nbt`. Read the data again, then repeat the change.
+- An item entity has no function that removes and returns its stack. Take it in an event handler.
+
 A save never runs inside a tick, a handler or a command, because an item can be between two places there. `Server::save_all` from such a place returns an error at once, and the save runs at the end of the tick.
 
 `Server::unload_world` from a tick, a handler or a closure of `run_between_ticks` returns an error at once too, and the world stays open. To close a world from a handler, start a task that calls `unload_world`, and do not wait for this task in the handler. Move the players out of the world first.
@@ -293,7 +299,7 @@ No event of the table fires under the screen-handler lock. The anvil, grindstone
 
 The contract of `StatAwardEvent`: `value` is the new total, and the server stores it in the statistic that `category` and `stat` name. `amount` is the change, that is the new total minus the total before the event. A handler that changes only `amount` has no effect, because `value` wins. To change the result, set `value`.
 
-`mapping-table.md` of the change folder (see the [index](./index.md)) lists the Pumpkin event for every other NeoForge event, with a status. The living entity events are in [the living section](#the-living-entity-events). The entity, mob and spawn events are in [their section](#the-entity-mob-and-spawn-events).
+[`mapping-table.md`](../neoforge-inventory/mapping-table.md) lists the Pumpkin event for every other NeoForge event, with a status. The living entity events are in [the living section](#the-living-entity-events). The entity, mob and spawn events are in [their section](#the-entity-mob-and-spawn-events).
 
 ## The item, enchantment and brewing events
 
@@ -359,7 +365,7 @@ The packages `event.level`, `event.level.block` and `event.tick` map to Pumpkin 
 | `LevelEvent.CreateSpawnPosition` | `level::LevelEventCreateSpawnPosition` | Fires once, at the first start of a world, for the overworld after its `WorldLoadEvent` and before the vanilla spawn search. Set the spawn in `world.level_info` and cancel the event to keep it. Without a cancel, the search replaces the spawn X and Z. Only a native mod gets it: the Wasm plugins load after the worlds. |
 | `EntityTickEvent.Pre` and `Post`, `PlayerTickEvent.Pre` and `Post` | `level::EntityTickEventPre`, `EntityTickEventPost`, `PlayerTickEventPre`, `PlayerTickEventPost` | Fire for each entity and player in each tick, in parallel. A cancel of `EntityTickEventPre` skips the tick and `EntityTickEventPost`, but not the despawn check of a mob: it runs before the event, as in NeoForge. A player fires the player tick events only. The server ticks every player before the other entities of the world; vanilla ticks a player in the entity list and runs `doTick` after all levels. Keep these handlers short. |
 
-v0.2 Wasm plugins get these events, `UseItemOnBlockEvent` and the new fields of `PlayerInteractEvent` through the same dispatch as native mods. The WIT records are in `event.wit` and `neoforge-events.wit` of `crates/pumpkin-plugin-wit/v0.2`, with block states as state ids. A v0.2 handler of a `neoforge-events.wit` event writes back only the fields that NeoForge can set. The merged Pumpkin events of `event.wit` keep their upstream write-back of the old fields, such as the block and the position, and keep the new fields that NeoForge cannot set. A new entry in `spawns` names its entity type. An entry with an unknown type, a minimum count below 1, a maximum below the minimum or a maximum above the mob cap of the category is dropped. A Wasm listener of a tick event costs a guest call per entity or player and tick, about 9.3 µs each for one caller. The entities tick in parallel and queue on the one store of the plugin. Keep Wasm tick handlers for small worlds, or port the logic to a native mod.
+v0.2 Wasm plugins get these events, `UseItemOnBlockEvent` and the new fields of `PlayerInteractEvent` through the same dispatch as native mods. The WIT records are in `event.wit` and `neoforge-events.wit` of `crates/pumpkin-plugin-wit/v0.2`, with block states as state ids. A v0.2 handler of a `neoforge-events.wit` event writes back only the fields that NeoForge can set. The Pumpkin events of `event.wit` keep their upstream write-back, such as the block and the position. The data that IronPumpkin adds to five of them is in the `details` functions of `neoforge-events.wit`. A new entry in `spawns` names its entity type. An entry with an unknown type, a minimum count below 1, a maximum below the minimum or a maximum above the mob cap of the category is dropped. A Wasm listener of a tick event costs a guest call per entity or player and tick, about 9.3 µs each for one caller. The entities tick in parallel and queue on the one store of the plugin. Keep Wasm tick handlers for small worlds, or port the logic to a native mod.
 
 These rows stay planned: `ChunkDataEvent.Load` and `Save` (the chunk I/O runs in `pumpkin-world`), `AlterGroundEvent` and `ChunkTicketLevelUpdatedEvent` (engine extension points of M5). The mapping table gives the reasons.
 
@@ -578,6 +584,59 @@ fn on_hit_block(world: &Arc<World>, laser: &dyn EntityBase, pos: BlockPos) {
 The table "Mutators and their events" of `design.md` in the change folder lists every method and its event.
 
 ---
+
+## Wasm plugins and the NeoForge events
+
+The events that IronPumpkin adds for NeoForge are in their own WIT interface, `neoforge-events`
+(`crates/pumpkin-plugin-wit/v0.2/neoforge-events.wit`). The Pumpkin events stay in `event` with the
+contract of upstream, so a plugin that you build with the upstream SDK loads on IronPumpkin.
+
+Register a handler by the name of the event, and read its data with the function of the event:
+
+```wit
+register-event: func(context: borrow<context>, handler-id: u32, name: string, event-priority: event-priority, blocking: bool) -> result<_, string>;
+get-living-drops: func(event: borrow<event>) -> result<living-drops-event-data>;
+set-living-drops: func(event: borrow<event>, data: living-drops-event-data) -> result;
+```
+
+`handle-event` receives the event under your handler ID, as for a Pumpkin event. `register-event`
+returns an error for a name that the server does not know. The comment above each `get` function gives
+the name.
+
+The Rust SDK (`pumpkin-plugin-api`) has the same events in `events::neoforge`:
+
+```rust
+struct KeepDrops;
+
+impl NeoForgeEventHandler<LivingDropsEventData> for KeepDrops {
+    async fn handle(&self, _server: Server, event: NeoForgeEventRef<'_, LivingDropsEventData>) {
+        let _ = event.update(|drops| drops.cancelled = true);
+    }
+}
+
+context.register_neoforge_event_handler::<LivingDropsEventData, _>(KeepDrops, EventPriority::Normal, true)?;
+```
+
+### Rebuild a plugin that used the events before
+
+A plugin that was built against an IronPumpkin SDK with these events in `event-type` does not load:
+the server refuses it with `expected enum of 285 names`. Change the source and build it once more:
+
+1. Update the SDK, or copy the WIT folder again.
+2. Replace `context.register-event(id, event-type::living-drops, ...)` with
+   `neoforge-events.register-event(context, id, "LivingDropsEvent", ...)`.
+3. Replace `event.get-living-drops()` with `neoforge-events.get-living-drops(event)`, and each `set` the
+   same way. The records keep their names and fields.
+4. The records `block-break-event`, `block-place-event`, `block-multi-place-event`, `chunk-load-event` and
+   `player-interact-event` have the upstream fields again. Read the other fields with
+   `get-block-break-details`, `get-block-place-details`, `get-block-multi-place-details`,
+   `get-chunk-load-details` and `get-player-interact-details`. `set-player-interact-details` writes
+   `use-block`, `use-item` and `cancellation-result`.
+5. The records `s-client-information-play` and `config-s-client-information-config` have no
+   `particle-status`. Use `ClientInformationUpdatedEvent`.
+
+After this rebuild, a new event of IronPumpkin does not affect the plugin: a published record or enum
+of `neoforge-events` never changes, and new data comes with a new function.
 
 ## Do and don't
 

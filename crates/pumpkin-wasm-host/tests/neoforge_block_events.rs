@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use guest::{fire, is_shared_world, plugin, resource};
+use guest::{fire, is_shared_world, on_details, plugin, resource};
 use pumpkin_core::{
     entity::r#type::from_type,
     plugin::{
@@ -48,9 +48,10 @@ use pumpkin_util::{
 use pumpkin_wasm_host::pumpkin::plugin::{
     common::{BlockPos as WitBlockPos, Hand as WitHand},
     neoforge_events::{
+        BlockBreakDetails, BlockMultiPlaceDetails, BlockPlaceDetails,
         CropGrowResult as WitCropGrowResult, InteractionResult as WitInteractionResult,
         LeftClickBlockAction as WitLeftClickAction, PistonMoveType as WitPistonMoveType,
-        TriState as WitTriState, UsePhase as WitUsePhase,
+        PlayerInteractDetails, TriState as WitTriState, UsePhase as WitUsePhase,
     },
     world::BlockDirection as WitBlockDirection,
 };
@@ -124,6 +125,10 @@ fn a_plugin_sets_the_decisions_of_a_right_click_block() {
     let manager = plugin::<PlayerInteractEvent, _>(move |data, _state| {
         assert_eq!(data.hand, WitHand::Left);
         assert_eq!(data.clicked_face, Some(WitBlockDirection::North));
+        data.hand = WitHand::Right;
+        data.cancelled = true;
+    });
+    on_details::<PlayerInteractEvent, PlayerInteractDetails, _>(&manager, move |data, _state| {
         assert_eq!(data.hit_vector, Some((hit.x, hit.y, hit.z)));
         assert_eq!(data.left_click_action, None);
         assert_eq!(data.use_block, WitTriState::Default);
@@ -132,8 +137,6 @@ fn a_plugin_sets_the_decisions_of_a_right_click_block() {
         data.use_block = WitTriState::False;
         data.use_item = WitTriState::True;
         data.cancellation_result = WitInteractionResult::SuccessServer;
-        data.hand = WitHand::Right;
-        data.cancelled = true;
     });
 
     let event = fire(
@@ -160,8 +163,10 @@ fn a_plugin_receives_the_dig_action_of_a_left_click_block() {
     let player = support::player("LeftClick");
     let pos = BlockPos::new(4, 64, 4);
     let manager = plugin::<PlayerInteractEvent, _>(move |data, _state| {
-        assert_eq!(data.left_click_action, Some(WitLeftClickAction::Abort));
         assert_eq!(data.clicked_face, Some(WitBlockDirection::East));
+    });
+    on_details::<PlayerInteractEvent, PlayerInteractDetails, _>(&manager, move |data, _state| {
+        assert_eq!(data.left_click_action, Some(WitLeftClickAction::Abort));
         assert_eq!(data.hit_vector, None);
         data.left_click_action = Some(WitLeftClickAction::Start);
         data.use_block = WitTriState::False;
@@ -187,12 +192,14 @@ fn a_plugin_receives_the_state_of_a_block_break_and_sets_its_drops() {
     let state = other_state(&Block::OAK_LOG);
     let pos = BlockPos::new(5, 64, 5);
     let manager = plugin::<BlockBreakEvent, _>(move |data, _state| {
-        assert_eq!(data.state_id, state.id.as_u16());
         assert_eq!(data.exp, 3);
-        data.state_id = Block::STONE.default_state.id.as_u16();
         data.exp = 7;
         data.should_drop = false;
         data.cancelled = true;
+    });
+    on_details::<BlockBreakEvent, BlockBreakDetails, _>(&manager, move |data, _state| {
+        assert_eq!(data.state_id, state.id.as_u16());
+        data.state_id = Block::STONE.default_state.id.as_u16();
     });
 
     let event = fire(
@@ -211,12 +218,14 @@ fn a_plugin_receives_the_states_of_a_block_place() {
     let player = support::player("Placer");
     let placed = other_state(&Block::OAK_LOG);
     let replaced = Block::SHORT_GRASS.default_state;
-    let manager = plugin::<BlockPlaceEvent, _>(move |data, _state| {
+    let manager = plugin::<BlockPlaceEvent, _>(|data, _state| {
+        data.cancelled = true;
+    });
+    on_details::<BlockPlaceEvent, BlockPlaceDetails, _>(&manager, move |data, _state| {
         assert_eq!(data.placed_state_id, placed.id.as_u16());
         assert_eq!(data.replaced_state_id, replaced.id.as_u16());
         data.placed_state_id = Block::STONE.default_state.id.as_u16();
         data.replaced_state_id = Block::STONE.default_state.id.as_u16();
-        data.cancelled = true;
     });
 
     let event = fire(
@@ -250,7 +259,10 @@ fn a_plugin_receives_the_replaced_blocks_of_a_multi_place() {
     let lower = BlockPos::new(7, 64, 7);
     let upper = BlockPos::new(7, 65, 7);
     let door = Block::OAK_DOOR.default_state.id;
-    let manager = plugin::<BlockMultiPlaceEvent, _>(move |data, _state| {
+    let manager = plugin::<BlockMultiPlaceEvent, _>(|data, _state| {
+        data.cancelled = true;
+    });
+    on_details::<BlockMultiPlaceEvent, BlockMultiPlaceDetails, _>(&manager, move |data, _state| {
         let replaced: Vec<_> = data
             .replaced_blocks
             .iter()
@@ -263,7 +275,6 @@ fn a_plugin_receives_the_replaced_blocks_of_a_multi_place() {
                 (upper, Block::WATER.default_state.id.as_u16()),
             ]
         );
-        data.cancelled = true;
     });
 
     let event = fire(

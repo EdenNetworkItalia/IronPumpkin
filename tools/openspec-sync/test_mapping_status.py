@@ -109,8 +109,8 @@ class MappingStatusTest(unittest.TestCase):
         mapping = MAPPING.replace("| `Gamma`", "| `MappingOnly` | 1 | event class | `z` | planned |\n| `Gamma`")
         _, report = ms.sync(lines(design), lines(mapping))
         self.assertEqual({(u[0], u[3]): u[4] for u in report["unmatched"]}, {
-            ("mapping-table.md", "MappingOnly"): "no design.md row with this key",
-            ("design.md", "DesignOnly"): "no mapping-table.md row with this key",
+            ("mapping-table.md", "MappingOnly"): "no inventory.md row with this key",
+            ("inventory.md", "DesignOnly"): "no mapping-table.md row with this key",
         })
 
     def test_second_run_changes_nothing(self):
@@ -140,7 +140,7 @@ class MappingStatusTest(unittest.TestCase):
 
     def test_a_non_numeric_total_cell_is_a_parse_error_with_its_line(self):
         design = DESIGN.replace("| Total | 5 |", "| Total | five |")
-        with self.assertRaisesRegex(ms.ParseError, r"design\.md line 7: .*not a number"):
+        with self.assertRaisesRegex(ms.ParseError, r"inventory\.md line 7: .*not a number"):
             ms.sync(lines(design), lines(MAPPING))
 
     def test_a_table_without_a_status_column_is_a_parse_error(self):
@@ -150,13 +150,13 @@ class MappingStatusTest(unittest.TestCase):
 
     def test_main_reports_a_parse_error_with_exit_code_2(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            Path(tmp, "design.md").write_text(DESIGN.replace("| Total | 5 |", "| Total | five |"), encoding="utf-8")
+            Path(tmp, "inventory.md").write_text(DESIGN.replace("| Total | 5 |", "| Total | five |"), encoding="utf-8")
             Path(tmp, "mapping-table.md").write_text(MAPPING, encoding="utf-8")
             self.assertEqual(ms.main(["--dir", tmp]), 2)
 
     def test_check_fails_on_a_stale_status_and_passes_after_the_write(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
-            Path(tmp, "design.md").write_text(DESIGN, encoding="utf-8")
+            Path(tmp, "inventory.md").write_text(DESIGN, encoding="utf-8")
             mapping = Path(tmp, "mapping-table.md")
             mapping.write_text(MAPPING, encoding="utf-8")
             self.assertEqual(ms.main(["--check", "--dir", tmp]), 1)

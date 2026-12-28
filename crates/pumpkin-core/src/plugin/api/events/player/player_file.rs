@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -18,7 +18,7 @@ fn player_file(directory: &Path, uuid: &str, suffix: &str) -> Option<PathBuf> {
 ///
 /// Fires in `Server::add_player` after the player data is read, also for a player without a
 /// data file.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventLoadFromFile {
     pub player: Arc<Player>,
     /// The directory of the player data files.
@@ -53,7 +53,7 @@ impl PlayerEvent for PlayerEventLoadFromFile {
 ///
 /// Fires after the file of the player is written, when the player leaves and at each save of the
 /// server.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventSaveToFile {
     pub player: Arc<Player>,
     pub player_directory: PathBuf,

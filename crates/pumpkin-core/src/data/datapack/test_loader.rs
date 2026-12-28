@@ -150,7 +150,7 @@ pub fn to_registry_entry(entry_id: String, instance: &TestInstance) -> RegistryE
     RegistryEntryData {
         entry_id,
         data: Nbt::from(nbt)
-            .write_unnamed()
+            .try_write_unnamed()
             .inspect_err(|error| tracing::error!("Failed to encode a test instance: {error}"))
             .ok()
             .map(|bytes| bytes.to_vec().into_boxed_slice()),
@@ -169,7 +169,7 @@ fn json_value_to_nbt(value: &Value) -> NbtTag {
                         i32::try_from(value).map_or_else(
                             |_| {
                                 i64::try_from(value)
-                                    .map_or_else(|_| NbtTag::Double(value as f64), NbtTag::Long)
+                                    .map_or(NbtTag::Double(value as f64), NbtTag::Long)
                             },
                             NbtTag::Int,
                         )

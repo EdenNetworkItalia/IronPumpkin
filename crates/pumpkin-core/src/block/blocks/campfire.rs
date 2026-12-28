@@ -77,7 +77,7 @@ impl BlockBehaviour for CampfireBlock {
                 let mut stored = campfire.items[slot]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !stored.is_empty() {
+                if !stored.is_empty() || campfire.is_closed() {
                     continue;
                 }
 
@@ -92,18 +92,15 @@ impl BlockBehaviour for CampfireBlock {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = recipe.cooking_time;
                 drop(stored);
 
+                args.world.block_change_event(
+                    Some(args.player.as_ref()),
+                    args.position,
+                    args.world.get_block_state(args.position),
+                );
                 args.player.increment_stat(
                     pumpkin_data::statistic::StatisticCategory::Custom,
                     pumpkin_data::statistic::CustomStatistic::InteractWithCampfire as i32,
                     1,
-                );
-                args.world.emit_game_event_with_context(
-                    GameEvent::BlockChange.name(),
-                    args.position.to_centered_f64(),
-                    &crate::world::game_event::GameEventContext::of_entity_state(
-                        Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
-                        args.world.get_block_state_id(args.position),
-                    ),
                 );
                 args.world.update_block_entity(&block_entity);
                 return BlockActionResult::SuccessServer;

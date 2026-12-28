@@ -222,7 +222,7 @@ impl PacketWrite for CCreakingPropertySchema {
         let mut root = NbtCompound::new();
         root.put_string("type", "minecraft:creaking".into());
         root.put_list("properties", properties.into());
-        Nbt::new(String::new(), root).write_to_writer_bedrock(writer)
+        Nbt::from(root).write_to_writer_bedrock(writer)
     }
 }
 

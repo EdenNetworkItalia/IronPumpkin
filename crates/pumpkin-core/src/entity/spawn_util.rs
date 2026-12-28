@@ -129,7 +129,7 @@ pub fn try_spawn_mob<T: Mob + 'static>(
             world,
             spawn_type,
             None,
-            || mob.check_spawn_obstruction(world.as_ref()),
+            || mob.check_spawn_rules(world.as_ref()) && mob.check_spawn_obstruction(world.as_ref()),
         ) {
             continue;
         }

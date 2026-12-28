@@ -4,13 +4,13 @@ use super::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, Item, ItemStack, LootCondition, LootContextParameters,
     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
-    LootTable, LootTableHandle, LootTableRef, RandomGenerator, RandomImpl, Taggable,
-    add_stew_effect, apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table,
-    smelt,
+    LootTable, LootTableHandle, LootTableRef, RandomImpl, Taggable, add_stew_effect,
+    apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_util::math::position::BlockPos;
 
 #[derive(Clone, Copy)]
 pub(super) enum Table<'a> {
@@ -226,13 +226,13 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
-    generate_with_rng(table, &mut super::random_source(seed), params)
+    generate_with_random(table, &mut super::random_source(seed), params)
 }
 
 /// The roll of `generate` with a random source that the caller keeps.
-pub(super) fn generate_with_rng(
+pub(super) fn generate_with_random(
     table: Table<'_>,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
     let has_silk_touch = params
@@ -277,9 +277,9 @@ pub(super) fn generate_with_rng(
     result
 }
 
-struct Generator<'a, 'b> {
+struct Generator<'a, 'b, R> {
     params: &'a LootContextParameters<'b>,
-    rng: &'a mut RandomGenerator,
+    rng: &'a mut R,
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
@@ -294,7 +294,7 @@ fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions
     chain
 }
 
-impl Generator<'_, '_> {
+impl<R: RandomImpl> Generator<'_, '_, R> {
     fn test(&mut self, condition: Condition<'_>) -> bool {
         match condition {
             Condition::Static(condition) => check_condition(
@@ -495,12 +495,11 @@ impl Generator<'_, '_> {
             }
             Kind::Dynamic(name) => {
                 if matches!(name, "minecraft:sherds" | "sherds")
-                    && let Some(world) = self.params.world
-                    && let Some(pos) = self.params.position
-                    && let Some(entity) =
-                        world.get_block_entity(&pumpkin_util::math::position::BlockPos::floored_v(
-                            pos,
-                        ))
+                    && let live = self.params.world.zip(self.params.position).and_then(
+                        |(world, pos)| world.get_block_entity(&BlockPos::floored_v(pos)),
+                    )
+                    // A mined pot already left the world.
+                    && let Some(entity) = self.params.block_entity.or(live.as_deref())
                     && let Some(pot) = entity
                         .as_any()
                         .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()
@@ -866,7 +865,7 @@ impl Generator<'_, '_> {
                         }
                         let enc =
                             candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
-                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
+                        let level = self.between(1, enc.max_level);
                         apply_loot_enchantment(&mut stack, enc, level, false);
                     }
                     LootFunctionKind::EnchantWithLevels { levels, options } => {
@@ -893,7 +892,7 @@ impl Generator<'_, '_> {
                         let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
                             resolve_enchantment_options(&options)
                                 .into_iter()
-                                .filter(|enc| is_book || enc.can_enchant(stack.item))
+                                .filter(|enc| is_book || enc.is_primary_item(stack.item))
                                 .filter_map(|enc| {
                                     (1..=enc.max_level)
                                         .rev()

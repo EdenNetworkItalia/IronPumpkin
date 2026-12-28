@@ -12,22 +12,31 @@ use std::sync::Arc;
 /// respawn point (`NeoForge` has no cancel).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerSpawnLocationEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Spawn position.
+    #[event(writable)]
     pub spawn_pos: Vector3<f64>,
+    #[event(native)]
     pub yaw: f32,
+    #[event(native)]
     pub pitch: f32,
     /// The dimension of the respawn.
+    #[event(native)]
     pub dimension: Dimension,
     /// The position and dimension before the handlers ran.
+    #[event(native)]
     pub original_spawn_pos: Vector3<f64>,
+    #[event(native)]
     pub original_dimension: Dimension,
     /// Whether the player leaves the End through the exit portal.
+    #[event(native)]
     pub from_end_fight: bool,
     /// Whether the player keeps its respawn point. Starts as `true` when the respawn block
     /// exists; `false` clears the respawn point.
+    #[event(native)]
     pub copy_original_spawn_position: bool,
 }
 

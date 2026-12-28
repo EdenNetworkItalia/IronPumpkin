@@ -1,4 +1,4 @@
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 /// `NeoForge` `PlayerContainerEvent`, a concrete parent that the server never fires.
 ///
@@ -7,5 +7,5 @@ use pumpkin_macros::Event;
 /// and `PlayerContainerEvent.Close` ([`InventoryCloseEvent`](super::InventoryCloseEvent)).
 /// Register a [`ParentEventHandler`](crate::plugin::ParentEventHandler) for it with
 /// `ModInit::register_parent_event` to get both subclasses.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerContainerEvent;

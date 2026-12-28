@@ -1,6 +1,9 @@
-use std::{any::Any, sync::Arc};
+use std::{
+    any::Any,
+    sync::{Arc, PoisonError, RwLock},
+};
 
-use pumpkin_data::data_component_impl::LockImpl;
+use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, block_properties::BLOCK_ENTITY_TYPES};
 use pumpkin_nbt::compound::NbtCompound;
@@ -75,10 +78,16 @@ pub trait BlockEntity: Any + Send + Sync {
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
     where
         Self: Sized;
+    fn viewer_tracker(&self) -> Option<&crate::block::viewer::ViewerCountTracker> {
+        None
+    }
     fn is_ticking(&self) -> bool {
         false
     }
     fn tick(&self, _world: &Arc<World>) {}
+    fn requires_serial_tick(&self) -> bool {
+        self.game_event_listener().is_some()
+    }
     fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
         None
     }
@@ -155,6 +164,16 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
+    /// Vanilla `Container.stillValidBlockEntity`.
+    fn still_valid_for(&self, player: &crate::entity::player::Player) -> bool {
+        let position = self.get_position();
+        player
+            .world()
+            .get_live_block_entity(&position)
+            .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), self))
+            && player.can_interact_with_block_at(&position, 4.0)
+    }
+
     /// Vanilla `Container`: the inventory hoppers, droppers and crafters move items through.
     ///
     /// Hoppers on parallel threads write through `Inventory::update_stack`, so the returned
@@ -224,6 +243,15 @@ pub trait BlockEntity: Any + Send + Sync {
         }
     }
 
+    /// The mark that [`take_data`] and the world set before the content leaves.
+    fn close(self: Arc<Self>) {
+        if let Some(inventory) = self.get_inventory()
+            && let Some(closed) = inventory.closed()
+        {
+            closed.close();
+        }
+    }
+
     /// Moves the items, the bees, the experience and the loot table to `to`, a copy of `self`. A
     /// hopper, a screen or a running tick can still hold `self`, so each of them leaves it in one
     /// step, and `to` gets what left. See [`take_data`].
@@ -285,6 +313,16 @@ fn move_slots(from: &dyn Inventory, to: &dyn Inventory) {
     }
 }
 
+/// [`move_slots`] for a block entity whose slot changes set block states or emit game events:
+/// vanilla `loadAdditional` does neither.
+fn move_stacks<const N: usize>(from: &RwLock<[ItemStack; N]>, to: &RwLock<[ItemStack; N]>) {
+    let stacks = std::mem::replace(
+        &mut *from.write().unwrap_or_else(PoisonError::into_inner),
+        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+    );
+    *to.write().unwrap_or_else(PoisonError::into_inner) = stacks;
+}
+
 /// Takes the data out of `block_entity`, which has left its block, for the block that it moves to.
 /// Its content is in the data and no longer in `block_entity`.
 pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
@@ -298,6 +336,7 @@ pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
         return read;
     };
     let before = data(copy.as_ref());
+    block_entity.clone().close();
     block_entity.clone().move_content(&copy);
     let after = data(copy.as_ref());
     // The first data also has what the type reads only in a world.
@@ -319,6 +358,7 @@ pub fn take_content(
         nbt
     };
     let before = data();
+    block_entity.clone().close();
     block_entity.clone().move_content(&copy);
     (data() != before).then_some(copy)
 }
@@ -478,17 +518,20 @@ fn keep_unread_items(stack: &ItemStack, unread_slots: &UnreadSlots) {
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {
-    let contents: Vec<(u8, ItemStack)> = items
+    let contents = container_contents(items);
+    if !contents.items.is_empty() {
+        stack.set_data_component(contents);
+    }
+}
+
+fn container_contents(items: &[ItemStack]) -> ContainerImpl {
+    let items = items
         .iter()
         .enumerate()
         .filter(|(_, item)| !item.is_empty())
         .map(|(slot, item)| (slot as u8, item.clone()))
         .collect();
-    if !contents.is_empty() {
-        stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
-        });
-    }
+    ContainerImpl { items }
 }
 
 #[must_use]
@@ -1061,7 +1104,9 @@ mod test {
             "jukebox",
             "mob_spawner",
             "trial_spawner",
+            "vault",
             "potent_sulfur",
+            "sculk_catalyst",
             "sculk_sensor",
             "calibrated_sculk_sensor",
             "sculk_shrieker",

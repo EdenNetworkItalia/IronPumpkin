@@ -104,6 +104,8 @@ const MERGE_DISTANCE: f64 = 0.5;
 
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
+    /// The delay of a stack that a living entity drops, vanilla `createItemStackToDrop`.
+    pub const DROPPED_PICKUP_DELAY: u8 = 40;
 
     /// The velocity that a new item entity rolls.
     // TODO: vanilla rolls it from the entity `random`; not seed-reproducible.
@@ -834,11 +836,7 @@ impl EntityBase for ItemEntity {
             }
         };
 
-        world.emit_game_event_with_context(
-            GameEvent::EntityDamage.name(),
-            entity.pos.load(),
-            &crate::world::game_event::GameEventContext::of_entity(cause),
-        );
+        world.game_event(cause, GameEvent::EntityDamage, entity.pos.load());
         if destroyed {
             self.on_destroyed(&world);
             entity.remove();

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -10,7 +10,7 @@ use crate::entity::player::Player;
 /// Fires in `LivingEntity::handle_fall_damage`. The server reads nothing back, as in
 /// `NeoForge`. `distance` is the fall distance; `NeoForge` 26.3 passes the multiplier for both
 /// values.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerFlyableFallEvent {
     pub player: Arc<Player>,
     pub distance: f32,

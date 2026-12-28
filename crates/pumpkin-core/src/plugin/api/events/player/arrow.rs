@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::Hand;
 
 use super::PlayerEvent;
@@ -15,7 +15,7 @@ use crate::world::World;
 /// `action`, stops the draw. Pumpkin's item use returns no result, so the value of `action`
 /// has no other effect.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ArrowNockEvent {
     pub player: Arc<Player>,
     pub bow: ItemStack,
@@ -58,7 +58,7 @@ impl PlayerEvent for ArrowNockEvent {
 /// Fires in `BowItem::release_bow` before the arrow is shot. `charge` (the ticks the bow was
 /// drawn) is read back. A cancel shoots nothing.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ArrowLooseEvent {
     pub player: Arc<Player>,
     pub bow: ItemStack,

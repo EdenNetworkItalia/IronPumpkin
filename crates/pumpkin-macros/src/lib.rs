@@ -19,9 +19,15 @@ use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_
 /// `#[event_parents(path::ParentEvent, ..)]` names the concrete parent events, nearest first: a
 /// handler on a parent also receives this event.
 ///
-/// # Arguments
-/// - `item` – The input `TokenStream` representing the struct to derive `Event` for.
-#[proc_macro_derive(Event, attributes(event_parents))]
+/// Event codegen defaults to replacing the payload. Use `#[event(cancel_only)]`
+/// for cancellation alone, or `#[event(writeback = "selective")]` and mark
+/// writable fields with `#[event(writable)]`. Both include cancellation when supported.
+/// Field defaults apply during reconstruction. `#[event(hidden = "air")]`
+/// also omits the field from WIT, while `#[event(default = "none")]` keeps it.
+/// `#[event(native)]` omits a field from WIT, and a write from a plugin keeps its value.
+/// `#[event(accessor = "f32")]` publishes a field as this type: the event reads it with
+/// `field()` and writes it with `set_field()`.
+#[proc_macro_derive(Event, attributes(event, event_parents))]
 pub fn event(item: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(item as DeriveInput);
     let name = &ast.ident;
@@ -83,6 +89,12 @@ fn event_parents(attrs: &[Attribute]) -> Option<proc_macro2::TokenStream> {
             })
         }
     })
+}
+
+/// An event outside the plugin API contract: the API compiler collects `Event` only.
+#[proc_macro_derive(NeoForgeEvent, attributes(event_parents))]
+pub fn neoforge_event(item: TokenStream) -> TokenStream {
+    event(item)
 }
 
 /// Marks a struct as cancellable by adding a `cancelled: bool` field and
@@ -1214,4 +1226,91 @@ pub fn translate_java(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn include_data_pack(input: TokenStream) -> TokenStream {
     include_data_pack::expand(input)
+}
+
+/// Marks a host operation for the plugin API compiler, which reads the source with syn.
+///
+/// On a free or static function, `#[api(method)]` also exposes a Rust SDK method
+/// on the first guest resource parameter. A borrow becomes `&self` and an owned
+/// handle becomes `self`. Host context parameters are not visible to the guest.
+/// Use `#[api(method = "custom_name")]` to override the method name without
+/// changing the interface function or its WIT signature.
+///
+/// On an import, `name` overrides the source WIT name. Add `generate_from`
+/// once per imported enum to generate both conversions in the Wasm host.
+/// Other imports reuse existing conversions.
+///
+/// On a unit enum, `#[api(mirror = path::To::Enum)]` also implements `From` both
+/// ways with an enum that has exactly the same variant names.
+///
+/// ```
+/// use pumpkin_macros::api;
+/// mod native { pub enum Color { Red, Blue } }
+/// use native::Color;
+///
+/// #[api(mirror = Color)]
+/// enum Local { Red, Blue }
+/// #[api(mirror = native::Color)]
+/// enum Qualified { Red, Blue }
+///
+/// assert!(matches!(Color::from(Local::from(Color::Red)), Color::Red));
+/// assert!(matches!(Qualified::from(Color::from(Qualified::Blue)), Qualified::Blue));
+/// ```
+#[proc_macro_attribute]
+pub fn api(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut mirror = None;
+    let parser = syn::meta::parser(|meta| {
+        if meta.path.is_ident("mirror") {
+            let input = meta.value()?;
+            let path = syn::Path::parse_mod_style(input).map_err(|_| {
+                meta.error("mirror expects a Rust path, such as mirror = module::Enum")
+            })?;
+            if input.peek(syn::Token![<]) {
+                return Err(meta.error("mirror expects a Rust path without generic arguments"));
+            }
+            mirror = Some(path);
+        } else if meta.input.peek(Token![=]) {
+            meta.value()?.parse::<Expr>()?;
+        } else if meta.input.peek(syn::token::Paren) {
+            meta.parse_nested_meta(|nested| {
+                if nested.input.peek(Token![=]) {
+                    nested.value()?.parse::<Expr>()?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    });
+    if let Err(error) = syn::parse::Parser::parse(parser, args) {
+        return error.to_compile_error().into();
+    }
+    let Some(mirror) = mirror else { return item };
+    let input = parse_macro_input!(item as syn::ItemEnum);
+    if let Some(variant) = input.variants.iter().find(|v| !v.fields.is_empty()) {
+        return syn::Error::new(variant.span(), "mirror requires unit variants")
+            .to_compile_error()
+            .into();
+    }
+    let ident = &input.ident;
+    let variants = input.variants.iter().map(|v| &v.ident).collect::<Vec<_>>();
+    quote! {
+        #input
+
+        impl From<#mirror> for #ident {
+            fn from(value: #mirror) -> Self {
+                match value {
+                    #(#mirror::#variants => Self::#variants,)*
+                }
+            }
+        }
+
+        impl From<#ident> for #mirror {
+            fn from(value: #ident) -> Self {
+                match value {
+                    #(#ident::#variants => Self::#variants,)*
+                }
+            }
+        }
+    }
+    .into()
 }

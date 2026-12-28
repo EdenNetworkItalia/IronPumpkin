@@ -117,7 +117,14 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
-    /// onBlockAdded in source code
+    /// Vanilla `BlockBehaviour.onPlace` also runs when only properties change.
+    fn on_state_placed(&self, args: PlacedArgs<'_>) {
+        if args.old_state_id.to_block() != args.block {
+            self.placed(args);
+        }
+    }
+
+    /// Called when a different block replaces the previous one.
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
@@ -410,6 +417,18 @@ pub struct OnPlaceArgs<'a> {
     pub player: &'a Player,
     pub replacing: BlockIsReplacing,
     pub place_context: &'a BlockPlaceContext,
+}
+
+impl OnPlaceArgs<'_> {
+    fn replaces_water_source(&self) -> bool {
+        if matches!(self.replacing, BlockIsReplacing::Other) {
+            let (fluid, state) = pumpkin_data::fluid::Fluid::fluid_state_of(
+                self.world.get_block_state_id(self.position),
+            );
+            return *fluid == pumpkin_data::fluid::Fluid::WATER && state.is_source;
+        }
+        self.replacing.water_source()
+    }
 }
 
 pub struct RandomTickArgs<'a> {
@@ -722,16 +741,13 @@ pub fn experience_to_drop(block: &Block, tool: Option<&ItemStack>) -> u32 {
     if block == &Block::SPAWNER {
         return 15 + rand::random_range(0..15u32) + rand::random_range(0..15u32);
     }
-    let has_silk_touch = tool.is_some_and(|tool| {
-        pumpkin_data::Enchantment::from_name("silk_touch")
-            .is_some_and(|e| tool.get_enchantment_level(e) > 0)
-    });
-    if has_silk_touch {
-        return 0;
-    }
     block.experience.as_ref().map_or(0, |experience| {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
-        u32::try_from(experience.experience.get(&mut random)).unwrap_or(0)
+        let base = experience.experience.get(&mut random);
+        let amount = tool.map_or(base, |tool| {
+            crate::enchantment::helper::EnchantmentHelper::modify_block_experience(tool, base)
+        });
+        u32::try_from(amount).unwrap_or(0)
     })
 }
 
@@ -859,22 +875,18 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
         return 0;
     }
     let mut fill_sum = 0.0;
-    let mut non_empty_count = 0;
     for i in 0..size {
         let stack = inventory.get_stack(i);
         if !stack.is_empty() {
-            let max_stack = stack.get_max_stack_size() as f32;
-            let count = stack.item_count as f32;
-            fill_sum += count / max_stack;
-            non_empty_count += 1;
+            let max_stack = stack
+                .get_max_stack_size()
+                .min(inventory.get_max_count_per_stack());
+            fill_sum += f32::from(stack.item_count) / f32::from(max_stack);
         }
     }
-    if non_empty_count == 0 {
-        return 0;
-    }
-    let percentage = fill_sum / (size as f32);
-    let output = 1.0 + percentage * 14.0;
-    output.floor() as u8
+    // Mth.lerpDiscrete floors before adding the non-empty bonus.
+    let percentage = fill_sum / size as f32;
+    ((percentage * 14.0).floor() as u8).saturating_add(u8::from(percentage > 0.0))
 }
 
 pub fn push_entities_up(

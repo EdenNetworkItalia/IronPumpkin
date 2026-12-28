@@ -1,4 +1,4 @@
-//! The v0.2 conversions of the `NeoForge` 26.3 events at fire sites where Pumpkin has no event.
+//! The Wasm conversions of the `NeoForge` 26.3 events at fire sites where Pumpkin has no event.
 //!
 //! These are the events of `pumpkin_core::plugin::level`, `UseItemOnBlockEvent`,
 //! `PotionBrewEventPost` and the level tick events, and the `NeoForge` result types that the
@@ -12,9 +12,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::state::{FromResource, PluginHostState};
+use crate::state::PluginHostState;
 use pumpkin_core::plugin::{
     api::events::results::{InteractionResult, TriState},
+    block::{BlockBreakEvent, BlockMultiPlaceEvent, BlockPlaceEvent},
     inventory::potion_brew_post::PotionBrewEventPost,
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
@@ -26,42 +27,40 @@ use pumpkin_core::plugin::{
         PlayerTickEventPre,
     },
     player::{
-        player_interact_event::LeftClickBlockAction,
+        player_interact_event::{LeftClickBlockAction, PlayerInteractEvent},
         use_item_on_block::{UseItemOnBlockEvent, UsePhase},
     },
-    world::{LevelTickEventPost, LevelTickEventPre},
+    world::{ChunkLoad, LevelTickEventPost, LevelTickEventPre},
 };
 use pumpkin_data::{
     BlockState, BlockStateId, biome::Spawner, entity::EntityType, entity::MobCategory,
 };
-use tokio::sync::Mutex;
-use wasmtime::component::Resource;
 
 use crate::{
     events::{
-        CleanupEvent, ToFromWasmEvent, from_wasm_position, to_wasm_block_position, to_wasm_hand,
-        to_wasm_position,
+        CleanupEvent, EventExtension, ToFromWasmEvent,
+        neoforge_support::{
+            add, add_item_stack, discard, from_wasm_block_position, from_wasm_position,
+            take_item_stack, to_wasm_block_position, to_wasm_hand, to_wasm_position,
+            to_wit_block_direction, to_wit_game_rule, to_wit_game_rule_value,
+        },
     },
-    mob::to_wit_block_direction,
     pumpkin::plugin::neoforge_events::{
-        BlockEventBlockToolModificationEventData, BlockEventEntityPlaceEventData,
-        BlockEventFarmlandTrampleEventData, ChunkWatchEventUnWatchData, CreateFluidSourceEventData,
-        CropGrowEventPostData, CropGrowEventPreData, CropGrowResult as WitCropGrowResult,
-        EntityTickEventPostData, EntityTickEventPreData, ExplosionEventDetonateData,
-        ExplosionEventStartData, ExplosionKnockbackEventData, GameRuleChangedEventData,
-        InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickBlockAction,
-        LevelEventCreateSpawnPositionData, LevelEventPotentialSpawnsData, LevelTickEventPostData,
-        LevelTickEventPreData, MobCategory as WitMobCategory, NoteBlockEventChangeData,
-        PistonEventPostData, PistonMoveType as WitPistonMoveType, PlayerTickEventPostData,
+        BlockBreakDetails, BlockEventBlockToolModificationEventData,
+        BlockEventEntityPlaceEventData, BlockEventFarmlandTrampleEventData, BlockMultiPlaceDetails,
+        BlockPlaceDetails, ChunkLoadDetails, ChunkWatchEventUnWatchData,
+        CreateFluidSourceEventData, CropGrowEventPostData, CropGrowEventPreData,
+        CropGrowResult as WitCropGrowResult, EntityTickEventPostData, EntityTickEventPreData,
+        ExplosionEventDetonateData, ExplosionEventStartData, ExplosionKnockbackEventData,
+        GameRuleChangedEventData, InteractionResult as WitInteractionResult,
+        LeftClickBlockAction as WitLeftClickBlockAction, LevelEventCreateSpawnPositionData,
+        LevelEventPotentialSpawnsData, LevelTickEventPostData, LevelTickEventPreData,
+        MobCategory as WitMobCategory, NoteBlockEventChangeData, PistonEventPostData,
+        PistonMoveType as WitPistonMoveType, PlayerInteractDetails, PlayerTickEventPostData,
         PlayerTickEventPreData, PotionBrewEventPostData, SpawnerData, TriState as WitTriState,
         UseItemOnBlockEventData, UsePhase as WitUsePhase,
     },
-    world::{to_wit_game_rule, to_wit_game_rule_value},
 };
-
-pub(super) fn state_from_wasm(id: u16) -> &'static BlockState {
-    BlockState::from_id(BlockStateId::new_or_air(id))
-}
 
 pub(super) const fn to_wasm_tri_state(value: TriState) -> WitTriState {
     match value {
@@ -111,16 +110,6 @@ pub(super) const fn to_wasm_left_click_action(
     }
 }
 
-pub(super) const fn from_wasm_left_click_action(
-    action: WitLeftClickBlockAction,
-) -> LeftClickBlockAction {
-    match action {
-        WitLeftClickBlockAction::Start => LeftClickBlockAction::Start,
-        WitLeftClickBlockAction::Stop => LeftClickBlockAction::Stop,
-        WitLeftClickBlockAction::Abort => LeftClickBlockAction::Abort,
-    }
-}
-
 const fn to_wasm_use_phase(phase: UsePhase) -> WitUsePhase {
     match phase {
         UsePhase::ItemBeforeBlock => WitUsePhase::ItemBeforeBlock,
@@ -149,30 +138,6 @@ const fn to_wasm_mob_category(category: &MobCategory) -> WitMobCategory {
         id if id == MobCategory::WATER_AMBIENT.id => WitMobCategory::WaterAmbient,
         _ => WitMobCategory::Misc,
     }
-}
-
-pub(super) fn add<T: FromResource>(state: &mut PluginHostState, item: T::Internal) -> Resource<T> {
-    state.add(item).expect("failed to add resource")
-}
-
-pub(super) fn add_item_stack(
-    state: &mut PluginHostState,
-    item: &pumpkin_data::item_stack::ItemStack,
-) -> Resource<crate::pumpkin::plugin::item_stack::ItemStack> {
-    add(state, Arc::new(Mutex::new(item.clone())))
-}
-
-/// The stack of an item-stack resource that the guest hands back, its own or a new one.
-pub(super) fn take_item_stack(
-    state: &mut PluginHostState,
-    res: Resource<crate::pumpkin::plugin::item_stack::ItemStack>,
-) -> Option<pumpkin_data::item_stack::ItemStack> {
-    let stack = state.take(res).ok()?;
-    stack.try_lock().ok().map(|stack| stack.clone())
-}
-
-pub(super) fn discard<T: FromResource>(state: &mut PluginHostState, res: &Resource<T>) {
-    state.discard_to_be_removed(res);
 }
 
 /// The spawner entries that a Wasm handler added to a spawn list. A new entry must be a
@@ -254,60 +219,63 @@ fn from_wasm_spawner(
 impl ToFromWasmEvent for UseItemOnBlockEvent {
     type Wit = UseItemOnBlockEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> UseItemOnBlockEventData {
-        UseItemOnBlockEventData {
-            player: add(state, self.player.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<UseItemOnBlockEventData> {
+        Ok(UseItemOnBlockEventData {
+            player: add(state, self.player.clone())?,
             hand: to_wasm_hand(self.hand),
-            item: add_item_stack(state, &self.item),
+            item: add_item_stack(state, &self.item)?,
             block_pos: to_wasm_block_position(self.pos),
             face: to_wit_block_direction(self.face),
             hit_vector: to_wasm_position(self.hit_vector),
             phase: to_wasm_use_phase(self.phase),
             cancellation_result: to_wasm_interaction_result(self.cancellation_result),
             cancelled: self.cancelled,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: UseItemOnBlockEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: UseItemOnBlockEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancellation_result = from_wasm_interaction_result(data.cancellation_result);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: UseItemOnBlockEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct UseItemOnBlockEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for BlockEventEntityPlaceEvent {
     type Wit = BlockEventEntityPlaceEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> BlockEventEntityPlaceEventData {
-        BlockEventEntityPlaceEventData {
-            entity: add(state, self.entity.clone()),
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<BlockEventEntityPlaceEventData> {
+        Ok(BlockEventEntityPlaceEventData {
+            entity: add(state, self.entity.clone())?,
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             placed_state_id: self.placed_state.id.as_u16(),
             replaced_state_id: self.replaced_state.id.as_u16(),
             placed_against_state_id: self.placed_against.id.as_u16(),
             cancelled: self.cancelled,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: BlockEventEntityPlaceEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(
-        _data: BlockEventEntityPlaceEventData,
-        _state: &mut PluginHostState,
-    ) -> Self {
-        panic!("Cannot construct BlockEventEntityPlaceEvent from WASM")
+        Ok(())
     }
 }
 
@@ -317,25 +285,29 @@ impl ToFromWasmEvent for BlockEventBlockToolModificationEvent {
     fn to_wasm_event(
         &self,
         state: &mut PluginHostState,
-    ) -> BlockEventBlockToolModificationEventData {
-        BlockEventBlockToolModificationEventData {
-            target_world: add(state, self.world.clone()),
+    ) -> wasmtime::Result<BlockEventBlockToolModificationEventData> {
+        Ok(BlockEventBlockToolModificationEventData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
-            player: self.player.clone().map(|player| add(state, player)),
-            held_item: add_item_stack(state, &self.held_item),
+            player: self
+                .player
+                .clone()
+                .map(|player| add(state, player))
+                .transpose()?,
+            held_item: add_item_stack(state, &self.held_item)?,
             item_ability: self.item_ability.to_string(),
             simulated: self.simulated,
             state_id: self.state.id.as_u16(),
             final_state_id: self.final_state.map(|state| state.id.as_u16()),
             cancelled: self.cancelled,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: BlockEventBlockToolModificationEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         // An id that names no state keeps the final state that the handlers before left.
         if let Some(final_state) = data.final_state_id.map(BlockStateId::new) {
@@ -344,34 +316,34 @@ impl ToFromWasmEvent for BlockEventBlockToolModificationEvent {
             self.final_state = None;
         }
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(
-        _data: BlockEventBlockToolModificationEventData,
-        _state: &mut PluginHostState,
-    ) -> Self {
-        panic!("Cannot construct BlockEventBlockToolModificationEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for CropGrowEventPost {
     type Wit = CropGrowEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> CropGrowEventPostData {
-        CropGrowEventPostData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<CropGrowEventPostData> {
+        Ok(CropGrowEventPostData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             original_state_id: self.original_state.id.as_u16(),
             state_id: self.state.id.as_u16(),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: CropGrowEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: CropGrowEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: CropGrowEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CropGrowEventPost from WASM")
+        Ok(())
     }
 }
 
@@ -394,164 +366,177 @@ const fn from_wasm_crop_grow_result(result: WitCropGrowResult) -> CropGrowResult
 impl ToFromWasmEvent for CropGrowEventPre {
     type Wit = CropGrowEventPreData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> CropGrowEventPreData {
-        CropGrowEventPreData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> wasmtime::Result<CropGrowEventPreData> {
+        Ok(CropGrowEventPreData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
             result: to_wasm_crop_grow_result(self.result),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: CropGrowEventPreData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: CropGrowEventPreData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.result = from_wasm_crop_grow_result(data.result);
-    }
 
-    fn from_wasm_event(_data: CropGrowEventPreData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CropGrowEventPre from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for BlockEventFarmlandTrampleEvent {
     type Wit = BlockEventFarmlandTrampleEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> BlockEventFarmlandTrampleEventData {
-        BlockEventFarmlandTrampleEventData {
-            entity: add(state, self.entity.clone()),
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<BlockEventFarmlandTrampleEventData> {
+        Ok(BlockEventFarmlandTrampleEventData {
+            entity: add(state, self.entity.clone())?,
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
             fall_distance: self.fall_distance,
             cancelled: self.cancelled,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: BlockEventFarmlandTrampleEventData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(
-        _data: BlockEventFarmlandTrampleEventData,
-        _state: &mut PluginHostState,
-    ) -> Self {
-        panic!("Cannot construct BlockEventFarmlandTrampleEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for LevelEventCreateSpawnPosition {
     type Wit = LevelEventCreateSpawnPositionData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LevelEventCreateSpawnPositionData {
-        LevelEventCreateSpawnPositionData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<LevelEventCreateSpawnPositionData> {
+        Ok(LevelEventCreateSpawnPositionData {
+            target_world: add(state, self.world.clone())?,
             cancelled: self.cancelled,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: LevelEventCreateSpawnPositionData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(
-        _data: LevelEventCreateSpawnPositionData,
-        _state: &mut PluginHostState,
-    ) -> Self {
-        panic!("Cannot construct LevelEventCreateSpawnPosition from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for CreateFluidSourceEvent {
     type Wit = CreateFluidSourceEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> CreateFluidSourceEventData {
-        CreateFluidSourceEventData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<CreateFluidSourceEventData> {
+        Ok(CreateFluidSourceEventData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
             vanilla_result: self.vanilla_result,
             can_convert: self.can_convert,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: CreateFluidSourceEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: CreateFluidSourceEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.can_convert = data.can_convert;
-    }
 
-    fn from_wasm_event(_data: CreateFluidSourceEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct CreateFluidSourceEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for NoteBlockEventChange {
     type Wit = NoteBlockEventChangeData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> NoteBlockEventChangeData {
-        NoteBlockEventChangeData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<NoteBlockEventChangeData> {
+        Ok(NoteBlockEventChangeData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
             old_note: self.old_note,
             note: self.note,
             cancelled: self.cancelled,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: NoteBlockEventChangeData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: NoteBlockEventChangeData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.note = data.note;
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: NoteBlockEventChangeData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct NoteBlockEventChange from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for PistonEventPost {
     type Wit = PistonEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> PistonEventPostData {
-        PistonEventPostData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> wasmtime::Result<PistonEventPostData> {
+        Ok(PistonEventPostData {
+            target_world: add(state, self.world.clone())?,
             block_pos: to_wasm_block_position(self.pos),
             state_id: self.state.id.as_u16(),
             direction: to_wit_block_direction(self.direction),
             move_type: to_wasm_piston_move_type(self.move_type),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: PistonEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: PistonEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: PistonEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PistonEventPost from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for ExplosionEventDetonate {
     type Wit = ExplosionEventDetonateData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ExplosionEventDetonateData {
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ExplosionEventDetonateData> {
         let affected_entities = self
             .affected_entities
             .iter()
             .map(|entity| add(state, entity.clone()))
-            .collect();
-        ExplosionEventDetonateData {
-            target_world: add(state, self.world.clone()),
+            .collect::<wasmtime::Result<Vec<_>>>()?;
+        Ok(ExplosionEventDetonateData {
+            target_world: add(state, self.world.clone())?,
             center: to_wasm_position(self.center),
             power: self.power,
             affected_blocks: self
@@ -561,15 +546,19 @@ impl ToFromWasmEvent for ExplosionEventDetonate {
                 .map(to_wasm_block_position)
                 .collect(),
             affected_entities,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: ExplosionEventDetonateData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: ExplosionEventDetonateData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         discard(state, &data.target_world);
         self.affected_blocks = data
             .affected_blocks
             .into_iter()
-            .map(super::from_wasm_block_position)
+            .map(from_wasm_block_position)
             .collect();
         // The guest hands the entities back: an entity it dropped leaves the list.
         self.affected_entities = data
@@ -577,45 +566,51 @@ impl ToFromWasmEvent for ExplosionEventDetonate {
             .into_iter()
             .filter_map(|entity| state.take(entity).ok())
             .collect();
-    }
 
-    fn from_wasm_event(_data: ExplosionEventDetonateData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct ExplosionEventDetonate from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for ExplosionEventStart {
     type Wit = ExplosionEventStartData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ExplosionEventStartData {
-        ExplosionEventStartData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ExplosionEventStartData> {
+        Ok(ExplosionEventStartData {
+            target_world: add(state, self.world.clone())?,
             center: to_wasm_position(self.center),
             power: self.power,
             source_entity_id: self.source_entity_id,
             cancelled: self.cancelled,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: ExplosionEventStartData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: ExplosionEventStartData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: ExplosionEventStartData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct ExplosionEventStart from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for ExplosionKnockbackEvent {
     type Wit = ExplosionKnockbackEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ExplosionKnockbackEventData {
-        ExplosionKnockbackEventData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ExplosionKnockbackEventData> {
+        Ok(ExplosionKnockbackEventData {
+            target_world: add(state, self.world.clone())?,
             center: to_wasm_position(self.center),
             power: self.power,
-            entity: add(state, self.entity.clone()),
+            entity: add(state, self.entity.clone())?,
             knockback: to_wasm_position(self.knockback),
             affected_blocks: self
                 .affected_blocks
@@ -623,66 +618,85 @@ impl ToFromWasmEvent for ExplosionKnockbackEvent {
                 .copied()
                 .map(to_wasm_block_position)
                 .collect(),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: ExplosionKnockbackEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: ExplosionKnockbackEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.knockback = from_wasm_position(data.knockback);
-    }
 
-    fn from_wasm_event(_data: ExplosionKnockbackEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct ExplosionKnockbackEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for ChunkWatchEventUnWatch {
     type Wit = ChunkWatchEventUnWatchData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> ChunkWatchEventUnWatchData {
-        ChunkWatchEventUnWatchData {
-            player: add(state, self.player.clone()),
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<ChunkWatchEventUnWatchData> {
+        Ok(ChunkWatchEventUnWatchData {
+            player: add(state, self.player.clone())?,
+            target_world: add(state, self.world.clone())?,
             chunk_x: self.pos.x,
             chunk_z: self.pos.y,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: ChunkWatchEventUnWatchData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: ChunkWatchEventUnWatchData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: ChunkWatchEventUnWatchData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct ChunkWatchEventUnWatch from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for GameRuleChangedEvent {
     type Wit = GameRuleChangedEventData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> GameRuleChangedEventData {
-        GameRuleChangedEventData {
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<GameRuleChangedEventData> {
+        Ok(GameRuleChangedEventData {
             rule: to_wit_game_rule(&self.rule),
             value: to_wit_game_rule_value(&self.value),
-            target_world: self.world.clone().map(|world| add(state, world)),
-        }
+            target_world: self
+                .world
+                .clone()
+                .map(|world| add(state, world))
+                .transpose()?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: GameRuleChangedEventData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: GameRuleChangedEventData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: GameRuleChangedEventData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct GameRuleChangedEvent from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for LevelEventPotentialSpawns {
     type Wit = LevelEventPotentialSpawnsData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LevelEventPotentialSpawnsData {
-        LevelEventPotentialSpawnsData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<LevelEventPotentialSpawnsData> {
+        Ok(LevelEventPotentialSpawnsData {
+            target_world: add(state, self.world.clone())?,
             category: to_wasm_mob_category(self.category),
             block_pos: to_wasm_block_position(self.pos),
             spawns: self
@@ -696,14 +710,14 @@ impl ToFromWasmEvent for LevelEventPotentialSpawns {
                 })
                 .collect(),
             cancelled: self.cancelled,
-        }
+        })
     }
 
     fn apply_wasm_event(
         &mut self,
         data: LevelEventPotentialSpawnsData,
         state: &mut PluginHostState,
-    ) {
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.spawns = data
             .spawns
@@ -712,102 +726,127 @@ impl ToFromWasmEvent for LevelEventPotentialSpawns {
             .filter_map(|spawner| from_wasm_spawner(&self.spawns, self.category, spawner))
             .collect();
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: LevelEventPotentialSpawnsData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct LevelEventPotentialSpawns from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for EntityTickEventPre {
     type Wit = EntityTickEventPreData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityTickEventPreData {
-        EntityTickEventPreData {
-            entity: add(state, self.entity.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<EntityTickEventPreData> {
+        Ok(EntityTickEventPreData {
+            entity: add(state, self.entity.clone())?,
             cancelled: self.cancelled,
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: EntityTickEventPreData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityTickEventPreData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-    }
 
-    fn from_wasm_event(_data: EntityTickEventPreData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EntityTickEventPre from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for EntityTickEventPost {
     type Wit = EntityTickEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityTickEventPostData {
-        EntityTickEventPostData {
-            entity: add(state, self.entity.clone()),
-        }
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<EntityTickEventPostData> {
+        Ok(EntityTickEventPostData {
+            entity: add(state, self.entity.clone())?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: EntityTickEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityTickEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: EntityTickEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EntityTickEventPost from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for PlayerTickEventPre {
     type Wit = PlayerTickEventPreData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerTickEventPreData {
-        PlayerTickEventPreData {
-            player: add(state, self.player.clone()),
-        }
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<PlayerTickEventPreData> {
+        Ok(PlayerTickEventPreData {
+            player: add(state, self.player.clone())?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: PlayerTickEventPreData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: PlayerTickEventPreData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: PlayerTickEventPreData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PlayerTickEventPre from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for PlayerTickEventPost {
     type Wit = PlayerTickEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerTickEventPostData {
-        PlayerTickEventPostData {
-            player: add(state, self.player.clone()),
-        }
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<PlayerTickEventPostData> {
+        Ok(PlayerTickEventPostData {
+            player: add(state, self.player.clone())?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: PlayerTickEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: PlayerTickEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: PlayerTickEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PlayerTickEventPost from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for PotionBrewEventPost {
     type Wit = PotionBrewEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> PotionBrewEventPostData {
-        PotionBrewEventPostData {
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<PotionBrewEventPostData> {
+        Ok(PotionBrewEventPostData {
             block_pos: to_wasm_block_position(self.block_pos),
             stacks: self
                 .stacks
                 .iter()
                 .map(|stack| add_item_stack(state, stack))
-                .collect(),
-        }
+                .collect::<wasmtime::Result<Vec<_>>>()?,
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: PotionBrewEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: PotionBrewEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         let mut returned = data.stacks.into_iter();
         for stack in &mut self.stacks {
             if let Some(changed) = returned.next().and_then(|res| take_item_stack(state, res)) {
@@ -817,48 +856,56 @@ impl ToFromWasmEvent for PotionBrewEventPost {
         for extra in returned {
             discard(state, &extra);
         }
-    }
 
-    fn from_wasm_event(_data: PotionBrewEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct PotionBrewEventPost from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for LevelTickEventPre {
     type Wit = LevelTickEventPreData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LevelTickEventPreData {
-        LevelTickEventPreData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<LevelTickEventPreData> {
+        Ok(LevelTickEventPreData {
+            target_world: add(state, self.world.clone())?,
             has_time: self.has_time(),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: LevelTickEventPreData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: LevelTickEventPreData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: LevelTickEventPreData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct LevelTickEventPre from WASM")
+        Ok(())
     }
 }
 
 impl ToFromWasmEvent for LevelTickEventPost {
     type Wit = LevelTickEventPostData;
 
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> LevelTickEventPostData {
-        LevelTickEventPostData {
-            target_world: add(state, self.world.clone()),
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<LevelTickEventPostData> {
+        Ok(LevelTickEventPostData {
+            target_world: add(state, self.world.clone())?,
             has_time: self.has_time(),
-        }
+        })
     }
 
-    fn apply_wasm_event(&mut self, data: LevelTickEventPostData, state: &mut PluginHostState) {
+    fn apply_wasm_event(
+        &mut self,
+        data: LevelTickEventPostData,
+        state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
         data.cleanup_event(state);
-    }
 
-    fn from_wasm_event(_data: LevelTickEventPostData, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct LevelTickEventPost from WASM")
+        Ok(())
     }
 }
 
@@ -904,6 +951,87 @@ neoforge_cleanup!(PlayerTickEventPostData { player });
 neoforge_cleanup!(PotionBrewEventPostData { stacks });
 neoforge_cleanup!(LevelTickEventPreData { target_world });
 neoforge_cleanup!(LevelTickEventPostData { target_world });
+
+macro_rules! read_only_details {
+    ($event:ty, $record:ident, |$this:ident, $state:ident| $read:expr) => {
+        impl EventExtension<$record> for $event {
+            fn to_wasm_extension(&self, $state: &mut PluginHostState) -> wasmtime::Result<$record> {
+                let $this = self;
+                Ok($read)
+            }
+
+            fn apply_wasm_extension(
+                &mut self,
+                data: $record,
+                state: &mut PluginHostState,
+            ) -> wasmtime::Result<()> {
+                data.cleanup_event(state);
+                Ok(())
+            }
+        }
+    };
+}
+
+read_only_details!(BlockBreakEvent, BlockBreakDetails, |this, _state| {
+    BlockBreakDetails {
+        state_id: this.state.id.as_u16(),
+    }
+});
+read_only_details!(BlockPlaceEvent, BlockPlaceDetails, |this, _state| {
+    BlockPlaceDetails {
+        placed_state_id: this.placed_state.id.as_u16(),
+        replaced_state_id: this.replaced_state.id.as_u16(),
+    }
+});
+read_only_details!(
+    BlockMultiPlaceEvent,
+    BlockMultiPlaceDetails,
+    |this, _state| BlockMultiPlaceDetails {
+        replaced_blocks: this
+            .replaced_blocks
+            .iter()
+            .map(|(pos, state)| (to_wasm_block_position(*pos), state.id.as_u16()))
+            .collect(),
+    }
+);
+read_only_details!(ChunkLoad, ChunkLoadDetails, |this, state| {
+    ChunkLoadDetails {
+        chunk: add(state, (this.world.clone(), Arc::downgrade(&this.chunk)))?,
+    }
+});
+
+impl EventExtension<PlayerInteractDetails> for PlayerInteractEvent {
+    fn to_wasm_extension(
+        &self,
+        _state: &mut PluginHostState,
+    ) -> wasmtime::Result<PlayerInteractDetails> {
+        Ok(PlayerInteractDetails {
+            hit_vector: self.hit_vector.map(to_wasm_position),
+            left_click_action: self.left_click_action.map(to_wasm_left_click_action),
+            use_block: to_wasm_tri_state(self.use_block),
+            use_item: to_wasm_tri_state(self.use_item),
+            cancellation_result: to_wasm_interaction_result(self.cancellation_result),
+        })
+    }
+
+    // NeoForge has no setter for the hit vector and the dig action: keep the native ones.
+    fn apply_wasm_extension(
+        &mut self,
+        data: PlayerInteractDetails,
+        _state: &mut PluginHostState,
+    ) -> wasmtime::Result<()> {
+        self.use_block = from_wasm_tri_state(data.use_block);
+        self.use_item = from_wasm_tri_state(data.use_item);
+        self.cancellation_result = from_wasm_interaction_result(data.cancellation_result);
+        Ok(())
+    }
+}
+
+neoforge_cleanup!(BlockBreakDetails {});
+neoforge_cleanup!(BlockPlaceDetails {});
+neoforge_cleanup!(BlockMultiPlaceDetails {});
+neoforge_cleanup!(ChunkLoadDetails { chunk });
+neoforge_cleanup!(PlayerInteractDetails {});
 
 #[cfg(test)]
 mod tests {

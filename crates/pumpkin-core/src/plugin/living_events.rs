@@ -8,15 +8,15 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
-    potion::Effect,
+    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, entity::EntityType,
+    item_stack::ItemStack, potion::Effect,
 };
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
 
-use crate::entity::{EntityBase, living::LivingEntity, player::Player};
+use crate::entity::{EntityBase, item::ItemEntity, living::LivingEntity, player::Player};
 use crate::plugin::api::events::{
     Payload,
     living::{
@@ -317,7 +317,12 @@ pub fn living_drops(
             event.drops
         }
     });
-    world.spawn_item_drops(drops);
+    let pickup_delay = if living.entity.entity_type == &EntityType::PLAYER {
+        ItemEntity::DROPPED_PICKUP_DELAY
+    } else {
+        ItemEntity::DEFAULT_PICKUP_DELAY
+    };
+    world.spawn_item_drops_with_delay(drops, pickup_delay);
 }
 
 /// The player that `living` counts as its attacker, vanilla `getLastHurtByPlayer`: `killer` when

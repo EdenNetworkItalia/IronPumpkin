@@ -936,11 +936,13 @@ impl BlockRegistry {
         old_state_id: BlockStateId,
         notify: bool,
     ) {
-        self.create_missing_block_entity(world, position);
+        if block != old_state_id.to_block() {
+            self.create_missing_block_entity(world, position);
+        }
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
-            pumpkin_block.placed(PlacedArgs {
+            pumpkin_block.on_state_placed(PlacedArgs {
                 world,
                 block,
                 state_id,

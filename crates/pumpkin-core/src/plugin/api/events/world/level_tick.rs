@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use crate::world::World;
 
@@ -11,7 +11,7 @@ use crate::world::World;
 /// `NeoForge`: `net.neoforged.neoforge.event.tick.LevelTickEvent.Pre`, fired by
 /// `EventHooks.fireLevelTickPre` in `MinecraftServer.tickChildren` before the level tick. The
 /// worlds tick in parallel, so the handlers of two worlds can run at the same time.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LevelTickEventPre {
     /// The world that ticks (`LevelTickEvent#getLevel`).
     pub world: Arc<World>,
@@ -21,7 +21,7 @@ pub struct LevelTickEventPre {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.tick.LevelTickEvent.Post`, fired by
 /// `EventHooks.fireLevelTickPost` in `MinecraftServer.tickChildren` after the level tick.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LevelTickEventPost {
     /// The world that ticked (`LevelTickEvent#getLevel`).
     pub world: Arc<World>,

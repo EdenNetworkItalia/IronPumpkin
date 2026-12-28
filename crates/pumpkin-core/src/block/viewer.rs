@@ -1,14 +1,38 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{
-    block::entities::BlockEntity,
-    world::{World, game_event::GameEventContext},
-};
+use crate::{block::entities::BlockEntity, world::World};
 
 pub use pumpkin_inventory::ViewerCountTracker;
+
+/// Counts `source` in or out of the viewers of `inventory`. The first viewer and the last one
+/// cause the game event of `ContainerOpenersCounter` at each block of the container.
+pub fn change_viewers(
+    source: &dyn crate::entity::EntityBase,
+    inventory: &dyn pumpkin_inventory::Inventory,
+    opening: bool,
+) {
+    use pumpkin_data::game_event::GameEvent;
+    let world = source.get_entity().world.load();
+    let event = if opening {
+        GameEvent::ContainerOpen
+    } else {
+        GameEvent::ContainerClose
+    };
+    inventory.change_viewers(opening, &mut |tracker| {
+        if world
+            .get_block_entity(&tracker.position)
+            .is_some_and(|entity| {
+                entity
+                    .viewer_tracker()
+                    .is_some_and(|live| std::ptr::eq(live, tracker))
+            })
+        {
+            world.game_event(Some(source), event, tracker.position.to_centered_f64());
+        }
+    });
+}
 
 pub trait ViewerCountTrackerExt {
     fn update_viewer_count<T>(&self, entity: &T, world: &Arc<World>, position: &BlockPos)
@@ -27,15 +51,6 @@ impl ViewerCountTrackerExt for ViewerCountTracker {
             match (old, current) {
                 (n, 0) if n > 0 => {
                     entity.on_container_close(world, position);
-                    // `ContainerOpenersCounter.decrementOpeners`: the cause is the closing entity.
-                    let closer = self
-                        .take_last_closer()
-                        .and_then(|id| world.get_entity_by_id(id));
-                    world.emit_game_event_with_context(
-                        GameEvent::ContainerClose.name(),
-                        position.to_centered_f64(),
-                        &GameEventContext::of_entity(closer.as_deref()),
-                    );
                 }
                 (0, n) if n > 0 => {
                     entity.on_container_open(world, position);

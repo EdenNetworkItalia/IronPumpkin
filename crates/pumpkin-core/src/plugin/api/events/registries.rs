@@ -6,7 +6,7 @@ use std::{
 };
 
 use pumpkin_data::dynamic::{ContentKind, RegistryError};
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 /// Fires once for each registry that mods can fill.
 ///
@@ -22,7 +22,7 @@ use pumpkin_macros::Event;
 /// `minecraft:data_component_type`, `minecraft:sound_event`, `minecraft:mob_effect`,
 /// `minecraft:block`, `minecraft:entity_type` and `minecraft:item`, and fires the event for them
 /// in that order. The event has no cancel.
-#[derive(Event)]
+#[derive(NeoForgeEvent)]
 pub struct RegisterEvent {
     registry: ContentKind,
     error: Mutex<Option<RegisterEventError>>,

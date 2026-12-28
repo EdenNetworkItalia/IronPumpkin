@@ -487,14 +487,13 @@ impl Mob for EndermanEntity {
         self.get_carried_block().is_some()
     }
 
-    fn on_die(&self, _source: Option<&dyn EntityBase>) {
+    fn drop_custom_death_loot(&self) {
         let Some(block_state_id) = self.get_carried_block() else {
             return;
         };
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
-        if !world.level_info.load().game_rules.mob_drops || !self.take_carried_block(block_state_id)
-        {
+        if !self.take_carried_block(block_state_id) {
             return;
         }
 
@@ -509,7 +508,7 @@ impl Mob for EndermanEntity {
             block_state: Some(state),
             this_entity: Some(self),
             position: Some(entity.pos.load()),
-            world_time: world.level_info.load().day_time as u64,
+            world_time: world.get_time_of_day() as u64,
             tool: Some(tool),
             ..Default::default()
         };

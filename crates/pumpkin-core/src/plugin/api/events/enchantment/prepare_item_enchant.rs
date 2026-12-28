@@ -22,6 +22,7 @@ pub struct PrepareItemEnchantEvent {
     pub level_requirements: [i32; 3],
 
     /// The vanilla level costs of the 3 slots. Handlers cannot change it.
+    #[event(native)]
     original_level_requirements: [i32; 3],
 
     /// The enchantment clue ID for each of the 3 slots (-1 if none).
@@ -34,6 +35,7 @@ pub struct PrepareItemEnchantEvent {
     pub bookshelf_count: i32,
 
     /// The position of the enchanting table.
+    #[event(native)]
     pub pos: BlockPos,
 }
 

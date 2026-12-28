@@ -20,11 +20,13 @@ use std::{
 use pumpkin_core::{
     block::{
         BlockBehaviour, BlockHitResult, NormalUseArgs,
-        blocks::{
-            brushable_block::BrushableBlock, redstone::daylight_detector::DaylightDetectorBlock,
+        blocks::redstone::daylight_detector::DaylightDetectorBlock,
+        entities::{
+            BlockEntity, brushable_block::BrushableBlockBlockEntity, jukebox::JukeboxBlockEntity,
         },
-        entities::{brushable_block::BrushableBlockBlockEntity, jukebox::JukeboxBlockEntity},
     },
+    entity::EntityBase,
+    item::{ItemBehaviour, items::brush::BrushItem},
     plugin::{
         BoxFuture, Deferral, EventHandler, EventPriority, Payload,
         world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
@@ -40,7 +42,10 @@ use pumpkin_data::{
     sound::Sound,
 };
 use pumpkin_inventory::{Inventory, screen_handler::InventoryPlayer};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::{
+    Hand,
+    math::{position::BlockPos, vector3::Vector3},
+};
 use pumpkin_world::world::BlockFlags;
 
 /// How long a fire site may take. A fire site that waits for a lock that it holds never returns.
@@ -104,9 +109,9 @@ fn place(world: &Arc<World>, pos: BlockPos, block: &Block) {
     assert_eq!(world.get_block(&pos).id, block.id);
 }
 
-/// A brush stroke plays its sound with the hit counter of the block unlocked.
+/// A brush stroke plays its sound with the data of the block unlocked.
 #[test]
-fn the_brush_sound_handler_can_read_the_hit_counter() {
+fn the_brush_sound_handler_can_read_the_brushed_block() {
     let _serial = support::serial();
     let world = support::world();
     let x = 32_000;
@@ -114,21 +119,28 @@ fn the_brush_sound_handler_can_read_the_hit_counter() {
     place(&world, pos, &Block::SUSPICIOUS_SAND);
     let brushable = Arc::new(BrushableBlockBlockEntity::new(pos));
     world.add_block_entity(brushable.clone());
-    let read: Arc<Mutex<Vec<Option<i32>>>> = Arc::default();
+    let player = support::player("BrushSound");
+    player.get_entity().set_pos(pos.up().to_f64());
+    player.get_entity().set_rotation(0.0, 90.0);
+    let brush = ItemStack::new(1, &Item::BRUSH);
+    player.inventory().set_selected_slot(0);
+    player.inventory().set_stack(0, brush.clone());
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, brush.clone(), BrushItem::USE_DURATION);
+    let read: Arc<Mutex<Vec<bool>>> = Arc::default();
     let (record, entity) = (read.clone(), brushable);
     on::<PlayLevelSoundEventAtPosition, _>(move |event| {
         if event.position.x == f64::from(x) + 0.5 {
-            record
-                .lock()
-                .unwrap()
-                .push(entity.hits.try_lock().ok().map(|hits| *hits));
+            record.lock().unwrap().push(entity.has_loot_table());
         }
     });
 
-    let brushing = world;
-    within_timeout(move || BrushableBlock::brush(&brushing, &pos, &Block::SUSPICIOUS_SAND));
+    within_timeout(move || {
+        BrushItem.on_use_tick(&brush, player.as_ref(), BrushItem::USE_DURATION - 4);
+    });
 
-    assert_eq!(*read.lock().unwrap(), [Some(1)]);
+    assert_eq!(*read.lock().unwrap(), [false]);
 }
 
 /// A toggle of the daylight detector emits its game event with the abilities of the player

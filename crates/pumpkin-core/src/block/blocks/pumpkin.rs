@@ -66,10 +66,10 @@ impl crate::block::BlockBehaviour for PumpkinBlock {
             args.world.spawn_entity(item_entity);
         }
         args.player.damage_item_in_slot(args.equipment_slot, 1);
-        args.world.emit_game_event_by(
-            pumpkin_data::game_event::GameEvent::Shear.name(),
+        args.world.game_event(
+            Some(args.player.as_ref()),
+            pumpkin_data::game_event::GameEvent::Shear,
             args.position.to_centered_f64(),
-            &args.player.living_entity.entity,
         );
         args.player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Used,

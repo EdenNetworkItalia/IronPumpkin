@@ -33,7 +33,6 @@ use pumpkin_core::{
             anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
             player_drop_item::PlayerDropItemEvent,
             player_edit_book::PlayerEditBookEvent,
-            player_item_consume::PlayerItemConsumeEvent,
             player_item_damage::PlayerItemDamageEvent,
             player_item_mend::PlayerItemMendEvent,
             player_level_change::PlayerLevelChangeEvent,
@@ -399,6 +398,45 @@ fn saved_levels(player: &Player) -> Option<i32> {
     data.get_int("XpLevel")
 }
 
+/// Two threads change the levels of one player, and a handler of the level event spends some: each
+/// change stays, so spent levels do not come back.
+#[test]
+fn spent_levels_do_not_come_back() {
+    const SPENT: i32 = 7;
+    let _serial = support::serial();
+    let is_first = AtomicUsize::new(0);
+    on::<PlayerLevelChangeEvent, _>(move |event| {
+        if named(&event.player, "SpendsLevels") && is_first.fetch_add(1, Ordering::Relaxed) == 1 {
+            event.player.add_experience_levels(-SPENT);
+        }
+    });
+    let level = |player: &Player| player.experience_level.load(Ordering::Relaxed);
+    let player = player_at("SpendsLevels", 3610.0);
+    player.set_experience(30, 0.0, 0);
+    player.add_experience_levels(5);
+    assert_eq!(
+        level(&player),
+        35 - SPENT,
+        "the levels that the handler spent"
+    );
+
+    let player = player_at("RacesLevels", 3630.0);
+    player.set_experience(1000, 0.0, 0);
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for added in [1, -1] {
+            let (start, player) = (&start, &player);
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..500 {
+                    player.add_experience_levels(added);
+                }
+            });
+        }
+    });
+    assert_eq!(level(&player), 1000, "as many levels gained as spent");
+}
+
 /// The connection ends while a handler of the anvil event runs, and the file is saved then, so the
 /// player cannot pay any more. The take is undone. The handler of a cancelled event pays itself:
 /// the output falls to the ground, with the stack that the handler puts back.
@@ -515,7 +553,7 @@ fn a_player_that_leaves_during_a_use_does_not_use_the_item() {
     player
         .inventory
         .set_stack(0, ItemStack::new(1, &Item::SNOWBALL));
-    on::<PlayerItemConsumeEvent, _>(|event| {
+    on::<PlayerInteractEvent, _>(|event| {
         if named(&event.player, "UsesAndLeaves") {
             leave(&event.player);
         }
@@ -829,7 +867,7 @@ fn a_use_handler_that_moves_the_chestplate_makes_no_copy() {
         &EquipmentSlot::CHEST,
         ItemStack::new(1, &Item::IRON_CHESTPLATE),
     );
-    on::<PlayerItemConsumeEvent, _>(|event| {
+    on::<PlayerInteractEvent, _>(|event| {
         if named(&event.player, "MovesInUse") {
             let stack = event.player.inventory.remove_stack(0);
             event.player.inventory.set_stack(20, stack);

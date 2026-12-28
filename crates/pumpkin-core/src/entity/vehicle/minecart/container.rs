@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -16,7 +15,6 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, EntityBase, player::Player};
-use crate::world::game_event::GameEventContext;
 
 /// The `buffer` of `ContainerEntity.isChestVehicleStillValid`.
 const CHEST_VEHICLE_RANGE_BUFFER: f64 = 4.0;
@@ -31,11 +29,6 @@ pub struct MinecartInventory {
     /// a player or a chunk. Its copy holds the items, so a hopper or a screen that still has this
     /// inventory gets nothing.
     left_world: AtomicBool,
-    /// The entities with an open screen of a chest vehicle, each with the vehicle it opened
-    /// (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`). A close emits `container_close`
-    /// only for a registered viewer, so a cancelled open emits none. The vehicle stays here until
-    /// the screen closes, so that a vehicle removed meanwhile still gives its position.
-    viewers: Mutex<Vec<(i32, Arc<dyn EntityBase>)>>,
 }
 
 impl MinecartInventory {
@@ -47,7 +40,6 @@ impl MinecartInventory {
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
             left_world: AtomicBool::new(false),
-            viewers: Mutex::new(Vec::new()),
         }
     }
 
@@ -202,31 +194,6 @@ impl MinecartInventory {
         let inventory: Arc<dyn Inventory> = self.clone();
         crate::world::loot::fill_chest_inventory_handle(&inventory, &table, seed, params);
     }
-
-    /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
-    /// The vehicle gives its position also after its removal, as `position()` does.
-    fn emit_container_close(&self, closer: Option<i32>) {
-        let Some(closer) = closer else {
-            return;
-        };
-        let vehicle = {
-            let mut viewers = self
-                .viewers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(index) = viewers.iter().position(|(viewer, _)| *viewer == closer) else {
-                return;
-            };
-            viewers.remove(index).1
-        };
-        let entity = vehicle.get_entity();
-        let world = entity.world.load();
-        world.emit_game_event_with_context(
-            GameEvent::ContainerClose.name(),
-            entity.pos.load(),
-            &GameEventContext::of_entity(world.get_entity_by_id(closer).as_deref()),
-        );
-    }
 }
 
 impl Inventory for MinecartInventory {
@@ -288,14 +255,6 @@ impl Inventory for MinecartInventory {
                 }
                 keep
             })
-    }
-
-    fn on_close_by(&self, closer: Option<i32>) {
-        self.emit_container_close(closer);
-    }
-
-    fn on_spectator_close(&self, closer: Option<i32>) {
-        self.emit_container_close(closer);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -395,16 +354,16 @@ pub fn open(
             None,
         )
         .is_some();
-    // Registered once the screen is open, so that a cancelled open closes without an event.
     if opened
         && !hopper
         && let Some(vehicle) = vehicle
     {
-        inventory
-            .viewers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((player.entity_id(), vehicle));
+        player.open_container_vehicle.store(Some(vehicle));
+        entity.world.load().game_event(
+            Some(player.as_ref()),
+            pumpkin_data::game_event::GameEvent::ContainerOpen,
+            entity.pos.load(),
+        );
     }
     opened
 }

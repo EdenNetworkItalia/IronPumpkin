@@ -11,6 +11,7 @@ use crate::{entity::player::Player, world::World};
 /// `BlockRegistry::place_block` after `BlockPlaceEvent` and before the blocks change.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockMultiPlaceEvent {
     pub player: Arc<Player>,
     pub world: Arc<World>,
@@ -18,6 +19,7 @@ pub struct BlockMultiPlaceEvent {
     pub placed_blocks: Vec<(BlockPos, BlockStateId)>,
     /// The states that the placement replaces, in the order of `placed_blocks`
     /// (`getReplacedBlockSnapshots`).
+    #[event(native)]
     pub replaced_blocks: Vec<(BlockPos, &'static BlockState)>,
 }
 

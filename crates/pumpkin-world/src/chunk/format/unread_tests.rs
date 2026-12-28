@@ -50,7 +50,9 @@ fn load(mut root: NbtCompound) -> ChunkData {
     root.put_int("yPos", -4);
     // Without the freeze there is no placeholder.
     let _ = dynamic::freeze();
-    let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
+    let bytes = pumpkin_nbt::Nbt::new(String::new(), root)
+        .try_write()
+        .unwrap();
     ChunkData::from_bytes(&bytes, ORIGIN).unwrap()
 }
 
@@ -320,7 +322,7 @@ fn odd_records_survive() {
     let pig = NbtTag::Compound(block_entity("minecraft:pig", None));
     root.put_list("Entities", vec![pig]);
     let bytes = pumpkin_nbt::Nbt::new(String::new(), root.clone())
-        .write()
+        .try_write()
         .unwrap();
     let mut entities = ChunkEntityData::from_bytes(&bytes, ORIGIN).unwrap();
     // The writer of this server cannot make such a list, but the reader takes it from a file.
@@ -684,7 +686,9 @@ fn a_conversion_before_the_freeze_keeps_the_raw_entries() {
     let root_of = |palette: &[NbtTag]| {
         let mut root = test_chunk(vec![blocks_section(-4, palette)]).root_tag;
         root.put_int("yPos", -4);
-        pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap()
+        pumpkin_nbt::Nbt::new(String::new(), root)
+            .try_write()
+            .unwrap()
     };
     let lamp = || block("gone:lamp", &[("lit", "true")]);
     let stone = || block("minecraft:stone", &[]);
@@ -930,7 +934,9 @@ mod review {
         )])
         .root_tag;
         root.put_int("yPos", -4);
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root)
+            .try_write()
+            .unwrap();
         let bytes = ChunkData::from_bytes(&bytes, ORIGIN)
             .unwrap()
             .internal_to_pump_bytes()

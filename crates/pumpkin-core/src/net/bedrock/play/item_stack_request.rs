@@ -64,7 +64,7 @@ impl BedrockClient {
             // The client undoes a refused request, also the actions that the server did before.
             let mut is_out_of_sync = false;
             let is_usable = !player.is_leaving()
-                && !screen_handler.get_behaviour().closed
+                && !screen_handler.get_behaviour().is_closed()
                 && !player.is_spectator()
                 && screen_handler.can_use(player.as_ref());
 
@@ -2195,8 +2195,8 @@ mod tests {
             let pot = Arc::downcast::<DecoratedPotBlockEntity>(entity)
                 .ok()
                 .unwrap();
-            let content = pot.get_item().map(|stack| stack.item.registry_key);
-            assert_ne!(content, Some(Item::DIAMOND_BLOCK.registry_key));
+            let content = pumpkin_inventory::Inventory::get_stack(pot.as_ref(), 0);
+            assert_ne!(content.item, &Item::DIAMOND_BLOCK);
         })
         .await
     }

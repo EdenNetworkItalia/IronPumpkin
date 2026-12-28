@@ -17,7 +17,7 @@ use crate::entity::mob::shulker::ShulkerEntity;
 use crate::world::{BlockFlags, World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationStatus {
@@ -32,6 +32,7 @@ pub struct ShulkerBoxBlockEntity {
     progress: AtomicCell<f32>,
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 
@@ -55,12 +56,13 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     {
         let mut shulker_box = Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -81,6 +83,9 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.metadata.write_nbt(nbt);
     }
 
+    fn viewer_tracker(&self) -> Option<&ViewerCountTracker> {
+        Some(&self.viewers)
+    }
     fn is_ticking(&self) -> bool {
         true
     }
@@ -236,12 +241,13 @@ impl ShulkerBoxBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             animation: AtomicCell::new(AnimationStatus::Closed),
             progress: AtomicCell::new(0.0),
-            viewers: ViewerCountTracker::new(),
+            viewers: ViewerCountTracker::at(position),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -396,8 +402,12 @@ impl Inventory for ShulkerBoxBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.closed.update(&self.items, slot, update)
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
@@ -414,16 +424,8 @@ impl Inventory for ShulkerBoxBlockEntity {
         &SHULKER_SLOTS
     }
 
-    fn on_open(&self) {
-        self.viewers.open_container();
-    }
-
-    fn on_close(&self) {
-        self.viewers.close_container();
-    }
-
-    fn on_close_by(&self, closer: Option<i32>) {
-        self.viewers.close_container_by(closer);
+    fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {
+        self.viewers.change(opening, notify);
     }
 
     fn mark_dirty(&self) {
