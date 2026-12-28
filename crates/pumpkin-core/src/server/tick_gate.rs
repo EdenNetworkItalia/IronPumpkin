@@ -481,7 +481,13 @@ impl Server {
     ) -> impl Future<Output = Result<R, TickWaitError>> {
         let caller = Location::caller();
         async move {
-            let _inside = self.enter_for_plugin(caller).await?;
+            let mut enter = pin!(self.enter_for_plugin(caller));
+            // A plugin can have its own executor, and the wait needs a timer.
+            let _inside = std::future::poll_fn(|cx| {
+                let _runtime = self.runtime.enter();
+                enter.as_mut().poll(cx)
+            })
+            .await?;
             Ok(task())
         }
     }
