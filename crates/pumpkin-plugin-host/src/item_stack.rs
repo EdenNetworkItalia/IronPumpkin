@@ -641,7 +641,7 @@ impl ItemStack {
     }
 
     /// Removes a data component from this item stack.
-    /// As `ItemStack#remove` in NeoForge, the stack then does not have the component, also when its
+    /// As `ItemStack#remove` in `NeoForge`, the stack then does not have the component, also when its
     /// item has it by default.
     pub async fn remove_component(&self, component: DataComponent) {
         let mut stack = self.0.lock().await;

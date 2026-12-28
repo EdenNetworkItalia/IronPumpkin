@@ -14,10 +14,11 @@ use pumpkin_util::math::position::BlockPos;
 use uuid::Uuid;
 
 type Chain = (u64, u64);
+type Reads = HashMap<(Uuid, BlockPos), NbtCompound>;
 
 /// The last data that each call chain of a store read or wrote, by world and position.
 #[derive(Default)]
-pub struct BlockDataReads(Mutex<HashMap<Chain, HashMap<(Uuid, BlockPos), NbtCompound>>>);
+pub struct BlockDataReads(Mutex<HashMap<Chain, Reads>>);
 
 impl pumpkin_plugin_host::world::BlockDataReads for BlockDataReads {
     /// Keeps `data` until the call chain ends.

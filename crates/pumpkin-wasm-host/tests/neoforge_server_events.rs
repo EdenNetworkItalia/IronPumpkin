@@ -169,9 +169,13 @@ impl DynEventHandler for Counting {
     }
 }
 
-/// The events without a record have an `event-type` and no getter: a handler registered for the
-/// type by name receives the event, the same path a Wasm handler takes.
+/// The events without a record have a name and no getter: a handler registered for the name
+/// receives the event, the same path a Wasm handler takes.
 #[test]
+#[expect(
+    clippy::expect_used,
+    reason = "a test fails on the first missing value"
+)]
 fn a_plugin_receives_the_tags_update_and_the_shutdown() {
     let calls = Arc::new(AtomicUsize::new(0));
     let handler: Arc<dyn DynEventHandler> = Arc::new(Counting(Arc::clone(&calls)));
