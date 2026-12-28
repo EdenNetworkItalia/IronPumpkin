@@ -137,14 +137,14 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.97 (#231) Game master blocks and op-only block entity data need the vanilla permission checks
 - [x] 2.98 (#232) Stack use of the text component JSON output, and saved data deeper than the NBT reader accepts
 - [x] 2.99 (#233) Decode adventure mode block predicates like vanilla
-- [ ] 2.100 (#234) Clean up item stack patches like vanilla
+- [x] 2.100 (#234) Clean up item stack patches like vanilla
 - [x] 2.101 (#238) Merge upstream/master up to e908d6fa7 (156 commits)
 - [x] 2.102 (#239) Game event follow-ups: container_close of a removed chest vehicle, a stray close after a cancelled open, the shelf mushroom bounce sound, the painting drop in creative
 - [x] 2.103 (#240) Item-use place events: the powder snow bucket on a replaceable block, the skipped placed callback in the replay, the Used statistic on a cancel
 - [x] 2.104 (#241) Entity chunk eviction races an activation and saves entities twice
 - [x] 2.105 (#242) Entities stay live in a watched chunk that leaves FULL, and other leftovers of the chunk loading review
 - [x] 2.106 (#243) Every scheduled tick runs one game tick late
-- [ ] 2.107 (#244) Chunks tick before their post-processing marks ran, and the marks of the outer ring never run
+- [x] 2.107 (#244) Chunks tick before their post-processing marks ran, and the marks of the outer ring never run
 - [x] 2.108 (#245) Health is reset to 20 on every respawn and dimension change
 - [x] 2.109 (#246) A player death deletes most armor and off-hand items instead of dropping them
 - [x] 2.110 (#247) Merge upstream/master 78a398a07: the lighting engine, the v0.1 Wasm API removal and the host rename
@@ -155,14 +155,14 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.115 (#252) The headless bot sometimes misses the Wither in the peaceful despawn check (parked, label `later`)
 - [x] 2.116 (#256) The Used statistic counts twice for blocks and items that count it themselves
 - [x] 2.117 (#257) The screen of a removed chest vehicle stays open, and two more container and painting differences
-- [ ] 2.118 (#258) The GameTest clear can miss entities, a ride is saved in the chunk and not with its player, raiders spawn in chunks below FULL
+- [x] 2.118 (#258) The GameTest clear can miss entities, a ride is saved in the chunk and not with its player, raiders spawn in chunks below FULL
 - [x] 2.119 (#259) A player UUID never resolves in a selector, and message arguments resolve no selectors
 - [x] 2.120 (#260) The dragon and the wither use the mob despawn check, three entity kinds skip the invulnerability check, TNTPrimeEvent has one cause
 - [x] 2.121 (#261) A command block placed with auto does not run, and two more differences of block entity data on placement
-- [ ] 2.122 (#262) The item consume event fires on every use in the air, and other statistic conditions differ from vanilla
+- [x] 2.122 (#262) The item consume event fires on every use in the air, and other statistic conditions differ from vanilla
 - [x] 2.123 (#263) An unreadable player file is overwritten with default data
 - [x] 2.124 (#264) The screen of a block container stays open after the block is gone or out of reach
-- [ ] 2.125 (#265) Death drops that differ from vanilla: pillager and piglin inventories, the player drop delay and position, a spectator's drops
+- [x] 2.125 (#265) Death drops that differ from vanilla: pillager and piglin inventories, the player drop delay and position, a spectator's drops
 - [x] 2.126 (#266) A player may survive /kill in a test, the thrower of an item is not found for a player, and two message argument differences
 - [x] 2.127 (#267) The advancements file and the JSON config files are overwritten after a read error, and level.dat_old is never tried
 - [ ] 2.128 (#268) An item name or lore that the server cannot decode is lost on save (parked, label `later`)
@@ -170,25 +170,25 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.130 (#270) Chunks are written with DataVersion 5136 but in the pre-26.4 layout, so vanilla 26.4 regenerates them
 - [x] 2.131 (#271) The nightly full CI fails: a /proc test off Linux, two stale doc examples, a noisy timing test, a stack overflow on ARM64
 - [ ] 2.132 (#272) Align the API inventory, two events and the captures with NeoForge 26.4.1
-- [ ] 2.133 (#274) The trial spawner fires events while it holds its own lock
-- [ ] 2.134 (#275) The chest of an ocean ruin gets a loot seed that is not the vanilla one
-- [ ] 2.135 (#276) The autosave does not write live entities, so a crash loses them
+- [x] 2.133 (#274) The trial spawner fires events while it holds its own lock
+- [x] 2.134 (#275) The chest of an ocean ruin gets a loot seed that is not the vanilla one
+- [x] 2.135 (#276) The autosave does not write live entities, so a crash loses them
 - [x] 2.136 (#277) A chunk that waits for a missing biome can stay parked after the biome is registered
-- [ ] 2.137 (#278) map_decorations, bees, block_entity_data and number arguments of texts lose or change data
-- [ ] 2.138 (#279) Fail-safe data: keep unknown and unreadable saved data
-- [ ] 2.139 (#280) The autosave writes random_sequences.dat on the tick thread
-- [ ] 2.140 (#281) Save the scoreboard, boss bars, scheduled functions, stopwatches and command storage
-- [ ] 2.141 (#282) Block entities lose their attachments when a command or a block move builds them again
-- [ ] 2.142 (#283) Desert pyramid sand, mansion height and jungle temple trap differ from vanilla
-- [ ] 2.143 (#284) An overdue scheduled tick did not run on the first block tick (Windows nightly)
-- [ ] 2.144 (#285) A chunk saved with a lower bottom than its dimension is shown too high and loses sections
-- [ ] 2.145 (#286) An attachment change during the save of its chunk can be lost
-- [ ] 2.146 (#287) Duplication audit: menus, world and saves
-- [ ] 2.147 (#288) The pairing packets of an entity are not one bundle
-- [ ] 2.148 (#289) The entity tracker does not send the moves of players
-- [ ] 2.149 (#290) World border, weather and clocks do not survive a restart
-- [ ] 2.150 (#291) world: folders of an old world layout are ignored without a message
-- [ ] 2.151 (#294) Merge upstream 3b66305cb: World method moves, the plugin API compiler and 40 commits
+- [x] 2.137 (#278) map_decorations, bees, block_entity_data and number arguments of texts lose or change data
+- [x] 2.138 (#279) Fail-safe data: keep unknown and unreadable saved data
+- [x] 2.139 (#280) The autosave writes random_sequences.dat on the tick thread
+- [x] 2.140 (#281) Save the scoreboard, boss bars, scheduled functions, stopwatches and command storage
+- [x] 2.141 (#282) Block entities lose their attachments when a command or a block move builds them again
+- [x] 2.142 (#283) Desert pyramid sand, mansion height and jungle temple trap differ from vanilla
+- [x] 2.143 (#284) An overdue scheduled tick did not run on the first block tick (Windows nightly)
+- [x] 2.144 (#285) A chunk saved with a lower bottom than its dimension is shown too high and loses sections
+- [x] 2.145 (#286) An attachment change during the save of its chunk can be lost
+- [x] 2.146 (#287) Duplication audit: menus, world and saves
+- [x] 2.147 (#288) The pairing packets of an entity are not one bundle
+- [x] 2.148 (#289) The entity tracker does not send the moves of players
+- [x] 2.149 (#290) World border, weather and clocks do not survive a restart
+- [x] 2.150 (#291) world: folders of an old world layout are ignored without a message
+- [x] 2.151 (#294) Merge upstream 3b66305cb: World method moves, the plugin API compiler and 40 commits
 
 ## Workflow follow-up
 
