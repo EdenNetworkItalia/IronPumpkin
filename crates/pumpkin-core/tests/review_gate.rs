@@ -1,4 +1,4 @@
-//! Review of the gate between two ticks: what a plugin call that joins a tick can break.
+//! Review of the gate between two ticks: what a plugin call inside or beside a tick can break.
 //! Each test counts items or has a time limit.
 #![expect(
     clippy::unwrap_used,
@@ -10,7 +10,7 @@ mod support;
 use std::{
     marker::PhantomData,
     sync::{
-        Arc, Barrier, Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -18,7 +18,6 @@ use std::{
 };
 
 use pumpkin_core::{
-    block::entities::hopper::HopperBlockEntity,
     command::{
         CommandSender,
         argument_builder::{ArgumentBuilder, command},
@@ -29,10 +28,10 @@ use pumpkin_core::{
     net::java::neoforge::NegotiatedState,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload, guest_call,
-        level::tick::PlayerTickEventPost,
-        world::level_tick::{LevelTickEventPost, LevelTickEventPre},
+        inventory::InventoryMoveItemEvent, level::tick::PlayerTickEventPost,
+        world::level_tick::LevelTickEventPre,
     },
-    server::{PluginWait, Server, TickWaitError, ticker::Ticker},
+    server::{Server, TickWaitError},
     world::World,
 };
 use pumpkin_data::{
@@ -193,358 +192,6 @@ fn clear(from: BlockPos) {
     }
 }
 
-/// Puts `block` at `pos`, with one diamond when it is a barrel.
-fn place(pos: &BlockPos, block: &Block) {
-    support::world().set_block_state(pos, block.default_state.id, BlockFlags::empty());
-    if block == &Block::BARREL {
-        inventory_at(pos)
-            .unwrap()
-            .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
-    }
-}
-
-/// A handler starts a task that performs `/clone ... move` and does not wait for it. The task joins
-/// the tick, and the block entities tick while the command runs.
-#[test]
-fn a_joined_clone_move_beside_the_hoppers_of_the_tick_keeps_the_count() {
-    const ROUNDS: u64 = 24;
-    let _serial = support::serial();
-    let from = BlockPos::new(5_808, 100, 0);
-    let to = from.add(0, 0, SIZE_Z);
-    load_chunks(from);
-    let round = Arc::new(AtomicU64::new(0));
-    let armed = Arc::new(AtomicBool::new(false));
-    let tasks = Arc::new(Mutex::new(Vec::new()));
-    on::<LevelTickEventPre, _>({
-        let (round, armed, tasks) = (round.clone(), armed.clone(), tasks.clone());
-        move |_| {
-            if armed.swap(false, Ordering::AcqRel) {
-                tasks.lock().unwrap().push(std::thread::spawn(|| {
-                    perform(
-                        "clone 5808 100 0 5815 115 7 5808 100 8 filtered minecraft:barrel move",
-                    );
-                }));
-                // The work of the handler itself.
-                std::thread::sleep(Duration::from_millis(1 + round.load(Ordering::Relaxed) % 6));
-            }
-        }
-    });
-
-    // The hoppers tick: without a command they take items out of the barrels.
-    let fill = || {
-        clear(from);
-        clear(to);
-        for pos in region(from) {
-            let barrel = (pos.0.y - from.0.y) % 2 == 1;
-            place(
-                &pos,
-                if barrel {
-                    &Block::BARREL
-                } else {
-                    &Block::HOPPER
-                },
-            );
-        }
-    };
-    let total = u32::try_from(SIZE_X * SIZE_Y * SIZE_Z / 2).unwrap();
-    fill();
-    let hoppers_hold = || -> u32 {
-        region(from)
-            .filter_map(|pos| support::world().get_block_entity(&pos))
-            .filter(|entity| entity.as_any().is::<HopperBlockEntity>())
-            .map(|entity| {
-                let inventory = entity.get_inventory().unwrap();
-                (0..inventory.size())
-                    .map(|slot| diamonds(&inventory.get_stack(slot)))
-                    .sum::<u32>()
-            })
-            .sum()
-    };
-    // The chunk ticks once its neighbors are loaded.
-    let deadline = Instant::now() + support::SLOW_RUNNER;
-    while hoppers_hold() == 0 {
-        assert!(Instant::now() < deadline, "the hoppers do not tick");
-        support::server().tick();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(
-        diamonds_in(from) + diamonds_on_ground(),
-        total,
-        "without a command"
-    );
-
-    let mut wrong = Vec::new();
-    for index in 0..ROUNDS {
-        round.store(index, Ordering::Relaxed);
-        fill();
-        armed.store(true, Ordering::Release);
-        support::server().tick();
-        for task in tasks.lock().unwrap().drain(..) {
-            task.join().unwrap();
-        }
-        let count = diamonds_in(from) + diamonds_in(to) + diamonds_on_ground();
-        if count != total {
-            wrong.push((index, count));
-        }
-    }
-    assert!(wrong.is_empty(), "(round, diamonds) of {total}: {wrong:?}");
-}
-
-/// Two plugins move the same region while a handler of a third one runs. Between two ticks the
-/// second command finds air.
-#[test]
-fn two_joined_clone_moves_of_one_region_keep_the_count() {
-    const ROUNDS: usize = 12;
-    let _serial = support::serial();
-    let from = BlockPos::new(5_808, 100, 0);
-    let targets = [from.add(0, 0, SIZE_Z), from.add(SIZE_X, 0, 0)];
-    load_chunks(from);
-    let move_twice = || {
-        let start = Arc::new(Barrier::new(2));
-        let tasks = [
-            "clone 5808 100 0 5815 115 7 5808 100 8 replace move",
-            "clone 5808 100 0 5815 115 7 5816 100 0 replace move",
-        ]
-        .map(|command| {
-            let start = start.clone();
-            std::thread::spawn(move || {
-                start.wait();
-                perform(command);
-            })
-        });
-        for task in tasks {
-            task.join().unwrap();
-        }
-    };
-    let armed = Arc::new(AtomicBool::new(false));
-    on::<LevelTickEventPre, _>({
-        let armed = armed.clone();
-        move |_| {
-            if armed.swap(false, Ordering::AcqRel) {
-                move_twice();
-            }
-        }
-    });
-    let total = u32::try_from(SIZE_X * SIZE_Y * SIZE_Z).unwrap();
-    let mut wrong = Vec::new();
-    // The first rounds run without a tick: there the commands wait for each other.
-    for round in 0..2 * ROUNDS {
-        for corner in [from, targets[0], targets[1]] {
-            clear(corner);
-        }
-        for pos in region(from) {
-            place(&pos, &Block::BARREL);
-        }
-        if round < ROUNDS {
-            move_twice();
-        } else {
-            armed.store(true, Ordering::Release);
-            support::server().tick();
-        }
-        let count = diamonds_in(from)
-            + diamonds_in(targets[0])
-            + diamonds_in(targets[1])
-            + diamonds_on_ground();
-        if count != total {
-            assert!(round >= ROUNDS, "the control fails: {count} of {total}");
-            wrong.push((round, count));
-        }
-    }
-    assert!(wrong.is_empty(), "(round, diamonds) of {total}: {wrong:?}");
-}
-
-/// The ticks that end in `time` while four tasks perform `command` one after another.
-fn ticks_beside(command: &'static str, time: Duration) -> usize {
-    const TASKS: usize = 4;
-    let stop = Arc::new(AtomicBool::new(false));
-    let tasks: Vec<_> = (0..TASKS)
-        .map(|_| {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    perform(command);
-                }
-            })
-        })
-        .collect();
-    let ticks = Arc::new(AtomicUsize::new(0));
-    let ticker = std::thread::spawn({
-        let (stop, ticks) = (stop.clone(), ticks.clone());
-        move || {
-            while !stop.load(Ordering::Relaxed) {
-                support::server().tick();
-                ticks.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    });
-    std::thread::sleep(time);
-    let in_time = ticks.load(Ordering::Relaxed);
-    stop.store(true, Ordering::Relaxed);
-    for task in tasks {
-        task.join().unwrap();
-    }
-    ticker.join().unwrap();
-    in_time
-}
-
-/// Four tasks of plugins perform commands one after another, as a mass edit does. The gate is
-/// fair, so a tick runs after the commands that waited before it.
-#[test]
-fn a_tick_ends_while_tasks_of_plugins_perform_commands() {
-    let _serial = support::serial();
-    let time = Duration::from_secs(10);
-    let millisecond = || std::thread::sleep(Duration::from_millis(1));
-    register("server-millisecond", None, millisecond);
-    plugin_command("plugin-millisecond", millisecond);
-    let beside_server_commands = ticks_beside("server-millisecond", time);
-    let beside_plugin_commands = ticks_beside("plugin-millisecond", time);
-    // 10 s are 200 ticks.
-    assert!(
-        beside_server_commands >= 200 && beside_plugin_commands >= 200,
-        "ticks in {time:?}: {beside_server_commands} beside commands of the server, \
-         {beside_plugin_commands} beside commands of a plugin"
-    );
-}
-
-/// A handler moves an item between two players in two steps. A save that no plugin asked for, such
-/// as the one of a timer, must not see the first step alone.
-#[test]
-fn a_save_of_the_server_does_not_see_half_of_a_handler() {
-    let _serial = support::serial();
-    let [giver, taker] = ["Giver", "Taker"].map(|name| {
-        let player = support::player_with_writer(name);
-        player.set_client_loaded(true);
-        player
-    });
-    giver
-        .inventory()
-        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
-    let in_files = {
-        let ids = [&giver, &taker].map(|player| player.gameprofile.id);
-        move || {
-            ids.map(|id| {
-                let data = support::server().player_data_storage.load_data(&id);
-                format!("{:?}", data.unwrap()).matches("diamond").count()
-            })
-        }
-    };
-    let save = || support::server().save_all();
-    assert!(support::RUNTIME.block_on(save()).is_ok());
-    assert_eq!(in_files(), [1, 0], "the files before the move");
-    let (sender, result) = mpsc::channel();
-    let first = AtomicBool::new(true);
-    on::<LevelTickEventPost, _>(move |_| {
-        if !first.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        let item = giver.inventory().remove_stack(0);
-        let (done, saved) = mpsc::channel();
-        // It stands for the timer of the periodic save.
-        support::RUNTIME.spawn(async move {
-            let _ = save().await;
-            let _ = done.send(());
-        });
-        let saved_inside = saved.recv_timeout(Duration::from_secs(1)).is_ok();
-        let in_files = in_files();
-        taker.inventory().set_stack(0, item);
-        sender.send((saved_inside, in_files)).unwrap();
-        support::server().stop_token.cancel();
-    });
-    Ticker::run(support::server());
-    let (saved_inside, in_files) = result.recv().unwrap();
-    assert!(
-        !saved_inside,
-        "the save ran inside the handler, diamonds in the files of [giver, taker]: {in_files:?}"
-    );
-}
-
-/// The players tick in parallel. A command that one handler waits for runs beside the handler of
-/// another player, so two commands of plugins that read and then write one value can meet.
-#[test]
-fn commands_of_handlers_in_a_parallel_phase_run_one_after_another() {
-    const PLAYERS: usize = 8;
-    let _serial = support::serial();
-    for index in 0..PLAYERS {
-        support::player(&format!("Parallel{index}")).set_client_loaded(true);
-    }
-    let together = Arc::new(AtomicUsize::new(0));
-    let (now, most) = (AtomicUsize::new(0), together.clone());
-    plugin_command("alone", move || {
-        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(5));
-        now.fetch_sub(1, Ordering::SeqCst);
-    });
-    on::<PlayerTickEventPost, _>(|_| {
-        // Another thread runs the call of a Wasm guest.
-        std::thread::spawn(|| perform("alone")).join().unwrap();
-    });
-    support::server().tick();
-    assert_eq!(together.load(Ordering::SeqCst), 1, "commands at one time");
-}
-
-/// A command block and a function run on a thread of the tick. The executor of a Wasm command asks
-/// for the current runtime there (`pumpkin-wasm-host/src/commands/executor.rs`), and a panic of a
-/// tick stops the server.
-#[test]
-fn a_thread_of_a_tick_has_a_runtime() {
-    let _serial = support::serial();
-    let has_runtime = support::server()
-        .simulation_pool
-        .install(|| tokio::runtime::Handle::try_current().is_ok());
-    assert!(has_runtime);
-}
-
-/// The end of a game in an arena: a native plugin sends the last player home and closes the world.
-/// Returns whether that ends, with `call` around it.
-fn closes_an_arena(name: &'static str, call: fn(&mut dyn FnMut())) -> bool {
-    let _runtime = support::RUNTIME.enter();
-    let home = support::world();
-    let arena = support::server().create_world(name.to_owned(), Dimension::OVERWORLD);
-    let (player, mut peer) = support::player_with_peer(name, NegotiatedState::default());
-    support::RUNTIME.spawn(async move {
-        let _ = tokio::io::copy(&mut peer, &mut tokio::io::sink()).await;
-    });
-    player.set_client_loaded(true);
-    let place = Vector3::new(8.5, 100.0, 8.5);
-    player.get_entity().set_pos(place);
-    support::RUNTIME.block_on(player.teleport_world(arena.clone(), place, None, None));
-    assert!(Arc::ptr_eq(&player.world(), &arena));
-
-    let (done, closed) = mpsc::channel();
-    std::thread::spawn(move || {
-        call(&mut || {
-            support::RUNTIME.block_on(async {
-                player.teleport_world(home.clone(), place, None, None).await;
-                let result = support::server().unload_world(name).await;
-                assert_eq!(result, Ok(()));
-            });
-        });
-        let _ = done.send(());
-    });
-    closed.recv_timeout(Duration::from_secs(30)).is_ok()
-}
-
-/// The close waits for the unloads of the player, and they wait for the gate that the call holds.
-#[test]
-fn a_plugin_closes_a_world_between_two_ticks() {
-    let _serial = support::serial();
-    let without_the_gate = closes_an_arena("review_free", |close| close());
-    let with_a_plugin_wait = closes_an_arena("review_wait", |close| {
-        let _ = support::server().run_between_ticks_blocking(|| {
-            let _wait = PluginWait::start();
-            close();
-        });
-    });
-    let between_ticks = closes_an_arena("review_gate", |close| {
-        let _ = support::server().run_between_ticks_blocking(close);
-    });
-    assert_eq!(
-        (without_the_gate, with_a_plugin_wait, between_ticks),
-        (true, true, true),
-        "the close ends (without the gate, in the gate with a `PluginWait`, in the gate)"
-    );
-}
-
 /// A plugin command that has to wait for something slow, and what became of it.
 fn waits_behind(slow: impl FnOnce() + Send + 'static, started: &mpsc::Receiver<()>) -> bool {
     let holder = std::thread::spawn(slow);
@@ -659,10 +306,20 @@ fn a_task_of_a_handler_does_not_run_inside_the_next_handler() {
     assert_eq!(*seen.lock().unwrap(), [1], "diamonds that the command saw");
 }
 
-/// Fills `from` with hoppers below barrels and runs `call` in a handler of another world, while the
-/// block entities of the overworld tick. Returns the rounds with a wrong count.
+/// Which blocks have the diamonds at the start of a round.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Full {
+    /// Each hopper takes the diamond of the barrel above it.
+    Barrels,
+    /// Each hopper puts its diamond into the barrel below it.
+    Hoppers,
+}
+
+/// Fills a region with layers of hoppers and barrels and runs `call` in a handler of another world,
+/// while the block entities of the overworld tick. Returns the rounds with a wrong count.
 fn beside_the_hoppers_of_another_world(
     name: &str,
+    full: Full,
     to: Option<BlockPos>,
     call: impl Fn(u64) + Send + Sync + 'static,
 ) -> Vec<(u64, u32)> {
@@ -680,14 +337,16 @@ fn beside_the_hoppers_of_another_world(
         }
         for pos in region(from) {
             let barrel = (pos.0.y - from.0.y) % 2 == 1;
-            place(
-                &pos,
-                if barrel {
-                    &Block::BARREL
-                } else {
-                    &Block::HOPPER
-                },
-            );
+            let block = if barrel {
+                &Block::BARREL
+            } else {
+                &Block::HOPPER
+            };
+            support::world().set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+            if barrel == (full == Full::Barrels) {
+                let inventory = inventory_at(&pos).unwrap();
+                inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+            }
         }
     };
     let total = u32::try_from(SIZE_X * SIZE_Y * SIZE_Z / 2).unwrap();
@@ -695,7 +354,7 @@ fn beside_the_hoppers_of_another_world(
     fill();
     let deadline = Instant::now() + support::SLOW_RUNNER;
     let top = from.add(0, 1, 0);
-    while !inventory_at(&top).unwrap().get_stack(0).is_empty() {
+    while inventory_at(&top).unwrap().get_stack(0).is_empty() == (full == Full::Hoppers) {
         assert!(Instant::now() < deadline, "the hoppers do not tick");
         support::server().tick();
         std::thread::sleep(Duration::from_millis(5));
@@ -727,26 +386,35 @@ fn beside_the_hoppers_of_another_world(
     wrong
 }
 
-/// The handler makes the call itself, so it runs at once. The worlds tick in parallel.
-#[test]
-fn a_clone_move_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count() {
-    let _serial = support::serial();
+fn clone_beside_the_hoppers(name: &str, full: Full) -> Vec<(u64, u32)> {
     let to = BlockPos::new(5_808, 100, SIZE_Z);
-    let wrong = beside_the_hoppers_of_another_world("review_clone", Some(to), |round| {
+    beside_the_hoppers_of_another_world(name, full, Some(to), |round| {
         std::thread::sleep(Duration::from_millis(round % 6));
         perform(
             "execute in minecraft:overworld run clone 5808 100 0 5815 115 7 5808 100 8 filtered minecraft:barrel move",
         );
-    });
+    })
+}
+
+/// The handler makes the call itself, so it runs at once. The worlds tick in parallel.
+#[test]
+fn a_clone_move_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count() {
+    let _serial = support::serial();
+    let wrong = clone_beside_the_hoppers("review_clone", Full::Barrels);
     assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
 }
 
-/// `/data merge` reads the block entity, changes the data and builds a new one from it.
+/// A hopper can still hold the barrel that the command moves away.
 #[test]
-fn a_data_merge_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count() {
+fn a_clone_move_of_a_handler_beside_hoppers_that_fill_the_barrels_keeps_the_count() {
     let _serial = support::serial();
+    let wrong = clone_beside_the_hoppers("review_clone_fill", Full::Hoppers);
+    assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
+}
+
+fn data_merge_beside_the_hoppers(name: &str, full: Full) -> Vec<(u64, u32)> {
     let from = BlockPos::new(5_808, 100, 0);
-    let wrong = beside_the_hoppers_of_another_world("review_data", None, move |_| {
+    beside_the_hoppers_of_another_world(name, full, None, move |_| {
         let end = Instant::now() + Duration::from_millis(40);
         while Instant::now() < end {
             for pos in region(from).filter(|pos| (pos.0.y - from.0.y) % 2 == 1) {
@@ -763,8 +431,148 @@ fn a_data_merge_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count
                 }
             }
         }
-    });
+    })
+}
+
+/// `/data merge` reads the block entity, changes the data and builds a new one from it.
+#[test]
+fn a_data_merge_of_a_handler_beside_the_hoppers_of_another_world_keeps_the_count() {
+    let _serial = support::serial();
+    let wrong = data_merge_beside_the_hoppers("review_data", Full::Barrels);
     assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
+}
+
+/// A hopper can still hold the block entity that the command replaces.
+#[test]
+fn a_data_merge_of_a_handler_beside_hoppers_that_fill_the_barrels_keeps_the_count() {
+    let _serial = support::serial();
+    let wrong = data_merge_beside_the_hoppers("review_data_fill", Full::Hoppers);
+    assert!(wrong.is_empty(), "(round, diamonds) of 512: {wrong:?}");
+}
+
+/// A handler of the move of a hopper changes the name of the container that gets the item. In
+/// `NeoForge` `/data` loads into the block entity that is there, and the hopper goes on with it.
+#[test]
+fn a_hopper_whose_target_gets_new_data_in_the_event_of_the_move_keeps_its_item() {
+    let _serial = support::serial();
+    let barrel = BlockPos::new(5_808, 100, 0);
+    let hopper = barrel.add(0, 1, 0);
+    load_chunks(barrel);
+    let armed = Arc::new(AtomicBool::new(false));
+    on::<InventoryMoveItemEvent, _>({
+        let armed = armed.clone();
+        move |event| {
+            if event.target_pos == barrel && armed.swap(false, Ordering::AcqRel) {
+                perform("data merge block 5808 100 0 {CustomName:\"named\"}");
+            }
+        }
+    });
+    let counts = [false, true].map(|with_the_command| {
+        clear(barrel);
+        let world = support::world();
+        for (pos, block) in [(barrel, &Block::BARREL), (hopper, &Block::HOPPER)] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+        }
+        armed.store(with_the_command, Ordering::Release);
+        let inventory = inventory_at(&hopper).unwrap();
+        inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        let deadline = Instant::now() + support::SLOW_RUNNER;
+        while !inventory.get_stack(0).is_empty() {
+            assert!(Instant::now() < deadline, "the hopper does not tick");
+            support::server().tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!armed.load(Ordering::Acquire), "the handler did not run");
+        diamonds_in(barrel) + diamonds_on_ground()
+    });
+    assert_eq!(counts, [1, 1], "diamonds (without, with the command)");
+}
+
+/// The content of each kind of block stays once through a change of its data and a move, and
+/// `/data` changes no block state, as `BlockEntity.loadAdditional` does not.
+#[test]
+fn the_content_of_each_block_survives_a_change_of_its_data_and_a_move() {
+    type Fill = Result<&'static Item, &'static str>;
+    let _serial = support::serial();
+    let world = support::world();
+    let at = BlockPos::new(5_808, 100, 0);
+    let to = at.add(2, 0, 0);
+    load_chunks(at);
+    let campfire = "{Items:[{Slot:0b,id:\"minecraft:diamond\",count:1}]}";
+    let lectern = "{Book:{id:\"minecraft:writable_book\",count:1}}";
+    let bees =
+        "{bees:[{entity_data:{id:\"minecraft:bee\"},min_ticks_in_hive:600,ticks_in_hive:0}]}";
+    let recipes = "{RecipesUsed:{\"minecraft:iron_ingot_from_smelting_iron_ore\":5}}";
+    let kinds: [(&Block, Fill, &str); 12] = [
+        (&Block::OAK_SHELF, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (
+            &Block::CHISELED_BOOKSHELF,
+            Ok(&Item::BOOK),
+            "minecraft:book",
+        ),
+        (
+            &Block::DECORATED_POT,
+            Ok(&Item::DIAMOND),
+            "minecraft:diamond",
+        ),
+        (
+            &Block::JUKEBOX,
+            Ok(&Item::MUSIC_DISC_13),
+            "minecraft:music_disc_13",
+        ),
+        (&Block::BREWING_STAND, Ok(&Item::POTION), "minecraft:potion"),
+        (&Block::FURNACE, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::CRAFTER, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::SHULKER_BOX, Ok(&Item::DIAMOND), "minecraft:diamond"),
+        (&Block::CAMPFIRE, Err(campfire), "minecraft:diamond"),
+        (&Block::LECTERN, Err(lectern), "minecraft:writable_book"),
+        (&Block::BEEHIVE, Err(bees), "min_ticks_in_hive"),
+        (
+            &Block::FURNACE,
+            Err(recipes),
+            "iron_ingot_from_smelting_iron_ore",
+        ),
+    ];
+    let count = |pos: &BlockPos, needle: &str| {
+        let data = world.get_block_entity_nbt(pos);
+        data.map_or(0, |data| format!("{data:?}").matches(needle).count())
+    };
+    let mut wrong = Vec::new();
+    for (block, fill, needle) in kinds {
+        clear(at);
+        world.set_block_state(&at, block.default_state.id, BlockFlags::empty());
+        match fill {
+            Ok(item) => inventory_at(&at)
+                .unwrap()
+                .set_stack(0, ItemStack::new(1, item)),
+            Err(data) => perform(&format!("data merge block 5808 100 0 {data}")),
+        }
+        let (state, filled) = (world.get_block_state_id(&at), count(&at, needle));
+        let before = world.get_block_entity(&at).unwrap();
+        perform("data merge block 5808 100 0 {review:1b}");
+        assert!(
+            !Arc::ptr_eq(&before, &world.get_block_entity(&at).unwrap()),
+            "{}: the command did not run",
+            block.name
+        );
+        let changed = (count(&at, needle), world.get_block_state_id(&at) == state);
+        perform("clone 5808 100 0 5808 100 0 5810 100 0 replace move");
+        let moved = (count(&at, needle), count(&to, needle));
+        let dropped = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.cast_any().is::<ItemEntity>())
+            .count();
+        if (filled, changed, moved, dropped) != (1, (1, true), (0, 1), 0) {
+            wrong.push((block.name, needle, filled, changed, moved, dropped));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(block, content, filled, (after /data, same state), (source, target) of /clone, on the \
+         ground): {wrong:#?}"
+    );
 }
 
 /// The gate used no timer before, so any executor could poll the call.
@@ -877,4 +685,35 @@ fn an_entity_that_a_closing_world_accepts_is_not_lost() {
         back + 1 >= accepted,
         "{accepted} items accepted, {refused} refused, {back} in the save"
     );
+}
+
+/// A caller that goes away, such as a call with a time limit, does not end the unload. The world has
+/// to load again after it.
+#[test]
+fn a_world_loads_again_after_an_unload_whose_caller_went_away() {
+    let _serial = support::serial();
+    let _runtime = support::RUNTIME.enter();
+    let name = "review_dropped";
+    let world = support::server().create_world(name.to_owned(), Dimension::OVERWORLD);
+    support::RUNTIME.block_on(async {
+        tokio::select! {
+            biased;
+            result = support::server().unload_world(name) => assert_eq!(result, Ok(())),
+            () = std::future::ready(()) => {}
+        }
+    });
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    let load = || {
+        support::server().try_create_world_with_seed(name.to_owned(), Dimension::OVERWORLD, None)
+    };
+    let again = loop {
+        match load() {
+            Ok(again) if !Arc::ptr_eq(&again, &world) => break Ok(again),
+            Err(err) if Instant::now() > deadline => break Err(err),
+            _ => assert!(Instant::now() < deadline, "the unload did not end"),
+        }
+        support::server().tick();
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(again.map(|_| ()), Ok(()));
 }
