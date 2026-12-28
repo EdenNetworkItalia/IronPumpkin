@@ -2511,7 +2511,7 @@ fn two_players_brush_one_item_out_of_a_block() {
     let players = two_players(pos);
     for player in &players {
         let entity = player.get_entity();
-        entity.set_pos(pos.to_f64() + Vector3::new(0.5, 1.0, 0.5));
+        entity.set_pos(pos.up().to_f64());
         entity.set_rotation(0.0, 90.0);
     }
     let sand = Block::SUSPICIOUS_SAND.default_state.id;
@@ -2536,7 +2536,7 @@ fn two_players_brush_one_item_out_of_a_block() {
             // Ten strokes, with the cooldown of the block between them.
             for _ in 0..10 {
                 assert_eq!(world.get_block(&pos), &Block::SUSPICIOUS_SAND);
-                race(&players, |player| brush_stroke(player));
+                race(&players, brush_stroke);
                 world.level_time.lock().unwrap().world_age += 10;
             }
             assert_eq!(world.get_block(&pos), &Block::SAND);
