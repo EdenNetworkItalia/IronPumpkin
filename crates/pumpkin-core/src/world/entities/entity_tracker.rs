@@ -3,7 +3,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU32,
     Ordering::{self, Relaxed},
 };
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, TryLockResult};
 
 use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
@@ -270,6 +270,14 @@ impl PendingActorData {
     }
 }
 
+fn unless_held<T>(lock: TryLockResult<T>) -> Option<T> {
+    match lock {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 struct TrackingViewer {
     bedrock_spawn_queued: AtomicBool,
     forgotten: AtomicBool,
@@ -321,6 +329,8 @@ pub struct TrackedEntity {
     sends: AtomicU32,
     /// A pairing ran during a send, so the next send gives the whole state.
     resync: AtomicBool,
+    /// The last [`Self::get_effective_range`] that saw all passengers.
+    effective_range: AtomicU32,
     bedrock_was_riding: AtomicBool,
     bedrock_pos: AtomicCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
@@ -369,6 +379,7 @@ impl TrackedEntity {
             was_riding: AtomicBool::new(false),
             sends: AtomicU32::new(0),
             resync: AtomicBool::new(false),
+            effective_range: AtomicU32::new(range),
             bedrock_was_riding: AtomicBool::new(false),
             bedrock_pos: AtomicCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
@@ -763,30 +774,39 @@ impl TrackedEntity {
         );
     }
 
+    /// Returns `false` when the lock of a list of passengers is held.
     fn collect_indirect_passengers(
         entity: &Arc<dyn EntityBase>,
         result: &mut Vec<Arc<dyn EntityBase>>,
-    ) {
-        if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
-            for passenger in passengers.iter() {
-                result.push(passenger.clone());
-                Self::collect_indirect_passengers(passenger, result);
-            }
-        }
+    ) -> bool {
+        let Some(passengers) = unless_held(entity.get_entity().passengers.try_lock()) else {
+            return false;
+        };
+        passengers.iter().fold(true, |complete, passenger| {
+            result.push(passenger.clone());
+            Self::collect_indirect_passengers(passenger, result) && complete
+        })
     }
 
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
         let mut effective_range = self.tracking_range;
         let mut passengers = Vec::new();
-        Self::collect_indirect_passengers(&self.entity, &mut passengers);
+        let complete = Self::collect_indirect_passengers(&self.entity, &mut passengers);
         for passenger in passengers {
             let passenger_range = passenger.get_entity().entity_type.client_tracking_range;
             if passenger_range > effective_range {
                 effective_range = passenger_range;
             }
         }
-        effective_range
+        if complete {
+            self.effective_range.store(effective_range, Relaxed);
+            effective_range
+        } else {
+            // A pairing on another thread reads the passengers. A smaller range would remove a
+            // viewer until the next update.
+            effective_range.max(self.effective_range.load(Relaxed))
+        }
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
