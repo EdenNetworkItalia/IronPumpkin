@@ -19,7 +19,7 @@ impl JavaClient {
         face: BlockDirection,
         event: &PlayerInteractEvent,
     ) {
-        super::resend_use_item_on(player, world, position, face);
+        super::resend_use_item_on(player, world, position, face, hand);
         interact_events::swing_for(player, hand, event.cancellation_result);
     }
 }
