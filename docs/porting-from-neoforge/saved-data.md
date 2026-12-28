@@ -19,10 +19,14 @@ After a crash the disk holds the moment of the last full save. A stack that move
 What can still go wrong in a crash, as in vanilla:
 
 - The crash comes between two files of one save. A stack that moved since the save before can then be in both files or in none.
-- A file of a world or of the server does not write. The other files of the save are written. The file goes into the next save, and until then it holds an older moment. The log has the error.
+- A file of a world or of the server does not write. The other files of the save are written. The file goes into the next save, and until then it holds an older moment.
 - A stack that is on the cursor of a player during a save is in no file. A crash before the next save loses it.
 
-**Files of players.** When the server cannot replace the file of a player, it writes the same data into the folder `unwritten` beside it, and the next join reads it there. The name of this file has the hash of the content that it replaces. The server ignores it, and logs that, when the own file has changed since. When the second place does not write either, for example because the disk is full, the save changes no file at all. The operators and the log get the error, and the next save tries again.
+**Files of players.** When the server cannot replace the file of a player, it writes the same data into the folder `unwritten` beside it, and the next join reads it there. The name of this file has the hash of the content that it replaces. The server ignores it, and logs that, when the own file has changed since. When the second place does not write either, for example because the disk is full, the save changes no file at all. The next save tries again.
+
+The log and the operators get the error of a file one time, and a message when the file is written again. The server tries again every 30 seconds.
+
+**Items of a player that left.** From the copy of the state on, the inventory, the ender chest, the parrots on the shoulders and the chest of a ride give nothing and take nothing. A mod that still holds one of them reads empty stacks when it takes an item out. The chest of a boat or a minecart that unloads with its chunk does the same. The next session of the player and the vehicle that loads again have their own copy.
 
 ## Key Differences
 
