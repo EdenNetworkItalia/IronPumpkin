@@ -229,6 +229,13 @@ impl ServerPlayerData {
     /// After an error the player must not play: it would get default data. The storage logged the
     /// path. [`PlayerDataError::Io`] can pass, any other error stays until an administrator acts.
     pub fn load_data(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        // Newer than the file, and than the state of an earlier leave that still waits.
+        let is_parting = |player: &Arc<Player>| player.gameprofile.id == *uuid;
+        if self.parting().iter().any(is_parting) {
+            return Err(PlayerDataError::Io(std::io::Error::other(
+                "the state of the last session could not be written yet",
+            )));
+        }
         let left = lock(&self.left).get(uuid).cloned();
         if let Some(left) = left {
             // A mod reads its own file next, so it has to be as new as the state.
@@ -236,13 +243,6 @@ impl ServerPlayerData {
                 self.fire_save_to_file(&left.player);
             }
             return Ok(Some(left.data.clone()));
-        }
-        // The file is older than what the last session holds.
-        let is_parting = |player: &Arc<Player>| player.gameprofile.id == *uuid;
-        if self.parting().iter().any(is_parting) {
-            return Err(PlayerDataError::Io(std::io::Error::other(
-                "the state of the last session could not be written yet",
-            )));
         }
         let (found, data) = self.storage.load_player_data(uuid)?;
         if let Some(ride) = data.get_compound("RootVehicle").map(ride_uuids)
