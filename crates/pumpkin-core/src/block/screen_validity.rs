@@ -49,6 +49,10 @@ impl ScreenHandlerFactory for ValidatedFactory {
         Some(handler)
     }
 
+    fn on_opened(&self) {
+        self.inner.on_opened();
+    }
+
     fn get_display_name(&self) -> TextComponent {
         self.inner.get_display_name()
     }
