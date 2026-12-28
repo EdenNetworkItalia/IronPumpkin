@@ -531,6 +531,56 @@ A set of a mod normally names mod sounds. The five sounds of `SoundType` are val
 
 Rejected alternative: the key as a string in each block state. The step sound reads it for each moving entity.
 
+### Data pack enchantments
+
+An item holds `&'static Enchantment`, and the generated constants hold the 43 vanilla enchantments with their effects. The entry of a data pack reaches the client as registry data, but no item can hold it as active data. Vanilla loads the registry `minecraft:enchantment` once, at the start, and a `/reload` does not load it again.
+
+Runtime form. The struct `Enchantment` stays, and so does each signature with `&'static Enchantment`. The new file `enchantment_loader.rs` in `crates/pumpkin-core/src/data/datapack/` decodes each file of the packs into a leaked `&'static Enchantment`, as `dynamic_registries.rs` of `pumpkin-data` does for effects and attributes. The new module `dynamic_enchantments.rs` of `pumpkin-data` holds the frozen table, one slice in id order in a `OnceLock`. The codegen changes these parts:
+- the field `loaded: bool`, false in each generated constant and true for an entry of a pack;
+- the missing components `damage_immunity`, `crossbow_charging_sounds` and `trident_sound`, and the value effects `all_of` and `exponential`;
+- one arm of `LootCondition` that holds a `&'static DynamicLootCondition`, for the `requirements` that a file can have. `check_dynamic_condition` of the loot code tests it.
+
+Lookups. `from_name`, `from_id` and `all()` ask the table first and the generated list second. The direct readers of `Enchantment::ALL` call `all()`. A pack file with a vanilla name replaces the value of that name. A compare with a constant, for example `== Enchantment::PUNCH`, compares ids and still holds.
+
+Ids. The id is the raw id of the registry data: the vanilla ids 0 to 42 stay, and the new entries follow in the order of their full names (`merge_dynamic_registry_entries`). It stays a `u8`, so the registry holds 256 entries. The loader leaves an entry above this limit out of the table and out of the registry data, with a log line.
+
+Files. The table installs after the tags and before the recipes and loot tables, because these name enchantments. A file that does not decode is skipped through `load_error.rs` before the merge. So it is in neither the table nor the registry data, and the ids of both sides agree. A broken file with a vanilla name leaves the generated enchantment in place.
+
+Tags. The fields `supported_items`, `primary_items` and `exclusive_set` hold a `Tag`. A generated tag name gives the generated constant. A tag of a pack gives a leaked `Tag` with its index, and a list of names gives a leaked `Tag` with the index `u16::MAX`. `can_enchant`, `is_primary_item` and `are_compatible` read the members through the accessor of the decision "Data pack tags". The tags of the enchantment registry join the effective tag table, so `minecraft:in_enchanting_table`, `minecraft:tradeable` and `minecraft:curse` accept the new entries. The enchanting table, the villager trades and the loot functions read these tags through the accessor.
+
+Reload. The first data pack load installs the table and the entries. A later load keeps both, also when no client has joined, because items in memory hold references and ids. The tags load again, as in vanilla.
+
+Sync. The registry data carries the full entry to each connection. For a `Display` connection the loader computes a second form of an entry once. This form has no mod item in a direct list and no effect component that names a mod entry. A vanilla client disconnects on an unknown name. The server still runs each of them. `handle_known_packs` in `known_packs.rs` picks the form by the connection mode.
+
+Absent pack. `read_enchantment_levels` in `combat.rs` leaves an unknown enchantment out of the active component and keeps its name and level in the unread part of the item. The save writes it back unchanged. The known enchantments of the item stay active. The enchantment is active again when its pack returns.
+
+Effects. `EnchantmentHelper` runs the components of a `loaded` enchantment. It tests the `requirements` of each effect with the loot context of vanilla (`damageContext`, `itemContext`, `locationContext`, `entityContext` and `blockHitContext` of `Enchantment`). So a helper function whose effect has a condition gets the victim, the source and the holder from its caller. A generated enchantment keeps its present path. A site that names a vanilla enchantment today asks the component for a `loaded` enchantment, also when the entry replaces a vanilla one:
+
+| Site | Name today | Component |
+|:--|:--|:--|
+| `modify_damage_against`, and `spear.rs` | the vanilla damage enchantments | `damage` |
+| `modify_damage_protection_against`, and `living.rs` | the vanilla protection enchantments | `damage_protection` |
+| `modify_melee_knockback`, and `spear.rs` | `PUNCH`, `KNOCKBACK` | `knockback` |
+| `on_hit_block` | `CHANNELING` | `hit_block` |
+| `should_apply_durability_damage_with` in `item_stack/mod.rs` | `UNBREAKING` | `item_damage` |
+| `bow.rs` | `INFINITY` | `ammo_use` |
+| `crossbow.rs` | `QUICK_CHARGE` | `crossbow_charge_time`, `crossbow_charging_sounds` |
+| `trident.rs` in `item/items/` | `RIPTIDE` | `trident_spin_attack_strength`, `trident_sound` |
+| `equipment.rs` in `entity/mob/` | `BINDING_CURSE` | `prevent_armor_change` |
+| `magma.rs`, `campfire.rs` | `FROST_WALKER` | `damage_immunity` |
+| the equipment drops in `living.rs` | `LOOTING` | `equipment_drops` |
+
+Wasm plugins. The WIT enum `enchantment` has the vanilla entries by position, and the host converts an id with a `transmute`. An id above 42 is undefined behaviour there. The conversion becomes a checked function that returns `None` for an id outside the enum. An event list for a plugin leaves such an enchantment out, and the write-back of the plugin keeps it. The host sends no event whose single enchantment has no WIT value.
+
+Cost. An item with vanilla enchantments only pays one compare of `loaded` per enchantment at an effect site. A lookup by name or id pays one atomic load. The tick loop pays nothing more.
+
+Rejected alternatives:
+- `Arc<Enchantment>` or owned fields in the items: each signature with `&'static Enchantment` in about 50 files changes, most of them upstream files.
+- A second type next to `Enchantment`, as an enum or a trait object: each reader then has two cases.
+- Runtime data in place of the generated constants: upstream names the constants, and each merge would conflict.
+- New entries at a `/reload`: vanilla does not load them, and the ids of clients and items would move.
+- Ids with 16 bits: the item code, the location effect keys and the villager trades use `u8`, and no pack that we know needs more than 256 enchantments.
+
 ### World generation
 
 The vanilla placement modifiers of #189 land first. Mod features and placed features get keys in an overlay table next to the generated enums (`research/worldgen-tickets.md` section 3.1, K1). The codegen adds one variant to the generated enum `PlacedFeature`: `Mod(u16)`, an index into the frozen overlay in name order. This index is an identity only. It has no part in the generation order or in a seed. `from_name` and `to_name` read the overlay for a name outside the `minecraft` namespace and for this variant. `PLACED_FEATURES` lookups fall through to the overlay. So a mod feature travels through the 63 files that name the type, and no signature changes.
