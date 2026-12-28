@@ -1,3 +1,4 @@
+use crate::guest;
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::item_stack::ItemStack as Stack;
 use pumpkin_inventory::{
@@ -22,6 +23,9 @@ pub type Hand = crate::event_types::Hand;
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn Storage>),
+    /// The inventory of a jukebox: its changes fire game events, so the calls that return nothing
+    /// run through the deferred queue, in call order with the jukebox imports.
+    Jukebox(Arc<dyn Storage>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
 }
@@ -48,6 +52,87 @@ pub(crate) fn remove_stack(inventory: &dyn Storage, slot: usize) -> Option<ItemS
     Some(stack)
 }
 
+/// Copies a stack inside a blocking call.
+fn copy_stack(item: ItemStack) -> Stack {
+    Arc::try_unwrap(item).map_or_else(|item| item.blocking_lock().clone(), Mutex::into_inner)
+}
+
+fn copy_optional(item: Option<ItemStack>) -> Stack {
+    item.map_or_else(|| Stack::EMPTY.clone(), copy_stack)
+}
+
+/// Empties the 36 main slots of `player`, without the sync of the open container.
+fn clear_main_slots(player: &Player) {
+    for slot in 0..Slots::MAIN_SIZE {
+        player.inventory().set_stack(slot, Stack::EMPTY.clone());
+        player.try_send_slot_set_packet(&CSetPlayerInventory::new(
+            (slot as i32).into(),
+            &ItemStackSerializer::from(Stack::EMPTY.clone()),
+        ));
+    }
+}
+
+/// Puts `stack` into the inventory of `player`: the selected slot, the off hand and the storage
+/// slots merge first, then empty storage slots take the rest. Returns what did not fit.
+fn give_to_player(player: &Player, mut stack: Stack) -> Stack {
+    let inv = player.inventory();
+    let max_per_slot = stack
+        .get_max_stack_size()
+        .min(inv.get_max_count_per_stack());
+    let merges = max_per_slot > 1 && stack.get_damage() == 0;
+    let mut fill = |slot: usize, wants_empty: bool| {
+        let mut shown = None;
+        inv.update_stack(slot, &mut |held| {
+            let changed = pour(&mut stack, held, max_per_slot, wants_empty);
+            if changed {
+                shown = Some(held.clone());
+            }
+            changed
+        });
+        if let Some(shown) = shown {
+            player.sync_hand_slot(slot, shown);
+        }
+    };
+    if merges {
+        let selected = inv.get_selected_slot() as usize;
+        for slot in [selected, Slots::OFF_HAND_SLOT]
+            .into_iter()
+            .chain(0..Slots::MAIN_SIZE)
+        {
+            fill(slot, false);
+        }
+    }
+    for slot in 0..Slots::MAIN_SIZE {
+        fill(slot, true);
+    }
+    stack
+}
+
+/// Moves items from `from` into `held`, the stack of a slot, up to `max_per_slot`. It fills an
+/// empty slot if `wants_empty`, else it merges into equal items. Returns whether it moved any.
+fn pour(from: &mut Stack, held: &mut Stack, max_per_slot: u8, wants_empty: bool) -> bool {
+    if from.is_empty() || held.is_empty() != wants_empty {
+        return false;
+    }
+    if wants_empty {
+        let transfer = from.item_count.min(max_per_slot);
+        if transfer == 0 {
+            return false;
+        }
+        *held = from.split(transfer);
+        return true;
+    }
+    let transfer = from
+        .item_count
+        .min(max_per_slot.saturating_sub(held.item_count));
+    if transfer == 0 || !held.are_items_and_components_equal(from) {
+        return false;
+    }
+    held.increment(transfer);
+    from.decrement(transfer);
+    true
+}
+
 async fn unpack(item: Option<ItemStack>) -> Stack {
     match item {
         Some(item) => item.lock().await.clone(),
@@ -63,7 +148,7 @@ fn item_id_matches(registry_key: &str, item_id: &str) -> bool {
 impl Inventory {
     fn size(&self) -> usize {
         match &self.0 {
-            InventoryProvider::Generic(inv) => inv.size(),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.size(),
             InventoryProvider::PlayerMain(_) => 36,
             InventoryProvider::PlayerEnderChest(_) => 27,
         }
@@ -71,7 +156,9 @@ impl Inventory {
 
     fn get_slot(&self, slot: usize) -> Stack {
         match &self.0 {
-            InventoryProvider::Generic(inv) => inv.get_stack(slot),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+                inv.get_stack(slot)
+            }
             InventoryProvider::PlayerMain(player) => {
                 if slot < 36 {
                     player.inventory().get_stack(slot)
@@ -91,7 +178,7 @@ impl Inventory {
 
     fn set_slot(&self, slot: usize, stack: Stack) {
         match &self.0 {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
                 inv.set_stack(slot, stack);
             }
             InventoryProvider::PlayerMain(player) => {
@@ -108,48 +195,109 @@ impl Inventory {
         }
     }
 
+    /// Runs `update` on the stack that the slot holds, in one step: a click, a hopper or another
+    /// plugin can change the slot at the same time.
+    fn update_slot(&self, slot: usize, update: &mut dyn FnMut(&mut Stack) -> bool) {
+        match &self.0 {
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+                if inv.update_stack(slot, update) {
+                    inv.mark_dirty();
+                }
+            }
+            InventoryProvider::PlayerMain(player) => {
+                if slot >= Slots::MAIN_SIZE {
+                    return;
+                }
+                let mut shown = None;
+                player.inventory().update_stack(slot, &mut |held| {
+                    let changed = update(held);
+                    if changed {
+                        shown = Some(held.clone());
+                    }
+                    changed
+                });
+                if let Some(shown) = shown {
+                    player.sync_hand_slot(slot, shown);
+                }
+            }
+            InventoryProvider::PlayerEnderChest(player) => {
+                player.ender_chest_inventory().update_stack(slot, update);
+            }
+        }
+    }
+
+    /// Sets a slot for an import that returns nothing.
+    fn put(&self, slot: usize, stack: Stack) {
+        // A jukebox fires the game event of the record here.
+        if let InventoryProvider::Jukebox(inv) = &self.0 {
+            let inv = Arc::clone(inv);
+            guest::defer("inventory set-item", move || inv.set_stack(slot, stack));
+        } else {
+            self.set_slot(slot, stack);
+        }
+    }
+
     fn insert(&self, mut stack: Stack) -> Option<Stack> {
         if stack.is_empty() {
             return None;
         }
-        let size = self.size();
         let max_per_slot = stack.get_max_stack_size().min(self.get_max_stack_size());
-
-        if max_per_slot > 1 && stack.get_damage() == 0 {
-            for slot in 0..size {
+        let merges = max_per_slot > 1 && stack.get_damage() == 0;
+        for wants_empty in [false, true] {
+            if !wants_empty && !merges {
+                continue;
+            }
+            for slot in 0..self.size() {
                 if stack.is_empty() {
-                    break;
+                    return None;
                 }
-                let mut existing = self.get_slot(slot);
-                if !existing.is_empty()
-                    && existing.item_count < max_per_slot
-                    && existing.are_items_and_components_equal(&stack)
-                {
-                    let transfer = stack.item_count.min(max_per_slot - existing.item_count);
-                    if transfer > 0 {
-                        existing.increment(transfer);
-                        stack.decrement(transfer);
-                        self.set_slot(slot, existing);
-                    }
-                }
+                self.update_slot(slot, &mut |held| {
+                    pour(&mut stack, held, max_per_slot, wants_empty)
+                });
             }
         }
+        (!stack.is_empty()).then_some(stack)
+    }
 
-        for slot in 0..size {
-            if stack.is_empty() {
+    /// Removes up to `amount` items for which `matches` holds from `slots`. Returns what is left
+    /// of `amount`.
+    fn remove(
+        &self,
+        slots: impl Iterator<Item = usize>,
+        mut amount: u32,
+        matches: impl Fn(&Stack) -> bool,
+    ) -> u32 {
+        for slot in slots {
+            if amount == 0 {
                 break;
             }
-            let existing = self.get_slot(slot);
-            if existing.is_empty() {
-                let transfer = stack.item_count.min(max_per_slot);
-                if transfer > 0 {
-                    let inserted = stack.split(transfer);
-                    self.set_slot(slot, inserted);
+            self.update_slot(slot, &mut |held| {
+                if held.is_empty() || !matches(held) {
+                    return false;
                 }
-            }
+                let take = u32::from(held.item_count).min(amount);
+                amount -= take;
+                held.decrement(take as u8);
+                if held.is_empty() {
+                    *held = Stack::EMPTY.clone();
+                }
+                true
+            });
         }
+        amount
+    }
 
-        (!stack.is_empty()).then_some(stack)
+    /// Removes up to the count of `target`, last slot first. Returns what is left of it.
+    fn remove_target(&self, mut target: Stack) -> Option<Stack> {
+        if target.is_empty() {
+            return None;
+        }
+        let count = u32::from(target.item_count);
+        let left = self.remove((0..self.size()).rev(), count, |held| {
+            held.are_items_and_components_equal(&target)
+        });
+        target.decrement((count - left) as u8);
+        (!target.is_empty()).then_some(target)
     }
 }
 
@@ -165,7 +313,7 @@ impl Inventory {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match &self.0 {
-            InventoryProvider::Generic(inv) => inv.is_empty(),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.is_empty(),
             InventoryProvider::PlayerMain(player) => {
                 let inv = player.inventory();
                 (0..36).all(|slot| inv.get_stack(slot).is_empty())
@@ -184,8 +332,9 @@ impl Inventory {
     }
 
     /// Sets the item in the specified slot index.
-    pub async fn set_item(&self, slot: u32, item: Option<ItemStack>) {
-        self.set_slot(slot as usize, unpack(item).await);
+    #[api(blocking)]
+    pub fn set_item(&self, slot: u32, item: Option<ItemStack>) {
+        self.put(slot as usize, copy_optional(item));
     }
 
     /// Removes and returns the item in the specified slot index.
@@ -194,27 +343,22 @@ impl Inventory {
     pub fn remove_item(&self, slot: u32) -> Option<ItemStack> {
         let slot = slot as usize;
         let old_stack = match &self.0 {
-            InventoryProvider::Generic(inv) => return remove_stack(inv.as_ref(), slot),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+                return remove_stack(inv.as_ref(), slot);
+            }
             InventoryProvider::PlayerMain(player) => {
-                if slot < 36 {
-                    let s = player.inventory().get_stack(slot);
-                    player.inventory().set_stack(slot, Stack::EMPTY.clone());
-                    player.sync_hand_slot(slot, Stack::EMPTY.clone());
-                    s
-                } else {
+                if slot >= Slots::MAIN_SIZE {
                     return None;
                 }
+                let removed = player.inventory().remove_stack(slot);
+                player.sync_hand_slot(slot, Stack::EMPTY.clone());
+                removed
             }
             InventoryProvider::PlayerEnderChest(player) => {
-                if slot < 27 {
-                    let s = player.ender_chest_inventory().get_stack(slot);
-                    player
-                        .ender_chest_inventory()
-                        .set_stack(slot, Stack::EMPTY.clone());
-                    s
-                } else {
+                if slot >= 27 {
                     return None;
                 }
+                player.ender_chest_inventory().remove_stack(slot)
             }
         };
         snapshot(old_stack)
@@ -228,18 +372,14 @@ impl Inventory {
                 inv.clear();
                 inv.mark_dirty();
             }
+            // A jukebox fires the game event of the stop here.
+            InventoryProvider::Jukebox(inv) => {
+                let inv = Arc::clone(inv);
+                guest::defer("inventory clear", move || inv.clear());
+            }
             InventoryProvider::PlayerMain(player) => {
-                for slot in 0..36 {
-                    player.inventory().set_stack(slot, Stack::EMPTY.clone());
-                    player.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                        (slot as i32).into(),
-                        &ItemStackSerializer::from(Stack::EMPTY.clone()),
-                    ));
-                }
-                player.sync_hand_slot(
-                    player.inventory().get_selected_slot() as usize,
-                    Stack::EMPTY.clone(),
-                );
+                clear_main_slots(player);
+                player.sync_inventory_to_client();
             }
             InventoryProvider::PlayerEnderChest(player) => {
                 player.ender_chest_inventory().clear();
@@ -259,9 +399,10 @@ impl Inventory {
     }
 
     /// Sets all items in this inventory from a list.
-    pub async fn set_all_items(&self, items: Vec<Option<ItemStack>>) {
+    #[api(blocking)]
+    pub fn set_all_items(&self, items: Vec<Option<ItemStack>>) {
         for (slot, item) in items.into_iter().take(self.size()).enumerate() {
-            self.set_slot(slot, unpack(item).await);
+            self.put(slot, copy_optional(item));
         }
     }
 
@@ -272,8 +413,9 @@ impl Inventory {
     }
 
     /// Sets the storage items in this inventory from a list.
-    pub async fn set_storage_contents(&self, items: Vec<Option<ItemStack>>) {
-        self.set_all_items(items).await;
+    #[api(blocking)]
+    pub fn set_storage_contents(&self, items: Vec<Option<ItemStack>>) {
+        self.set_all_items(items);
     }
 
     /// Counts the total number of items with the given ID in this inventory.
@@ -301,7 +443,9 @@ impl Inventory {
     #[must_use]
     pub fn get_max_stack_size(&self) -> u8 {
         match &self.0 {
-            InventoryProvider::Generic(inv) => inv.get_max_count_per_stack(),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+                inv.get_max_count_per_stack()
+            }
             InventoryProvider::PlayerMain(player) => player.inventory().get_max_count_per_stack(),
             InventoryProvider::PlayerEnderChest(player) => {
                 player.ender_chest_inventory().get_max_count_per_stack()
@@ -311,88 +455,50 @@ impl Inventory {
 
     /// Inserts an item stack into the inventory, merging into existing partial matching stacks
     /// first and then filling empty slots. Returns any leftover item stack that could not fit.
-    pub async fn add_item(&self, item: ItemStack) -> Option<ItemStack> {
-        let stack = item.lock().await.clone();
-        self.insert(stack).and_then(snapshot)
+    #[api(blocking)]
+    #[must_use]
+    pub fn add_item(&self, item: ItemStack) -> Option<ItemStack> {
+        self.insert(copy_stack(item)).and_then(snapshot)
     }
 
     /// Inserts multiple item stacks into the inventory and returns any leftover stacks that could not fit.
-    pub async fn add_items(&self, items: Vec<ItemStack>) -> Vec<ItemStack> {
-        let mut leftovers = Vec::new();
-        for item in items {
-            if let Some(leftover) = self.add_item(item).await {
-                leftovers.push(leftover);
-            }
-        }
-        leftovers
+    #[api(blocking)]
+    #[must_use]
+    pub fn add_items(&self, items: Vec<ItemStack>) -> Vec<ItemStack> {
+        items
+            .into_iter()
+            .filter_map(|item| self.add_item(item))
+            .collect()
     }
 
     /// Removes matching items from this inventory up to the stack count of the given item stack.
     /// Returns any leftover item stack that could not be removed (or none if all were removed).
-    pub async fn remove_item_stack(&self, item: ItemStack) -> Option<ItemStack> {
-        let mut target = item.lock().await.clone();
-        if target.is_empty() {
-            return None;
-        }
-        let size = self.size();
-
-        for slot in (0..size).rev() {
-            if target.is_empty() {
-                break;
-            }
-            let mut existing = self.get_slot(slot);
-            if !existing.is_empty() && existing.are_items_and_components_equal(&target) {
-                let to_remove = existing.item_count.min(target.item_count);
-                existing.decrement(to_remove);
-                target.decrement(to_remove);
-                self.set_slot(slot, existing);
-            }
-        }
-
-        snapshot(target)
+    #[api(blocking)]
+    #[must_use]
+    pub fn remove_item_stack(&self, item: ItemStack) -> Option<ItemStack> {
+        self.remove_target(copy_stack(item)).and_then(snapshot)
     }
 
     /// Removes matching items from this inventory for multiple item stacks.
     /// Returns any leftover item stacks that could not be removed.
-    pub async fn remove_item_stacks(&self, items: Vec<ItemStack>) -> Vec<ItemStack> {
-        let mut leftovers = Vec::new();
-        for item in items {
-            if let Some(leftover) = self.remove_item_stack(item).await {
-                leftovers.push(leftover);
-            }
-        }
-        leftovers
+    #[api(blocking)]
+    #[must_use]
+    pub fn remove_item_stacks(&self, items: Vec<ItemStack>) -> Vec<ItemStack> {
+        items
+            .into_iter()
+            .filter_map(|item| self.remove_item_stack(item))
+            .collect()
     }
 
     /// Removes up to `item.get-count()` items matching the given item stack (including components)
     /// across all slots. Returns the number of items that could not be removed (0 if all were removed).
-    pub async fn remove_matching(&self, item: ItemStack) -> u32 {
-        let target = item.lock().await.clone();
-        if target.is_empty() {
-            return 0;
-        }
-        let size = self.size();
-        let mut remaining = u32::from(target.item_count);
-
-        for slot in 0..size {
-            if remaining == 0 {
-                break;
-            }
-            let mut existing = self.get_slot(slot);
-            if !existing.is_empty() && existing.are_items_and_components_equal(&target) {
-                let take = u32::from(existing.item_count).min(remaining);
-                existing.decrement(take as u8);
-                remaining -= take;
-                let updated = if existing.is_empty() {
-                    Stack::EMPTY.clone()
-                } else {
-                    existing
-                };
-                self.set_slot(slot, updated);
-            }
-        }
-
-        remaining
+    #[api(blocking)]
+    #[must_use]
+    pub fn remove_matching(&self, item: ItemStack) -> u32 {
+        let target = copy_stack(item);
+        self.remove(0..self.size(), u32::from(target.item_count), |held| {
+            held.are_items_and_components_equal(&target)
+        })
     }
 
     /// Removes up to `amount` items matching the given item ID across all slots.
@@ -400,49 +506,19 @@ impl Inventory {
     #[api(blocking)]
     #[must_use]
     pub fn remove_by_id(&self, item_id: &str, amount: u32) -> u32 {
-        if amount == 0 {
-            return 0;
-        }
-        let size = self.size();
-        let mut remaining = amount;
-
-        for slot in 0..size {
-            if remaining == 0 {
-                break;
-            }
-            let mut existing = self.get_slot(slot);
-            if !existing.is_empty() && item_id_matches(existing.item.registry_key, item_id) {
-                let take = u32::from(existing.item_count).min(remaining);
-                existing.decrement(take as u8);
-                remaining -= take;
-                let updated = if existing.is_empty() {
-                    Stack::EMPTY.clone()
-                } else {
-                    existing
-                };
-                self.set_slot(slot, updated);
-            }
-        }
-
-        remaining
+        self.remove(0..self.size(), amount, |held| {
+            item_id_matches(held.item.registry_key, item_id)
+        })
     }
 
     /// Removes all items matching the given item ID from this inventory and returns the total count removed.
     #[api(blocking)]
     #[must_use]
     pub fn remove_all_by_id(&self, item_id: &str) -> u32 {
-        let size = self.size();
-        let mut removed = 0u32;
-
-        for slot in 0..size {
-            let existing = self.get_slot(slot);
-            if !existing.is_empty() && item_id_matches(existing.item.registry_key, item_id) {
-                removed += u32::from(existing.item_count);
-                self.set_slot(slot, Stack::EMPTY.clone());
-            }
-        }
-
-        removed
+        u32::MAX
+            - self.remove(0..self.size(), u32::MAX, |held| {
+                item_id_matches(held.item.registry_key, item_id)
+            })
     }
 
     /// Returns the index of the first empty slot in this inventory, if any.
@@ -611,62 +687,16 @@ impl PlayerInventory {
     #[api(blocking)]
     #[must_use]
     pub fn give_item(&self, item: ItemStack, drop_leftover: bool) -> Option<ItemStack> {
-        let mut stack = Arc::try_unwrap(item)
-            .map_or_else(|item| item.blocking_lock().clone(), Mutex::into_inner);
+        let stack = copy_stack(item);
         if stack.is_empty() {
             return None;
         }
-        let inv = self.0.inventory();
-        let max_per_slot = stack
-            .get_max_stack_size()
-            .min(inv.get_max_count_per_stack());
-
-        if max_per_slot > 1 && stack.get_damage() == 0 {
-            let selected = inv.get_selected_slot() as usize;
-            let priority_slots = [selected, Slots::OFF_HAND_SLOT];
-            for slot in priority_slots.into_iter().chain(0..36) {
-                if stack.is_empty() {
-                    break;
-                }
-                let mut existing = inv.get_stack(slot);
-                if !existing.is_empty()
-                    && existing.item_count < max_per_slot
-                    && existing.are_items_and_components_equal(&stack)
-                {
-                    let transfer = stack.item_count.min(max_per_slot - existing.item_count);
-                    if transfer > 0 {
-                        existing.increment(transfer);
-                        stack.decrement(transfer);
-                        inv.set_stack(slot, existing.clone());
-                        self.0.sync_hand_slot(slot, existing);
-                    }
-                }
-            }
+        let leftover = give_to_player(&self.0, stack);
+        if drop_leftover && !leftover.is_empty() {
+            self.0.drop_item(leftover);
+            return None;
         }
-
-        for slot in 0..36 {
-            if stack.is_empty() {
-                break;
-            }
-            let existing = inv.get_stack(slot);
-            if existing.is_empty() {
-                let transfer = stack.item_count.min(max_per_slot);
-                if transfer > 0 {
-                    let inserted = stack.split(transfer);
-                    inv.set_stack(slot, inserted.clone());
-                    self.0.sync_hand_slot(slot, inserted);
-                }
-            }
-        }
-
-        if stack.is_empty() {
-            None
-        } else if drop_leftover {
-            self.0.drop_item(stack);
-            None
-        } else {
-            snapshot(stack)
-        }
+        snapshot(leftover)
     }
 
     /// Returns the item currently held on the player's screen cursor, if any.
@@ -717,9 +747,10 @@ impl PlayerInventory {
     }
 
     /// Sets the 36 main storage slots of the player inventory.
-    pub async fn set_storage_contents(&self, items: Vec<Option<ItemStack>>) {
+    #[api(blocking)]
+    pub fn set_storage_contents(&self, items: Vec<Option<ItemStack>>) {
         for (slot, item) in items.into_iter().take(36).enumerate() {
-            let stack = unpack(item).await;
+            let stack = copy_optional(item);
             self.0.inventory().set_stack(slot, stack.clone());
             self.0.sync_hand_slot(slot, stack);
         }
@@ -755,8 +786,9 @@ impl PlayerInventory {
     }
 
     /// Sets the item in the specified hand.
-    pub async fn set_item_in_hand(&self, hand: Hand, item: Option<ItemStack>) {
-        let stack = unpack(item).await;
+    #[api(blocking)]
+    pub fn set_item_in_hand(&self, hand: Hand, item: Option<ItemStack>) {
+        let stack = copy_optional(item);
         let slot = match hand {
             Hand::Right => self.0.inventory().get_selected_slot() as usize,
             Hand::Left => Slots::OFF_HAND_SLOT,
@@ -772,8 +804,9 @@ impl PlayerInventory {
     }
 
     /// Sets the item currently held in the player's main hand.
-    pub async fn set_main_hand(&self, item: Option<ItemStack>) {
-        self.set_item_in_hand(Hand::Right, item).await;
+    #[api(blocking)]
+    pub fn set_main_hand(&self, item: Option<ItemStack>) {
+        self.set_item_in_hand(Hand::Right, item);
     }
 
     /// Returns the currently selected hotbar slot index (0-8).
@@ -851,8 +884,13 @@ impl PlayerInventory {
 
     /// Clears all slots (main inventory, armor, offhand).
     pub async fn clear_all(&self) {
-        self.clear_main();
+        clear_main_slots(&self.0);
         self.clear_armor().await;
         self.set_off_hand(None).await;
+        // The sync reads item stacks through the item hooks, which fire events.
+        let player = Arc::clone(&self.0);
+        guest::defer("player-inventory clear-all", move || {
+            player.sync_inventory_to_client();
+        });
     }
 }
