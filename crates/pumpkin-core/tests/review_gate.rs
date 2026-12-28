@@ -433,25 +433,22 @@ fn a_save_of_the_server_does_not_see_half_of_a_handler() {
     assert_eq!(in_files(), [1, 0], "the files before the move");
     let (sender, result) = mpsc::channel();
     let first = AtomicBool::new(true);
-    on::<LevelTickEventPost, _>({
-        let (giver, taker) = (giver.clone(), taker.clone());
-        move |_| {
-            if !first.swap(false, Ordering::Relaxed) {
-                return;
-            }
-            let item = giver.inventory().remove_stack(0);
-            let (done, saved) = mpsc::channel();
-            // It stands for the timer of the periodic save.
-            support::RUNTIME.spawn(async move {
-                let _ = save().await;
-                let _ = done.send(());
-            });
-            let saved_inside = saved.recv_timeout(Duration::from_secs(1)).is_ok();
-            let in_files = in_files();
-            taker.inventory().set_stack(0, item);
-            sender.send((saved_inside, in_files)).unwrap();
-            support::server().stop_token.cancel();
+    on::<LevelTickEventPost, _>(move |_| {
+        if !first.swap(false, Ordering::Relaxed) {
+            return;
         }
+        let item = giver.inventory().remove_stack(0);
+        let (done, saved) = mpsc::channel();
+        // It stands for the timer of the periodic save.
+        support::RUNTIME.spawn(async move {
+            let _ = save().await;
+            let _ = done.send(());
+        });
+        let saved_inside = saved.recv_timeout(Duration::from_secs(1)).is_ok();
+        let in_files = in_files();
+        taker.inventory().set_stack(0, item);
+        sender.send((saved_inside, in_files)).unwrap();
+        support::server().stop_token.cancel();
     });
     Ticker::run(support::server());
     let (saved_inside, in_files) = result.recv().unwrap();
@@ -470,8 +467,8 @@ fn commands_of_handlers_in_a_parallel_phase_run_one_after_another() {
     for index in 0..PLAYERS {
         support::player(&format!("Parallel{index}")).set_client_loaded(true);
     }
-    let (inside, together) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (now, most) = (inside.clone(), together.clone());
+    let together = Arc::new(AtomicUsize::new(0));
+    let (now, most) = (AtomicUsize::new(0), together.clone());
     plugin_command("alone", move || {
         most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(5));
@@ -575,8 +572,7 @@ fn a_call_of_a_plugin_is_not_lost_behind_slow_work() {
 
     let (sender, started) = mpsc::channel();
     let sender = Mutex::new(sender);
-    let armed = Arc::new(AtomicBool::new(true));
-    let first = armed.clone();
+    let first = AtomicBool::new(true);
     on::<LevelTickEventPre, _>(move |_| {
         if first.swap(false, Ordering::AcqRel) {
             let _ = sender.lock().unwrap().send(());
@@ -595,8 +591,7 @@ fn a_call_of_a_plugin_is_not_lost_behind_slow_work() {
         std::thread::sleep(SLOW);
         done.fetch_add(1, Ordering::SeqCst);
     });
-    let armed = Arc::new(AtomicUsize::new(PLAYERS));
-    let left = armed.clone();
+    let left = AtomicUsize::new(PLAYERS);
     on::<PlayerTickEventPost, _>(move |_| {
         if left
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {

@@ -322,12 +322,7 @@ fn riders_behind_the_lock_of_a_reader_reach_the_viewer() {
     let vehicle = golem(&EntityType::PIG);
     let rider = golem(&EntityType::COW);
     let id = vehicle.get_entity().entity_id;
-    vehicle
-        .get_entity()
-        .passengers
-        .lock()
-        .unwrap()
-        .push(rider.clone());
+    vehicle.get_entity().passengers.lock().unwrap().push(rider);
     let tracked = track(vehicle.clone());
 
     let reader = vehicle.get_entity().passengers.lock().unwrap();
@@ -437,14 +432,15 @@ fn the_codec_of_a_mod_component_runs_without_the_locks_of_the_entity() {
     *ON_ENCODE.lock().unwrap() = Some(Box::new(move || {
         let (living, entity) = (&probed.living, probed.get_entity());
         let mut locks = Vec::new();
-        for (name, free) in [
+        let tries = [
             ("equipment", living.entity_equipment.try_lock().is_ok()),
             ("attributes", living.attributes.try_write().is_ok()),
             ("effects", living.active_effects.try_lock().is_ok()),
             ("riders", entity.passengers.try_lock().is_ok()),
             ("vehicle", entity.vehicle.try_lock().is_ok()),
             ("leash", entity.leashed_to.try_lock().is_ok()),
-        ] {
+        ];
+        for (name, free) in tries {
             if !free {
                 locks.push(name);
             }
