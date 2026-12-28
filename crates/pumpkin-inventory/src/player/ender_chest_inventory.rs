@@ -11,7 +11,8 @@
 //! manage the viewer count for animation purposes.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 
 use crate::{
     inventory::{Clearable, Inventory, UnreadSlots},
@@ -32,6 +33,8 @@ pub struct EnderChestInventory {
     /// Tracks how many players have the ender chest open to animate the lid.
     pub tracker: Mutex<Option<Arc<ViewerCountTracker>>>,
     pub unread_slots: UnreadSlots,
+    /// See [`Self::freeze`].
+    is_frozen: AtomicBool,
 }
 
 impl Default for EnderChestInventory {
@@ -51,7 +54,21 @@ impl EnderChestInventory {
             items: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             tracker: Mutex::new(None),
             unread_slots: UnreadSlots::default(),
+            is_frozen: AtomicBool::new(false),
         }
+    }
+
+    /// Ends the changes of the items, as [`PlayerInventory::freeze`] does.
+    ///
+    /// [`PlayerInventory::freeze`]: super::player_inventory::PlayerInventory::freeze
+    pub fn freeze(&self) {
+        let _items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        self.is_frozen.store(true, Ordering::SeqCst);
+    }
+
+    fn items_to_change(&self) -> Option<RwLockWriteGuard<'_, [ItemStack; Self::INVENTORY_SIZE]>> {
+        let items = self.items.write().unwrap_or_else(PoisonError::into_inner);
+        (!self.is_frozen.load(Ordering::SeqCst)).then_some(items)
     }
 
     /// Sets the viewer count tracker for this inventory.
@@ -115,10 +132,9 @@ impl Inventory for EnderChestInventory {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut items) = self.items_to_change() else {
+            return ItemStack::EMPTY.clone();
+        };
         if slot < Self::INVENTORY_SIZE {
             std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
         } else {
@@ -127,10 +143,9 @@ impl Inventory for EnderChestInventory {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut items) = self.items_to_change() else {
+            return ItemStack::EMPTY.clone();
+        };
         if slot < Self::INVENTORY_SIZE && !items[slot].is_empty() && amount > 0 {
             items[slot].split(amount)
         } else {
@@ -139,17 +154,26 @@ impl Inventory for EnderChestInventory {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slot < Self::INVENTORY_SIZE {
+        if slot < Self::INVENTORY_SIZE
+            && let Some(mut items) = self.items_to_change()
+        {
             items[slot] = stack;
         }
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        crate::update_locked_stack(&self.items, slot, update)
+        let Some(mut items) = self.items_to_change() else {
+            return false;
+        };
+        let Some(item) = items.get_mut(slot) else {
+            return false;
+        };
+        let mut stack = item.clone();
+        let changed = update(&mut stack);
+        if changed {
+            *item = stack;
+        }
+        changed
     }
 
     fn on_open(&self) {
@@ -187,11 +211,9 @@ impl Inventory for EnderChestInventory {
 
 impl Clearable for EnderChestInventory {
     fn clear(&self) {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.fill_with(|| ItemStack::EMPTY.clone());
+        if let Some(mut items) = self.items_to_change() {
+            items.fill_with(|| ItemStack::EMPTY.clone());
+        }
     }
 }
 

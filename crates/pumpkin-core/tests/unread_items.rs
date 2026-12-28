@@ -417,11 +417,13 @@ fn dropped(stack: &ItemStack) -> Vec<ItemStack> {
     stacks
 }
 
+/// Without a ticker no world unloads the drops of a player that left.
 fn clear_drops() {
-    let entities = support::world().entities.load_full();
-    for entity in entities.iter() {
-        if entity.get_item_entity().is_some() {
-            entity.get_entity().remove();
+    for world in support::server().worlds.load().iter() {
+        for entity in world.entities.load_full().iter() {
+            if entity.get_item_entity().is_some() {
+                entity.get_entity().remove();
+            }
         }
     }
 }

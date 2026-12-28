@@ -5,7 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
-    BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
+    BlockEntity, UpdateTagSource, block_entity_from_nbt, take_content, take_data, update_tag_source,
 };
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -402,6 +402,15 @@ impl BlockTicksThisTick {
 }
 
 #[repr(C)]
+/// An item left or reached a block entity after its data was read.
+#[derive(Debug)]
+pub(crate) struct ContentMoved;
+
+impl ContentMoved {
+    /// How often a change reads the data again.
+    pub(crate) const MAX_TRIES: u32 = 100;
+}
+
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
@@ -483,6 +492,8 @@ pub struct World {
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// Set while the last snapshot of this world runs and after it: no player comes in.
     door_closed: std::sync::atomic::AtomicBool,
+    /// The same for the entities. An entity holds it while it comes in.
+    entities_refused: RwLock<bool>,
     /// The players that come into this world and are not in its list yet.
     arriving: std::sync::atomic::AtomicUsize,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
@@ -749,6 +760,7 @@ impl World {
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             closing: std::sync::atomic::AtomicBool::new(false),
             door_closed: std::sync::atomic::AtomicBool::new(false),
+            entities_refused: RwLock::new(false),
             arriving: std::sync::atomic::AtomicUsize::new(0),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
@@ -7542,13 +7554,41 @@ impl World {
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state.load().add_entity(self, entity.as_ref());
 
+        if !self.insert_entity(&entity) {
+            return;
+        }
+        self.record_tick_spawn(entity.get_entity().entity_id);
+        self.add_pending_riders(&entity);
+    }
+
+    /// Puts a tracked entity into the list of the world. After the last snapshot of a world that
+    /// closes, no save would have it, so it stays out.
+    fn insert_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        let refused = self
+            .entities_refused
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *refused {
+            drop(refused);
+            self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.entity_tracker.remove_entity(entity.as_ref(), self);
+            return false;
+        }
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.push(entity.clone());
             new_entities
         });
-        self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        true
+    }
+
+    /// Opens or closes the world for players and entities, see [`Self::insert_entity`].
+    pub(crate) fn set_door_closed(&self, closed: bool) {
+        self.door_closed.store(closed, Ordering::SeqCst);
+        *self
+            .entities_refused
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = closed;
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
@@ -7754,11 +7794,9 @@ impl World {
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        if !self.insert_entity(&entity) {
+            return false;
+        }
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
@@ -9798,13 +9836,28 @@ impl World {
 
     /// Loads custom NBT into the block entity at `pos` while preserving its `id` and coordinates.
     /// Returns `None` if no block entity exists at `pos`, or `Some(changed)` indicating whether
-    /// the serialized block-entity fields changed.
+    /// the serialized block-entity fields changed. `tag` replaces the content.
     pub fn load_block_entity_nbt(
         self: &Arc<Self>,
         pos: BlockPos,
         tag: &NbtCompound,
     ) -> Option<bool> {
-        let existing = self.get_block_entity(&pos)?;
+        self.load_changed_block_entity_nbt(pos, tag, None)
+            .unwrap_or_default()
+    }
+
+    /// [`Self::load_block_entity_nbt`] for a `tag` that was made from the data `read`. Another world
+    /// ticks beside a command of an event handler, so a hopper can move an item after the read.
+    /// Then this changes nothing and returns [`ContentMoved`]: read again.
+    pub(crate) fn load_changed_block_entity_nbt(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        tag: &NbtCompound,
+        read: Option<&NbtCompound>,
+    ) -> Result<Option<bool>, ContentMoved> {
+        let Some(existing) = self.get_block_entity(&pos) else {
+            return Ok(None);
+        };
         let attachments_of = |block_entity: &Arc<dyn BlockEntity>| {
             let mut nbt = NbtCompound::new();
             crate::plugin::attachments::write_block_entity(self, block_entity, &mut nbt);
@@ -9836,7 +9889,20 @@ impl World {
             spawner.load_additional(&load_nbt, self);
             existing.clone()
         } else {
-            block_entity_from_nbt(&load_nbt)?
+            let Some(reloaded) = block_entity_from_nbt(&load_nbt) else {
+                return Ok(None);
+            };
+            // A hopper or a screen can still hold the old block entity, so it keeps no item.
+            if let Some(read) = read {
+                if let Some(now) = take_content(&existing, read) {
+                    now.set_world(Arc::downgrade(self));
+                    self.add_block_entity_from_nbt(now, read);
+                    return Err(ContentMoved);
+                }
+            } else {
+                take_data(&existing);
+            }
+            reloaded
         };
 
         let mut after = NbtCompound::new();
@@ -9857,7 +9923,7 @@ impl World {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
         }
 
-        Some(changed)
+        Ok(Some(changed))
     }
 
     /// Mirrors `BlockInput.place(level, pos, update)`.

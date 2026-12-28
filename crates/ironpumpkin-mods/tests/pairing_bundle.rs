@@ -44,7 +44,11 @@ use ironpumpkin_mods::{
         world::entity_tracker::TrackedEntity,
     },
     pumpkin_data::{
-        data_component_impl::EquipmentSlot, entity::EntityType, item::Item, item_stack::ItemStack,
+        data_component::DataComponent,
+        data_component_impl::{CustomModelDataImpl, DataComponentImpl, EquipmentSlot},
+        entity::EntityType,
+        item::Item,
+        item_stack::ItemStack,
         packet::CURRENT_MC_VERSION,
     },
     pumpkin_util::math::vector3::Vector3,
@@ -316,6 +320,34 @@ fn the_pairing_packets_are_one_bundle_in_the_order_of_neoforge() {
     assert_eq!(scene.packets(), bundle(&PAIRING));
 }
 
+/// A client in creative mode can send a component with a NaN, and such a stack never equals itself.
+#[test]
+fn a_stack_that_does_not_equal_itself_reaches_the_viewer() {
+    let _serial = support::serial();
+    let scene = Scene::new("BundleNan");
+    let model = CustomModelDataImpl {
+        floats: vec![f32::NAN],
+        flags: Vec::new(),
+        strings: Vec::new(),
+        colors: Vec::new(),
+    };
+    let mut stack = ItemStack::new(1, &Item::IRON_SWORD);
+    stack
+        .patch
+        .push((DataComponent::CustomModelData, Some(model.to_dyn())));
+    assert!(!stack.are_equal(&stack.clone()));
+    let equipment = &scene.golem.living.entity_equipment;
+    equipment
+        .lock()
+        .unwrap()
+        .equipment
+        .insert(EquipmentSlot::MAIN_HAND, stack);
+
+    scene.tracked.add_pairing(&scene.viewer);
+
+    assert_eq!(scene.packets(), bundle(&PAIRING));
+}
+
 /// `BundlerInfo`: the delimiter packet exists since 1.19.4.
 #[test]
 fn a_client_below_1_19_4_gets_the_packets_without_a_bundle() {
@@ -545,8 +577,7 @@ fn a_teleport_during_the_pairing_gives_an_absolute_place_after_it() {
 }
 
 /// An event handler can start a pairing while it holds the riders, for example at a mount. The
-/// bundle goes out without them. The state behind the locks that are free follows, so the riders of
-/// the vehicle come twice.
+/// bundle goes out without them, and the next [`TrackedEntity::send_changes`] sends them.
 #[test]
 fn a_pairing_does_not_wait_for_the_riders() {
     let _serial = support::serial();
@@ -554,10 +585,13 @@ fn a_pairing_does_not_wait_for_the_riders() {
     let riders = scene.golem.get_entity().passengers.lock().unwrap();
     scene.tracked.add_pairing(&scene.viewer);
     drop(riders);
+    scene.tracked.send_changes(&support::world());
 
     let mut without_riders = PAIRING.to_vec();
     without_riders.remove(6);
-    let mut expected = bundle(&without_riders);
-    expected.extend(bundle(&["set_passengers"]));
-    assert_eq!(scene.packets(), expected);
+    let pairing = bundle(&without_riders);
+    let packets = scene.packets();
+    assert!(packets.starts_with(&pairing), "{packets:?}");
+    let later = &packets[pairing.len()..];
+    assert!(later.contains(&"set_passengers".to_string()), "{packets:?}");
 }

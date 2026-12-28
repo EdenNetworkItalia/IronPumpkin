@@ -216,6 +216,10 @@ impl Drop for ServesJobs {
             jobs.ticker = None;
             std::mem::take(&mut jobs.waiting)
         };
+        if waiting.is_empty() {
+            return;
+        }
+        let _between = self.0.gate.turn_of_save_blocking(STUCK_TICK);
         for job in &waiting {
             self.0.run(job, false, true);
         }
@@ -375,12 +379,19 @@ impl Saves {
             guest.give_way();
         }
         let start = Instant::now();
-        // The step can wait for this caller, as at the end of the tick.
-        while !queued && !self.run(slot, false, false) {
-            if wait == Wait::Short && start.elapsed() > STUCK_TICK {
-                return Err(SaveError::Failed);
+        if !queued {
+            loop {
+                // A step can wait for this caller or for the gate, as at the end of the tick.
+                let between = self.gate.turn_of_save(STUCK_TICK).await;
+                if self.run(slot, false, false) {
+                    break;
+                }
+                drop(between);
+                if wait == Wait::Short && start.elapsed() > STUCK_TICK {
+                    return Err(SaveError::Failed);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let failed = |_| SaveError::Failed;
         if wait != Wait::Short {
@@ -596,6 +607,9 @@ impl Saves {
         if !server.player_data_storage.is_parting(player) {
             return Ok(());
         }
+        player.inventory().freeze();
+        player.ender_chest_inventory().freeze();
+        player.freeze_shoulders();
         let storage = server_storage(server);
         let PlayerPart {
             data,
@@ -609,6 +623,10 @@ impl Saves {
         let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
         if let Some(root_vehicle) = root_vehicle {
             data.put_compound("RootVehicle", root_vehicle);
+        }
+        if player.dies_with_items() {
+            // The respawn of a dead player clears its inventory.
+            data.put("Health", NbtTag::Float(1.0));
         }
         let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
         server.player_data_storage.park(left);
@@ -1052,8 +1070,8 @@ fn slot<R: Send + 'static>(
     (Slot { job, is_save }, result)
 }
 
-/// A world that no player enters and that can be out of the server. When it drops without the data of
-/// the world on the disk, the world is back.
+/// A world that no player and no entity enters and that can be out of the server. When it drops
+/// without the data of the world on the disk, the world is back.
 struct Closing {
     server: Arc<Server>,
     world: Arc<World>,
@@ -1064,7 +1082,7 @@ struct Closing {
 
 impl Closing {
     fn start(server: &Arc<Server>, world: &Arc<World>) -> Self {
-        world.door_closed.store(true, Ordering::SeqCst);
+        world.set_door_closed(true);
         Self {
             server: server.clone(),
             world: world.clone(),
@@ -1082,7 +1100,7 @@ impl Drop for Closing {
         if let Some(index) = self.index {
             self.server.put_back(index, &self.world);
         }
-        self.world.door_closed.store(false, Ordering::SeqCst);
+        self.world.set_door_closed(false);
     }
 }
 

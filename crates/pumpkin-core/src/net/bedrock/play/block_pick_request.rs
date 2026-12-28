@@ -28,12 +28,9 @@ impl BedrockClient {
         let slot_with_stack = player.inventory().get_slot_with_stack(&stack);
 
         if slot_with_stack != -1 {
-            player
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .swap(target_hotbar_slot, slot_with_stack as usize);
+            if let Some(mut main) = player.inventory().main_to_change() {
+                main.swap(target_hotbar_slot, slot_with_stack as usize);
+            }
         } else if player.gamemode.load() == GameMode::Creative {
             player.inventory.set_stack(target_hotbar_slot, stack);
         } else {

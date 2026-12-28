@@ -3692,21 +3692,26 @@ impl LivingEntity {
                 });
             }
 
-            // Award experience
-            if perished
-                && has_player_kill
-                && world.level_info.load().game_rules.mob_drops
-                && dyn_self.should_drop_experience()
-            {
-                let amount = dyn_self.get_experience_reward(killer);
-                let amount = crate::plugin::living_events::experience_drop(
-                    self,
-                    || crate::plugin::living_events::attacking_player(self, killer),
-                    amount,
-                );
-                if amount > 0 {
-                    ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+            let award_experience = || {
+                if perished
+                    && has_player_kill
+                    && world.level_info.load().game_rules.mob_drops
+                    && dyn_self.should_drop_experience()
+                {
+                    let amount = dyn_self.get_experience_reward(killer);
+                    let amount = crate::plugin::living_events::experience_drop(
+                        self,
+                        || crate::plugin::living_events::attacking_player(self, killer),
+                        amount,
+                    );
+                    if amount > 0 {
+                        ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                    }
                 }
+            };
+            // A player that leaves can keep its items, see `Player::handle_killed`.
+            if !is_player {
+                award_experience();
             }
             if !emit_death_game_event {
                 self.entity.pose.store(EntityPose::Dying);
@@ -3757,7 +3762,9 @@ impl LivingEntity {
             }
 
             // Broadcast death message if it's a player and the gamerule is enabled
-            self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
+            if self.broadcast_death_message(&*dyn_self, damage_type, source, cause) && is_player {
+                award_experience();
+            }
 
             self.trigger_on_death_mob_effects(damage_type);
 
@@ -3854,13 +3861,14 @@ impl LivingEntity {
         }
     }
 
+    /// Returns `false` when a player left during its death and kept its items.
     fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-    ) {
+    ) -> bool {
         let world = self.entity.world.load();
         let show_death_messages = { world.level_info.load().game_rules.show_death_messages };
         if self.entity.entity_type == &EntityType::PLAYER {
@@ -3878,12 +3886,12 @@ impl LivingEntity {
                     })
                 {
                     if event.cancelled {
-                        return;
+                        return true;
                     }
                     final_death_message = event.death_message;
                 }
 
-                player.handle_killed(&final_death_message, || {
+                let has_died = player.handle_killed(&final_death_message, || {
                     crate::plugin::living_events::damage_source(
                         self,
                         damage_type,
@@ -3892,6 +3900,9 @@ impl LivingEntity {
                         cause,
                     )
                 });
+                if !has_died {
+                    return false;
+                }
             }
 
             if show_death_messages
@@ -3902,7 +3913,7 @@ impl LivingEntity {
                     player.send_system_message(&final_death_message);
                 }
             }
-            return;
+            return true;
         }
 
         if show_death_messages
@@ -3928,6 +3939,7 @@ impl LivingEntity {
                 death_message.to_pretty_console()
             );
         }
+        true
     }
 
     fn update_death_stats(
@@ -5323,6 +5335,14 @@ impl LivingEntity {
         let mut container = DamageContainer::new(amount);
         container.position = position;
 
+        // In vanilla the disconnect waits for the tick or the command with the hit, and a removed
+        // player takes none.
+        let action = caller
+            .get_player()
+            .map(crate::entity::player::Player::start_action);
+        if matches!(action, Some(None)) {
+            return false;
+        }
         if caller.is_invulnerable_to(&damage_type, source, cause)
             || self.health.load() <= 0.0
             || self.dead.load(Relaxed)
