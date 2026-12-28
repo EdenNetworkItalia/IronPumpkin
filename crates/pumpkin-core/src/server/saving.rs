@@ -76,7 +76,7 @@ impl Server {
         timer.last_start = Some(Instant::now());
         let server = self.clone();
         self.spawn_task(async move {
-            let outcome = server.save_everything(Wait::ForTick).await;
+            let outcome = server.save_everything(Wait::Background).await;
             let error = outcome.result().err();
             let mut timer = server.save_timer();
             if let Some(err) = &error

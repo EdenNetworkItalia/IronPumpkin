@@ -96,6 +96,9 @@ pub enum Wait {
     Short,
     /// The caller has its own task.
     ForTick,
+    /// As [`Self::ForTick`], for a save that the ticks start: `/save-off` also stops it when it has
+    /// started and waits for the end of the tick.
+    Background,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -380,7 +383,7 @@ impl Saves {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let failed = |_| SaveError::Failed;
-        if wait == Wait::ForTick {
+        if wait != Wait::Short {
             return result.await.map_err(failed);
         }
         match tokio::time::timeout(STUCK_TICK, &mut result).await {
@@ -488,11 +491,15 @@ impl Saves {
     pub(crate) async fn save(self: &Arc<Self>, request: Request, wait: Wait) -> Outcome {
         let saves = self.clone();
         let (slot, write) = slot(true, move |parallel| {
+            if wait == Wait::Background && request.is_held() {
+                return None;
+            }
             let snapshot = saves.capture(&request, parallel);
-            saves.write(&request.runtime, snapshot)
+            Some(saves.write(&request.runtime, snapshot))
         });
         match self.at_tick_end(wait, &slot, write).await {
-            Ok(write) => write.await.unwrap_or_else(|_| Outcome::failed()),
+            Ok(None) => Outcome::default(),
+            Ok(Some(write)) => write.await.unwrap_or_else(|_| Outcome::failed()),
             Err(SaveError::Failed) => Outcome::failed(),
             Err(SaveError::Later) => Outcome::of_error(LATER),
         }
@@ -1102,6 +1109,12 @@ impl Request {
             worlds.push(world.clone());
         }
         worlds
+    }
+
+    fn is_held(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.is_saving_off())
     }
 
     /// The players whose state is live, and the states that wait since a leave.
