@@ -636,6 +636,30 @@ fn with_path(path: &Path, err: &std::io::Error) -> std::io::Error {
     std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))
 }
 
+/// Copies of the regions that changed, for a write without the lock of the storage.
+pub struct ChangedRegions {
+    files: Vec<RegionFile>,
+    result: std::io::Result<()>,
+}
+
+impl ChangedRegions {
+    /// The regions for [`PoiStorage::keep_changed`].
+    #[must_use]
+    pub fn positions(&self) -> Vec<(i32, i32)> {
+        self.files.iter().map(|file| file.region).collect()
+    }
+
+    /// # Errors
+    /// See [`PoiStorage::save_all`].
+    pub fn write(self, storage: &Mutex<PoiStorage>) -> std::io::Result<()> {
+        let saving = lock(storage).saving.clone();
+        let _saving = lock(&saving);
+        write_files(self.files, self.result, |region, ok| {
+            lock(storage).written(region, ok);
+        })
+    }
+}
+
 /// Writes the files. `written` learns for each region whether its file was written.
 fn write_files(
     files: Vec<RegionFile>,
@@ -1215,25 +1239,10 @@ impl PoiStorage {
         write_files(files, result, |region, ok| self.written(region, ok))
     }
 
-    /// Copies the regions that changed. The result has their positions, for [`Self::keep_changed`],
-    /// and writes them, without the lock of the storage. Write the copies in the order in which they
-    /// were taken.
-    pub fn copy_changed(
-        storage: &Mutex<Self>,
-    ) -> (
-        Vec<(i32, i32)>,
-        impl FnOnce(&Mutex<Self>) -> std::io::Result<()> + Send + use<>,
-    ) {
+    /// Copies the regions that changed. Write the copies in the order in which they were taken.
+    pub fn copy_changed(storage: &Mutex<Self>) -> ChangedRegions {
         let (files, result) = lock(storage).take_files();
-        let regions = files.iter().map(|file| file.region).collect();
-        let write = move |storage: &Mutex<Self>| {
-            let saving = lock(storage).saving.clone();
-            let _saving = lock(&saving);
-            write_files(files, result, |region, ok| {
-                lock(storage).written(region, ok);
-            })
-        };
-        (regions, write)
+        ChangedRegions { files, result }
     }
 
     /// Marks regions as changed again, because the write of their copies does not run.
@@ -1249,8 +1258,7 @@ impl PoiStorage {
     /// # Errors
     /// See [`Self::save_all`].
     pub fn save_shared(storage: &Mutex<Self>) -> std::io::Result<()> {
-        let (_, write) = Self::copy_changed(storage);
-        write(storage)
+        Self::copy_changed(storage).write(storage)
     }
 
     /// The files of the regions that changed, and the last failure.

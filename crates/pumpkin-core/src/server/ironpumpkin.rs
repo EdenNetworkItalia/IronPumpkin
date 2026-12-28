@@ -50,7 +50,7 @@ impl Server {
 }
 
 /// Runs a step of a session. After a panic in it, `None`, and the next step runs.
-pub(crate) async fn survives<R>(step: impl Future<Output = R>) -> Option<R> {
+pub async fn survives<R>(step: impl Future<Output = R>) -> Option<R> {
     let result = AssertUnwindSafe(step).catch_unwind().await;
     if result.is_err() {
         tracing::error!("A step of a player session panicked, so the session ends");

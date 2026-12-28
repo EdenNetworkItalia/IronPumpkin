@@ -664,7 +664,6 @@ impl World {
     }
 
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -1333,13 +1332,14 @@ impl World {
         }));
         jobs.push(copied("the points of interest", || {
             let world = self.clone();
-            let (regions, write) = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let changed = portal::PortalPoiStorage::copy_changed(&self.portal_poi);
+            let regions = changed.positions();
             let mark = snapshot::MarkAgain::new(move || {
                 portal::PortalPoiStorage::keep_changed(&world.portal_poi, &regions);
             });
             let world = self.clone();
             Box::new(move || {
-                let written = write(&world.portal_poi);
+                let written = changed.write(&world.portal_poi);
                 // The write marks each region that failed.
                 mark.end(true);
                 written.map_err(|err| format!("The points of interest: {err}"))
