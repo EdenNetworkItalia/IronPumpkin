@@ -381,7 +381,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        *world.active_chunks.write().map_err(|_| "active chunks")? =
+        *world
+            .block_ticking_chunks
+            .write()
+            .map_err(|_| "ticking chunks")? =
             Arc::new(std::iter::once(pos.chunk_position()).collect());
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::empty());
         world.add_block_entity(Arc::new(BellBlockEntity::new(pos)));

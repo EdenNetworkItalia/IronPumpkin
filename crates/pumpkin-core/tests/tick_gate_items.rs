@@ -538,7 +538,7 @@ fn a_plugin_closes_a_world_between_two_ticks() {
         ("arena_wait", with_a_plugin_wait),
         ("arena_gate", between_ticks),
     ] {
-        let refused = inside.expect("the close inside the gate ends");
+        let refused = inside.unwrap();
         assert!(refused.is_err_and(|err| err.contains("The tick waits for the caller")));
         let close = support::server().unload_world(name);
         assert_eq!(support::RUNTIME.block_on(close), Ok(()), "{name}");

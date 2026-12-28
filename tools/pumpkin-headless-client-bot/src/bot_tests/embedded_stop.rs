@@ -146,10 +146,17 @@ async fn interrupt_first_join(server: &Arc<Server>) -> Result<uuid::Uuid, String
         .await
         .map_err(|_| "Disconnected client stuck sending the first chunk")?
         .map_err(|err| format!("Interrupted connection task failed: {err}"))?;
-    if server.get_player_by_uuid(id).is_some()
-        || view
+    // A full chunk counts as a watcher until it unloads, some ticks after the ticket is gone.
+    let unwatched = async {
+        while view
             .all_chunks_within()
             .any(|pos| world.level.is_chunk_watched(&pos))
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    if timeout(Duration::from_secs(10), unwatched).await.is_err()
+        || server.get_player_by_uuid(id).is_some()
         || tickets().get(&center) != before.get(&center)
         || player
             .held_chunk_ticket
@@ -245,10 +252,13 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         let players = server.basic_config.get_world_path().join("players");
         let path = players.join("data").join(format!("{id}.dat"));
         let advancements = players.join("advancements").join(format!("{id}.json"));
+        // The state of a player that left waits for the next save.
+        server.save_all().await?;
         if path.exists() || advancements.exists() {
             return Err("Interrupted join saved player data or advancements".to_string());
         }
         Box::pin(disconnect_from_join_hook(&server)).await?;
+        server.save_all().await?;
         if !path.exists() || !advancements.exists() {
             return Err("Disconnect from a completed join hook did not save player data".into());
         }

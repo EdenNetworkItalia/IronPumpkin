@@ -3228,8 +3228,10 @@ mod tests {
         }
     }
 
+    /// Vanilla `NbtIo.write` writes `""` for a string past the limit, so the rest of the chunk is
+    /// saved.
     #[test]
-    fn chunk_writers_reject_oversized_nbt() {
+    fn chunk_writers_save_a_chunk_with_an_oversized_string() {
         let chunk = ChunkData::empty_sync(0, 0);
         chunk.set_custom_data("plugin", "text", NbtTag::String("x".repeat(65_536).into()));
         let mut entity = NbtCompound::new();
@@ -3237,13 +3239,12 @@ mod tests {
         let entities = ChunkEntityData::new(Vector2::new(0, 0), vec![entity]);
         entities.mark_dirty(true);
         for result in [chunk.to_bytes(), chunk.to_pump_bytes(), entities.to_bytes()] {
-            assert!(matches!(
-                result,
-                Err(ChunkSerializingError::ErrorSerializingChunk(
-                    pumpkin_nbt::Error::LargeLength(65_536)
-                ))
-            ));
+            assert!(result.is_ok(), "{result:?}");
         }
+        let entities = ChunkEntityData::from_bytes(&entities.to_bytes().unwrap(), Vector2::new(0, 0));
+        let entities = entities.expect("the entities parse");
+        let entities = entities.data.lock().unwrap();
+        assert_eq!(entities[0].get_string("text"), Some(""));
     }
 
     #[test]

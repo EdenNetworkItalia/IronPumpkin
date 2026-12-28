@@ -84,7 +84,7 @@ fn format_tag(format: &NumberFormat) -> NbtTag {
 
 /// What an entry of the objectives holds.
 enum Parsed {
-    Objective(ScoreboardObjective),
+    Objective(Box<ScoreboardObjective>),
     UnknownCriterion,
 }
 
@@ -107,7 +107,7 @@ fn parse_objective(entry: &NbtCompound) -> Option<Parsed> {
     let mut objective =
         ScoreboardObjective::new(name, display_name, render_type, format, criterion);
     objective.display_auto_update = display_auto_update;
-    Some(Parsed::Objective(objective))
+    Some(Parsed::Objective(Box::new(objective)))
 }
 
 fn objective_tag(objective: &ScoreboardObjective) -> NbtCompound {
@@ -324,7 +324,7 @@ impl ScoreboardFile {
                         self.objectives
                             .keep_read(name, entry.clone(), objective_tag(&objective));
                     }
-                    scoreboard.add_objective(&NoTarget, objective);
+                    scoreboard.add_objective(&NoTarget, *objective);
                 }
                 parsed => {
                     let name = entry

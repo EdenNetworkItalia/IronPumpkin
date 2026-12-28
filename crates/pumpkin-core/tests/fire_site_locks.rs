@@ -120,9 +120,7 @@ fn the_brush_sound_handler_can_read_the_brushed_block() {
     let brushable = Arc::new(BrushableBlockBlockEntity::new(pos));
     world.add_block_entity(brushable.clone());
     let player = support::player("BrushSound");
-    player
-        .get_entity()
-        .set_pos(pos.to_f64() + Vector3::new(0.5, 1.0, 0.5));
+    player.get_entity().set_pos(pos.up().to_f64());
     player.get_entity().set_rotation(0.0, 90.0);
     let brush = ItemStack::new(1, &Item::BRUSH);
     player.inventory().set_selected_slot(0);

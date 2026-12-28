@@ -8,7 +8,7 @@ use crate::command::{
 };
 use pumpkin_command::snbt::SnbtParser;
 use pumpkin_data::translation;
-use pumpkin_nbt::Nbt;
+use pumpkin_nbt::serializer::NbtWriteHelperJava;
 use pumpkin_util::text::{TextComponent, style::Style};
 
 const INVALID_STYLE: CommandErrorType<1> = CommandErrorType::new(
@@ -25,9 +25,11 @@ impl ArgumentType<CommandSource> for StyleArgumentType {
         let tag = SnbtParser::parse_for_commands(reader)?;
         let invalid = |error: String| INVALID_STYLE.create(reader, TextComponent::text(error));
         let style = Style::from_nbt(&tag).map_err(|error| invalid(error.to_string()))?;
-        // NBT strings have a length limit, and clients get the style as NBT.
-        Nbt::from(style.to_nbt_compound())
-            .write_unnamed_to_writer(io::sink())
+        // NBT strings have a length limit, and clients get the style as NBT. `Nbt` writes `""` for
+        // a string past the limit, this writer refuses it.
+        style
+            .to_nbt_compound()
+            .serialize_content(&mut NbtWriteHelperJava::new(io::sink()))
             .map_err(|error| invalid(error.to_string()))?;
         Ok(style)
     }
