@@ -190,8 +190,9 @@ CI run takes about an hour and repeats tests that ran minutes before.
 
 The workstation has 62 GB of RAM, and `/tmp` is a tmpfs that uses it. Run every cargo command
 through `tools/cargo-slot.sh` (for example `tools/cargo-slot.sh nextest run -p pumpkin-core
---lib --test-threads 4`). The script lets at most two cargo commands run at once across all
-checkouts and worktrees, with `CARGO_BUILD_JOBS=5`. Give nextest `--test-threads 4`. The script also
+--lib --test-threads 4`). The script lets two cargo commands run at once across all checkouts
+and worktrees, with `CARGO_BUILD_JOBS=5`, and a third one while 25 GB of RAM are free and the load
+is below 20 (owner, 2026-12-28). Give nextest `--test-threads 4`. The script also
 links with lld and gives the largest crates the parallel front end of rustc
 (`IRONPUMPKIN_RUSTC_THREADS=1` turns it off when the compiler itself fails). A test of
 `wasm_dispatch` builds its Wasm guests at ~8 GB of rustc memory, inside the slot of its test run.
