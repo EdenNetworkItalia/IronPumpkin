@@ -3492,6 +3492,7 @@ name = "pumpkin-plugin-host"
 version = "0.3.1+26.4.1-26.70"
 dependencies = [
  "bytes",
+ "ironpumpkin-test-support",
  "postcard",
  "pumpkin-config",
  "pumpkin-core",

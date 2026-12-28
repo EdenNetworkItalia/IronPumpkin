@@ -4,6 +4,7 @@ use crate::{
     HostContext, HostResult,
     advancement::{AdvancementProgress, find_advancement},
     common::{BlockPos, GameMode, Hand, Position},
+    guest,
     permission::PermissionLevel,
     status_effect::{StatusEffectInstance, StatusEffectType},
     uuid::Uuid,
@@ -28,8 +29,10 @@ use pumpkin_core::{
             },
             gui::{PluginGui, PluginScreenHandler},
         },
+        guest_call::native_handlers_only,
         player::player_teleport::TeleportCause,
     },
+    server::Server,
     world::{
         World as CoreWorld,
         bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags},
@@ -1179,11 +1182,37 @@ fn snapshot_stack(stack: CoreItemStack) -> Option<ItemStack> {
     (!stack.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(stack)))
 }
 
+/// Copies a stack inside a blocking call.
+fn copy_stack(stack: Option<ItemStack>) -> CoreItemStack {
+    stack.map_or_else(
+        || CoreItemStack::EMPTY.clone(),
+        |stack| stack.blocking_lock().clone(),
+    )
+}
+
 async fn unpack_stack(stack: Option<ItemStack>) -> CoreItemStack {
     match stack {
         Some(stack) => stack.lock().await.clone(),
         None => CoreItemStack::EMPTY.clone(),
     }
+}
+
+/// Puts `stack` in a slot of the player and shows it to the client, unless the inventory refuses
+/// the change.
+fn put_in_slot(player: &CorePlayer, slot: usize, stack: &CoreItemStack) {
+    let changed = player.inventory().update_stack(slot, &mut |held| {
+        held.clone_from(stack);
+        true
+    });
+    if changed {
+        player.sync_hand_slot(slot, stack.clone());
+    }
+}
+
+/// Shows an experience value that changed alone to the client.
+fn resend_experience(player: &CorePlayer) {
+    player.last_sent_xp.store(-1, Ordering::Relaxed);
+    player.tick_experience();
 }
 
 fn open_ender_chest_sync_id(player: &CorePlayer) -> Option<u8> {
@@ -1312,6 +1341,78 @@ impl<'a> From<&'a Arc<CorePlayer>> for &'a Player {
     }
 }
 
+impl Player {
+    /// Runs a command between two ticks. Returns `false` when it did not run.
+    fn run_command(&self, server: &Arc<Server>, command: &str) -> bool {
+        let run = server.run_between_ticks_blocking(|| {
+            let source = self.0.get_command_source(server);
+            server
+                .command_dispatcher
+                .load()
+                .handle_command(&source, command);
+        });
+        run.is_ok()
+    }
+
+    // The sound calls of a player go through the queue of the guest call, like the sound calls of a
+    // world, so a stop of a sound reaches the client after the sound that it stops.
+    fn defer_sound(
+        &self,
+        label: &str,
+        sound: pumpkin_data::sound::Sound,
+        pos: Option<Position>,
+        category: SoundCategory,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let player = Arc::clone(&self.0);
+        guest::defer(&format!("{label} {}", sound.to_name()), move || {
+            let pos = pos.map_or_else(|| player.position(), Into::into);
+            player.play_sound(
+                sound as u16,
+                category,
+                &pos,
+                volume,
+                pitch,
+                rand::random::<i64>(),
+            );
+        });
+    }
+
+    fn defer_custom_sound(
+        &self,
+        label: &str,
+        sound_name: &str,
+        pos: Option<Position>,
+        category: SoundCategory,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let player = Arc::clone(&self.0);
+        let sound_name = sound_name.to_owned();
+        guest::defer(&format!("{label} {sound_name}"), move || {
+            let pos = pos.map_or_else(|| player.position(), Into::into);
+            player.play_custom_sound(&sound_name, category, &pos, volume, pitch);
+        });
+    }
+
+    fn defer_stop_sound(
+        &self,
+        label: &str,
+        sound_name: Option<String>,
+        category: Option<SoundCategory>,
+    ) {
+        let player = Arc::clone(&self.0);
+        guest::defer(label, move || player.stop_sound(sound_name, category));
+    }
+
+    /// Fires the progress events of an advancement, without its lock.
+    fn defer_finish_progress(&self, label: &str) {
+        let player = Arc::clone(&self.0);
+        guest::defer(label, move || PlayerAdvancement::finish_progress(&player));
+    }
+}
+
 #[api(resource, mapped)]
 impl Player {
     /// Returns the player as an entity.
@@ -1397,7 +1498,7 @@ impl Player {
         let server = ctx.require_server()?;
         let command_dispatcher = server.command_dispatcher.load();
         self.0
-            .set_permission_lvl(server, level.into(), &command_dispatcher);
+            .change_permission_lvl(server, level.into(), &command_dispatcher);
         Ok(())
     }
 
@@ -1454,7 +1555,7 @@ impl Player {
     /// Gets the player's custom tab list name.
     #[must_use]
     pub fn get_tab_list_name(&self) -> Option<TextComponent> {
-        self.0.get_tab_list_name()
+        native_handlers_only(|| self.0.get_tab_list_name())
     }
 
     /// Sets the player's custom tab list name.
@@ -1466,11 +1567,8 @@ impl Player {
     #[api(blocking)]
     pub fn perform_command(&self, ctx: &HostContext<'_>, command: &str) -> HostResult<bool> {
         let server = ctx.require_server()?;
-        let command_str = command.strip_prefix('/').unwrap_or(command);
-        let dispatcher = server.command_dispatcher.load();
-        let source = self.0.get_command_source(server);
-        dispatcher.handle_command(&source, command_str);
-        Ok(true)
+        let command = command.strip_prefix('/').unwrap_or(command);
+        Ok(self.run_command(server, command))
     }
 
     /// Makes the player send a chat message, or executes a command if it begins with '/'.
@@ -1478,9 +1576,8 @@ impl Player {
     pub fn chat(&self, ctx: &HostContext<'_>, message: &str) -> HostResult<()> {
         let server = ctx.require_server()?;
         if let Some(command) = message.strip_prefix('/') {
-            let dispatcher = server.command_dispatcher.load();
-            let source = self.0.get_command_source(server);
-            dispatcher.handle_command(&source, command);
+            // The import has no result for a command that did not run. The log has the error.
+            self.run_command(server, command);
         } else {
             let decorated = TextComponent::chat_decorated(
                 &server.advanced_config.chat.format,
@@ -1636,16 +1733,7 @@ impl Player {
         volume: f32,
         pitch: f32,
     ) -> HostResult<(), String> {
-        let sound_data = sound?;
-        let pos = self.0.position();
-        self.0.play_sound(
-            sound_data as u16,
-            category,
-            &pos,
-            volume,
-            pitch,
-            rand::random::<i64>(),
-        );
+        self.defer_sound("player play-sound", sound?, None, category, volume, pitch);
         Ok(())
     }
 
@@ -1658,14 +1746,13 @@ impl Player {
         volume: f32,
         pitch: f32,
     ) -> HostResult<(), String> {
-        let sound_data = sound?;
-        self.0.play_sound(
-            sound_data as u16,
+        self.defer_sound(
+            "player play-sound-at",
+            sound?,
+            Some(pos),
             category,
-            &pos.into(),
             volume,
             pitch,
-            rand::random::<i64>(),
         );
         Ok(())
     }
@@ -1677,7 +1764,7 @@ impl Player {
         category: Option<SoundCategory>,
     ) -> HostResult<(), String> {
         let sound_rl = sound.transpose()?.map(|s| s.to_name().into());
-        self.0.stop_sound(sound_rl, category);
+        self.defer_stop_sound("player stop-sound", sound_rl, category);
         Ok(())
     }
 
@@ -1689,9 +1776,14 @@ impl Player {
         volume: f32,
         pitch: f32,
     ) {
-        let pos = self.0.position();
-        self.0
-            .play_custom_sound(sound_name, category, &pos, volume, pitch);
+        self.defer_custom_sound(
+            "player play-custom-sound",
+            sound_name,
+            None,
+            category,
+            volume,
+            pitch,
+        );
     }
 
     /// Plays a custom resource pack sound identifier for this player at a specific location.
@@ -1703,18 +1795,24 @@ impl Player {
         volume: f32,
         pitch: f32,
     ) {
-        self.0
-            .play_custom_sound(sound_name, category, &pos.into(), volume, pitch);
+        self.defer_custom_sound(
+            "player play-custom-sound-at",
+            sound_name,
+            Some(pos),
+            category,
+            volume,
+            pitch,
+        );
     }
 
     /// Stops a custom sound identifier from playing for this player.
     pub fn stop_custom_sound(&self, sound_name: Option<String>, category: Option<SoundCategory>) {
-        self.0.stop_sound(sound_name, category);
+        self.defer_stop_sound("player stop-custom-sound", sound_name, category);
     }
 
     /// Stops all sounds currently playing for this player across all categories.
     pub fn stop_all_sounds(&self) {
-        self.0.stop_sound(None, None);
+        self.defer_stop_sound("player stop-all-sounds", None, None);
     }
 
     /// Spawns particles visible only to this player.
@@ -1791,7 +1889,10 @@ impl Player {
 
     /// Forces the sign text editor to open for the player at the specified sign block position.
     pub fn open_sign_editor(&self, pos: BlockPos, is_front_text: bool) {
-        self.0.open_sign_editor(pos.into(), is_front_text);
+        let player = Arc::clone(&self.0);
+        guest::defer("player open-sign-editor", move || {
+            player.open_sign_editor(pos.into(), is_front_text);
+        });
     }
 
     /// Broadcasts an arm-swing animation for this player's specified hand.
@@ -1802,12 +1903,18 @@ impl Player {
 
     /// Sets the player's velocity / motion vector.
     pub fn set_velocity(&self, velocity: Position) {
-        self.0.set_velocity(velocity.into());
+        let player = Arc::clone(&self.0);
+        guest::defer("player set-velocity", move || {
+            player.set_velocity(velocity.into());
+        });
     }
 
     /// Applies directional knockback impulse to the player.
     pub fn apply_knockback(&self, strength: f64, x: f64, z: f64) {
-        self.0.apply_knockback(strength, x, z);
+        let player = Arc::clone(&self.0);
+        guest::defer("player apply-knockback", move || {
+            player.apply_knockback(strength, x, z);
+        });
     }
 
     /// Returns whether the player is currently sneaking.
@@ -1883,13 +1990,12 @@ impl Player {
     }
 
     /// Sends custom server links to the player (displayed in the client Esc pause menu in 1.21+).
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "Server links can contain owned text handles in the v0.2 WIT list"
-    )]
     pub fn set_server_links(&self, links: Vec<ServerLink>) {
-        let protocol_links: Vec<ProtocolLink<'_>> = links.iter().map(Into::into).collect();
-        self.0.set_server_links(&protocol_links);
+        let player = Arc::clone(&self.0);
+        guest::defer("player set-server-links", move || {
+            let protocol_links: Vec<ProtocolLink<'_>> = links.iter().map(Into::into).collect();
+            player.set_server_links(&protocol_links);
+        });
     }
 
     /// Teleports the player to a position in a world.
@@ -1900,31 +2006,42 @@ impl Player {
     }
 
     /// Teleports the player to another world at a specific position.
-    pub async fn teleport_world(
+    // The teleport fires its events with a blocking fire, so it must not run on the thread of the
+    // store.
+    #[api(blocking)]
+    pub fn teleport_world(
         &self,
+        ctx: &HostContext<'_>,
         world_ref: World,
         position: Position,
         yaw: Option<f32>,
         pitch: Option<f32>,
-    ) {
+    ) -> HostResult<()> {
+        let server = ctx.require_server()?;
         let level_info = world_ref.level_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
         drop(level_info);
 
-        Box::pin(self.0.teleport_world_with_cause(
-            world_ref,
-            position.into(),
-            Some(yaw),
-            Some(pitch),
-            TeleportCause::Plugin,
-        ))
-        .await;
+        server
+            .runtime
+            .block_on(Box::pin(self.0.teleport_world_with_cause(
+                world_ref,
+                position.into(),
+                Some(yaw),
+                Some(pitch),
+                TeleportCause::Plugin,
+            )));
+        Ok(())
     }
 
     /// Forces the player to respawn.
-    pub async fn respawn(&self) {
-        Box::pin(self.0.respawn()).await;
+    #[api(blocking)]
+    pub fn respawn(&self, ctx: &HostContext<'_>) -> HostResult<()> {
+        ctx.require_server()?
+            .runtime
+            .block_on(Box::pin(self.0.respawn()));
+        Ok(())
     }
 
     /// Opens a GUI for the player.
@@ -2050,12 +2167,19 @@ impl Player {
 
     /// Removes a status effect from the player.
     pub fn remove_effect(&self, effect: StatusEffectType) {
-        self.0.remove_effect(effect.effect());
+        let effect = effect.effect();
+        let player = Arc::clone(&self.0);
+        guest::defer("player remove-effect", move || {
+            player.remove_effect(effect);
+        });
     }
 
     /// Clears all active status effects from the player.
     pub fn clear_effects(&self) {
-        self.0.remove_all_effects();
+        let player = Arc::clone(&self.0);
+        guest::defer("player clear-effects", move || {
+            player.remove_all_effects();
+        });
     }
 
     /// Checks if a status effect is currently applied to the player.
@@ -2146,12 +2270,18 @@ impl Player {
 
     /// Sets the value of a statistic for this player in the given category and ID.
     pub fn set_statistic(&self, category: StatisticCategory, stat_id: i32, value: i32) {
-        self.0.set_stat(category, stat_id, value);
+        let player = Arc::clone(&self.0);
+        guest::defer("player set-statistic", move || {
+            player.set_stat(category, stat_id, value);
+        });
     }
 
     /// Increments the value of a statistic for this player in the given category and ID.
     pub fn increment_statistic(&self, category: StatisticCategory, stat_id: i32, amount: i32) {
-        self.0.increment_stat(category, stat_id, amount);
+        let player = Arc::clone(&self.0);
+        guest::defer("player increment-statistic", move || {
+            player.increment_stat(category, stat_id, amount);
+        });
     }
 
     /// Gets the value of a custom statistic for this player.
@@ -2162,12 +2292,18 @@ impl Player {
 
     /// Sets the value of a custom statistic for this player.
     pub fn set_custom_statistic(&self, stat: CustomStatistic, value: i32) {
-        self.0.set_custom_stat(stat, value);
+        let player = Arc::clone(&self.0);
+        guest::defer("player set-custom-statistic", move || {
+            player.set_custom_stat(stat, value);
+        });
     }
 
     /// Increments the value of a custom statistic for this player.
     pub fn increment_custom_statistic(&self, stat: CustomStatistic, amount: i32) {
-        self.0.increment_custom_stat(stat, amount);
+        let player = Arc::clone(&self.0);
+        guest::defer("player increment-custom-statistic", move || {
+            player.increment_custom_stat(stat, amount);
+        });
     }
 
     /// Sends the player's updated statistics packet to the client.
@@ -2249,21 +2385,21 @@ impl Player {
     }
 
     /// Sets the item in the specified hand.
-    pub async fn set_item_in_hand(&self, hand: Hand, stack: Option<ItemStack>) {
-        let stack = unpack_stack(stack).await;
+    // The sync reads item stacks through the item hooks, which fire events.
+    #[api(blocking)]
+    pub fn set_item_in_hand(&self, hand: Hand, stack: Option<ItemStack>) {
+        let stack = copy_stack(stack);
         let slot = match hand {
             Hand::Right => self.0.inventory().get_selected_slot() as usize,
             Hand::Left => CorePlayerInventory::OFF_HAND_SLOT,
         };
-        self.0.inventory().set_stack(slot, stack.clone());
-        self.0.sync_hand_slot(slot, stack);
+        put_in_slot(&self.0, slot, &stack);
     }
 
     /// Sets the item in the specified inventory slot.
-    pub async fn set_inventory_item(&self, slot: u8, stack: Option<ItemStack>) {
-        let stack = unpack_stack(stack).await;
-        self.0.inventory().set_stack(slot as usize, stack.clone());
-        self.0.sync_hand_slot(slot as usize, stack);
+    #[api(blocking)]
+    pub fn set_inventory_item(&self, slot: u8, stack: Option<ItemStack>) {
+        put_in_slot(&self.0, usize::from(slot), &copy_stack(stack));
     }
 
     /// Applies `amount` durability damage to the item in the specified equipment slot, respecting Unbreaking,
@@ -2278,8 +2414,9 @@ impl Player {
         if self.0.inventory().get_slot(slot_index).is_empty() {
             return false;
         }
-        self.0.damage_item_in_slot(&internal_slot, amount);
-        self.0.inventory().get_slot(slot_index).is_empty()
+        // A handler of the damage event can move the item: then the slot is empty and nothing broke.
+        self.0.damage_item_in_slot(&internal_slot, amount)
+            && self.0.inventory().get_slot(slot_index).is_empty()
     }
 
     /// Applies `amount` durability damage to the item in the player's main hand, respecting Unbreaking,
@@ -2291,8 +2428,7 @@ impl Player {
         if self.0.inventory().get_slot(slot_index).is_empty() {
             return false;
         }
-        self.0.damage_held_item(amount);
-        self.0.inventory().get_slot(slot_index).is_empty()
+        self.0.damage_held_item(amount) && self.0.inventory().get_slot(slot_index).is_empty()
     }
 
     /// Applies `amount` durability damage to the given item stack as this player (respecting Unbreaking and firing
@@ -2324,15 +2460,17 @@ impl Player {
     /// Returns whether the player can harvest drops from the block at `pos` with their currently held item.
     #[must_use]
     pub fn can_harvest_block(&self, pos: BlockPos) -> bool {
-        let (block, state) = self.0.world().get_block_and_state(&pos.into());
-        self.0.can_harvest(state, block)
+        let pos = pos.into();
+        let (block, state) = self.0.world().get_block_and_state(&pos);
+        native_handlers_only(|| self.0.can_harvest(state, block, &pos))
     }
 
     /// Returns the player's current mining speed against the block at `pos` (accounting for held tool, Efficiency, effects, and water/air state).
     #[must_use]
     pub fn get_mining_speed(&self, pos: BlockPos) -> f32 {
         let block = self.0.world().get_block(&pos.into());
-        self.0.get_mining_speed(block)
+        // The enchantment level read fires `GetEnchantmentLevelEvent`.
+        native_handlers_only(|| self.0.get_mining_speed(block))
     }
 
     /// Returns the item in the specified ender chest slot (0-26).
@@ -2344,11 +2482,15 @@ impl Player {
     /// Sets the item in the specified ender chest slot (0-26).
     pub async fn set_ender_chest_item(&self, slot: u8, stack: Option<ItemStack>) {
         let stack = unpack_stack(stack).await;
-        self.0
+        let changed = self
+            .0
             .ender_chest_inventory()
-            .set_stack(slot as usize, stack.clone());
+            .update_stack(usize::from(slot), &mut |held| {
+                held.clone_from(&stack);
+                true
+            });
 
-        if let Some(sync_id) = open_ender_chest_sync_id(&self.0) {
+        if changed && let Some(sync_id) = open_ender_chest_sync_id(&self.0) {
             let stack_serializer = ItemStackSerializer::from(stack);
             let packet =
                 CSetContainerSlot::new(sync_id as i8, 0, i16::from(slot), &stack_serializer);
@@ -2469,21 +2611,17 @@ impl Player {
     /// Sets the player's progress toward the next level.
     #[api(blocking)]
     pub fn set_experience_progress(&self, progress: f32) {
-        self.0.set_experience(
-            self.0.experience_level.load(Ordering::Relaxed),
-            progress,
-            self.0.experience_points.load(Ordering::Relaxed),
-        );
+        // Only the progress changes: a write of the level or the points that were read before gives
+        // back experience that the player spends at the same time.
+        self.0.experience_progress.store(progress.clamp(0.0, 1.0));
+        resend_experience(&self.0);
     }
 
     /// Sets the player's total experience points.
     #[api(blocking)]
     pub fn set_experience_points(&self, points: i32) {
-        self.0.set_experience(
-            self.0.experience_level.load(Ordering::Relaxed),
-            self.0.experience_progress.load(),
-            points,
-        );
+        self.0.experience_points.store(points, Ordering::Relaxed);
+        resend_experience(&self.0);
     }
 
     /// Adds experience levels to the player.
@@ -2874,11 +3012,15 @@ impl Player {
         let Some(advancement) = find_advancement(advancement_id) else {
             return false;
         };
-        let mut guard = lock_ignore_poison(&self.0.advancements);
-        let revoked = guard.revoke(advancement, criterion);
-        if revoked {
-            guard.flush_dirty(&self.0, true);
-        }
+        let revoked = {
+            let mut guard = lock_ignore_poison(&self.0.advancements);
+            let revoked = guard.revoke(advancement, criterion);
+            if revoked {
+                guard.flush_dirty(&self.0, true);
+            }
+            revoked
+        };
+        self.defer_finish_progress("player revoke-advancement-criterion");
         revoked
     }
 
@@ -2918,21 +3060,25 @@ impl Player {
         let Some(advancement) = find_advancement(advancement_id) else {
             return false;
         };
-        let mut guard = lock_ignore_poison(&self.0.advancements);
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
-        if !progress.has_progress() {
-            return false;
-        }
-        let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
-        let mut any_revoked = false;
-        for criterion in completed {
-            if guard.revoke(advancement, &criterion) {
-                any_revoked = true;
+        let any_revoked = {
+            let mut guard = lock_ignore_poison(&self.0.advancements);
+            let progress = guard.progress.get_mut_or_start_progress(advancement);
+            if !progress.has_progress() {
+                return false;
             }
-        }
-        if any_revoked {
-            guard.flush_dirty(&self.0, true);
-        }
+            let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
+            let mut any_revoked = false;
+            for criterion in completed {
+                if guard.revoke(advancement, &criterion) {
+                    any_revoked = true;
+                }
+            }
+            if any_revoked {
+                guard.flush_dirty(&self.0, true);
+            }
+            any_revoked
+        };
+        self.defer_finish_progress("player revoke-advancement");
         any_revoked
     }
 
@@ -3027,7 +3173,9 @@ impl Player {
 
     /// Puts the player to sleep at the specified bed block position.
     pub fn sleep(&self, pos: BlockPos) {
-        self.0.sleep(pos.into());
+        // The pose and statistic events of the sleep fire after the guest call.
+        let player = Arc::clone(&self.0);
+        guest::defer("player sleep", move || player.sleep(pos.into()));
     }
 
     /// Wakes the player up from sleeping.
@@ -3038,7 +3186,7 @@ impl Player {
 
     /// Clears the player's custom respawn point.
     pub fn clear_respawn_location(&self) {
-        *lock_ignore_poison(&self.0.respawn_point) = None;
+        self.0.clear_respawn_point();
         self.0.respawn_location.store(None);
     }
 
@@ -3305,8 +3453,9 @@ impl JavaPlayer {
     pub async fn show_dialog(&self, dialog: Dialog) {
         let protocol_dialog = ProtocolDialog::from(dialog);
         if let Some(server) = self.0.world().server.upgrade() {
-            let mut event = DialogShowEvent::new(self.0.clone(), protocol_dialog.clone());
-            event = server.plugin_manager.fire(&server, event).await;
+            let event = DialogShowEvent::new(self.0.clone(), protocol_dialog.clone());
+            let fire = server.plugin_manager.fire(&server, event);
+            let event = Box::pin(fire).await;
             if event.cancelled {
                 return;
             }
@@ -3574,40 +3723,17 @@ impl BedrockPlayer {
     /// This can be used to manually trigger client-side visual states.
     pub async fn set_status_flag(&self, flag: BedrockStatusFlag, value: bool) {
         let flag_index = flag.to_flag_index();
-        if flag_index < 64 {
-            let mut flags = self
-                .0
-                .living_entity
-                .entity
-                .bedrock_flags
-                .load(Ordering::Relaxed);
-            if value {
-                flags |= 1 << flag_index;
-            } else {
-                flags &= !(1 << flag_index);
-            }
-            self.0
-                .living_entity
-                .entity
-                .bedrock_flags
-                .store(flags, Ordering::Relaxed);
+        let entity = &self.0.living_entity.entity;
+        let flags = if flag_index < 64 {
+            &entity.bedrock_flags
         } else {
-            let mut flags = self
-                .0
-                .living_entity
-                .entity
-                .bedrock_flags_two
-                .load(Ordering::Relaxed);
-            if value {
-                flags |= 1 << (flag_index - 64);
-            } else {
-                flags &= !(1 << (flag_index - 64));
-            }
-            self.0
-                .living_entity
-                .entity
-                .bedrock_flags_two
-                .store(flags, Ordering::Relaxed);
+            &entity.bedrock_flags_two
+        };
+        let bit = 1 << (flag_index % 64);
+        if value {
+            flags.fetch_or(bit, Ordering::Relaxed);
+        } else {
+            flags.fetch_and(!bit, Ordering::Relaxed);
         }
 
         let mut metadata = SyncedActorDataList(HashMap::new());

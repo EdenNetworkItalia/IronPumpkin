@@ -145,6 +145,7 @@ impl From<&Team> for TeamSettings {
             see_friendly_invisibles: team.can_see_friendly_invisibles(),
             nametag_visibility: team.nametag_visibility,
             collision_rule: team.collision_rule,
+            // The plugin API has no value for a team without a colour.
             color: team.color.unwrap_or(NamedColor::White),
             prefix: team.player_prefix.clone(),
             suffix: team.player_suffix.clone(),
@@ -385,8 +386,12 @@ impl Scoreboard {
     pub fn update_team(&self, name: String, settings: TeamSettings) {
         let mut team = settings.into_team(name);
         self.existing(|sb| {
-            if let Some(existing) = sb.get_team(&team.name) {
-                team.death_message_visibility = existing.death_message_visibility;
+            if let Some(old) = sb.get_team(&team.name) {
+                team.death_message_visibility = old.death_message_visibility;
+                // A team without a colour reads as white, so white keeps it without one.
+                if old.color.is_none() && team.color == Some(NamedColor::White) {
+                    team.color = None;
+                }
             }
             sb.update_team(&self.0, team);
         });

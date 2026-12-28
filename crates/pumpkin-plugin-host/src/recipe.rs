@@ -1,3 +1,4 @@
+use crate::{HostContext, HostResult};
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_macros::api;
 use pumpkin_protocol::codec::recipe::{
@@ -99,7 +100,13 @@ pub struct RecipeManager(pub Arc<pumpkin_core::server::RecipeManager>);
 #[api(resource, mapped)]
 impl RecipeManager {
     /// Registers a shaped crafting recipe.
-    pub async fn register_shaped(&self, id: String, recipe: ShapedRecipe) {
+    pub async fn register_shaped(
+        &self,
+        ctx: &HostContext<'_>,
+        id: String,
+        recipe: ShapedRecipe,
+    ) -> HostResult<()> {
+        let server = ctx.require_server()?;
         let result = recipe_output(&recipe.output).await;
 
         let category = recipe
@@ -125,11 +132,18 @@ impl RecipeManager {
             result,
         };
 
-        self.0.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        server.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        Ok(())
     }
 
     /// Registers a shapeless crafting recipe.
-    pub async fn register_shapeless(&self, id: String, recipe: ShapelessRecipe) {
+    pub async fn register_shapeless(
+        &self,
+        ctx: &HostContext<'_>,
+        id: String,
+        recipe: ShapelessRecipe,
+    ) -> HostResult<()> {
+        let server = ctx.require_server()?;
         let result = recipe_output(&recipe.output).await;
 
         let category = recipe
@@ -148,16 +162,19 @@ impl RecipeManager {
             result,
         };
 
-        self.0.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        server.add_recipe(DynamicRecipe::Crafting(owned_recipe));
+        Ok(())
     }
 
     /// Registers a cooking recipe.
     pub async fn register_cooking(
         &self,
+        ctx: &HostContext<'_>,
         id: String,
         station_type: CookingType,
         recipe: CookingRecipe,
-    ) {
+    ) -> HostResult<()> {
+        let server = ctx.require_server()?;
         let result = recipe_output(&recipe.output).await;
 
         let category = recipe
@@ -189,7 +206,8 @@ impl RecipeManager {
             }
         };
 
-        self.0.add_recipe(dynamic_recipe);
+        server.add_recipe(dynamic_recipe);
+        Ok(())
     }
 }
 
@@ -198,6 +216,7 @@ async fn recipe_output(stack: &ItemStack) -> OwnedRecipeResult {
     OwnedRecipeResult {
         item_id: stack.item.registry_key.to_string(),
         count: stack.item_count,
+        components: None,
     }
 }
 

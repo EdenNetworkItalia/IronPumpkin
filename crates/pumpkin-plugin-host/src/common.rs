@@ -148,7 +148,7 @@ pub enum EntityPose {
 pub type Locale = pumpkin_util::translation::Locale;
 
 pub const MAX_WIT_NBT_NODES: usize = 65_536;
-pub const MAX_WIT_NBT_DEPTH: usize = 512;
+pub const MAX_WIT_NBT_DEPTH: usize = pumpkin_nbt::MAX_NBT_DEPTH;
 
 pub fn push_nbt_tag(tag: InternalNbtTag, tags: &mut Vec<NbtTag>) -> u32 {
     let index = tags.len() as u32;
@@ -163,22 +163,25 @@ pub fn push_nbt_tag(tag: InternalNbtTag, tags: &mut Vec<NbtTag>) -> u32 {
         InternalNbtTag::Double(value) => NbtTag::Double(value),
         InternalNbtTag::ByteArray(value) => NbtTag::ByteArray(value.into_vec()),
         InternalNbtTag::String(value) => NbtTag::StringTag(value.into()),
-        InternalNbtTag::List(value) => NbtTag::ListTag(
-            value
-                .into_iter()
-                .map(|value| push_nbt_tag(value, tags))
-                .collect(),
-        ),
-        InternalNbtTag::Compound(value) => NbtTag::Compound(
-            value
-                .child_tags
-                .into_iter()
-                .map(|(key, value)| NbtEntry {
+        // Plain loops: an iterator adapter adds stack frames to every nesting level.
+        InternalNbtTag::List(value) => {
+            let mut children = Vec::with_capacity(value.len());
+            for value in value {
+                children.push(push_nbt_tag(value, tags));
+            }
+            NbtTag::ListTag(children)
+        }
+        InternalNbtTag::Compound(value) => {
+            let mut entries = Vec::with_capacity(value.child_tags.len());
+            for (key, value) in value.child_tags {
+                let value = push_nbt_tag(value, tags);
+                entries.push(NbtEntry {
                     key: key.into(),
-                    value: push_nbt_tag(value, tags),
-                })
-                .collect(),
-        ),
+                    value,
+                });
+            }
+            NbtTag::Compound(entries)
+        }
         InternalNbtTag::IntArray(value) => NbtTag::IntArray(value),
         InternalNbtTag::LongArray(value) => NbtTag::LongArray(value),
     };
@@ -207,7 +210,9 @@ impl TryFrom<&NbtTree> for InternalNbtTag {
             let Some(tag) = tags.get(index as usize) else {
                 return Err(format!("NBT tag index {index} is out of bounds"));
             };
-            if visiting.len() >= MAX_WIT_NBT_DEPTH {
+            // Only lists and compounds nest, and they are the levels the NBT reader counts.
+            let container = matches!(tag, NbtTag::ListTag(_) | NbtTag::Compound(_));
+            if container && visiting.len() >= MAX_WIT_NBT_DEPTH {
                 return Err(format!(
                     "NBT tag tree exceeds maximum depth limit of {MAX_WIT_NBT_DEPTH}"
                 ));
@@ -218,10 +223,12 @@ impl TryFrom<&NbtTree> for InternalNbtTag {
                 ));
             }
             *remaining_nodes -= 1;
-            if visiting.contains(&index) {
-                return Err(format!("NBT tag tree contains a cycle at index {index}"));
+            if container {
+                if visiting.contains(&index) {
+                    return Err(format!("NBT tag tree contains a cycle at index {index}"));
+                }
+                visiting.push(index);
             }
-            visiting.push(index);
             let tag = match tag {
                 NbtTag::Byte(value) => InternalNbtTag::Byte(*value),
                 NbtTag::Short(value) => InternalNbtTag::Short(*value),
@@ -231,25 +238,27 @@ impl TryFrom<&NbtTree> for InternalNbtTag {
                 NbtTag::Double(value) => InternalNbtTag::Double(*value),
                 NbtTag::ByteArray(value) => InternalNbtTag::ByteArray(value.clone().into()),
                 NbtTag::StringTag(value) => InternalNbtTag::String(value.clone().into()),
-                NbtTag::ListTag(value) => InternalNbtTag::List(
-                    value
-                        .iter()
-                        .map(|value| read_tag(*value, tags, visiting, remaining_nodes))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ),
-                NbtTag::Compound(value) => InternalNbtTag::Compound(NbtCompound {
-                    child_tags: value
-                        .iter()
-                        .map(|entry| {
-                            read_tag(entry.value, tags, visiting, remaining_nodes)
-                                .map(|value| (entry.key.clone().into(), value))
-                        })
-                        .collect::<Result<_, _>>()?,
-                }),
+                NbtTag::ListTag(value) => {
+                    let mut children = Vec::new();
+                    for value in value {
+                        children.push(read_tag(*value, tags, visiting, remaining_nodes)?);
+                    }
+                    InternalNbtTag::List(children)
+                }
+                NbtTag::Compound(value) => {
+                    let mut compound = NbtCompound::new();
+                    for entry in value {
+                        let value = read_tag(entry.value, tags, visiting, remaining_nodes)?;
+                        compound.child_tags.insert(entry.key.clone().into(), value);
+                    }
+                    InternalNbtTag::Compound(compound)
+                }
                 NbtTag::IntArray(value) => InternalNbtTag::IntArray(value.clone()),
                 NbtTag::LongArray(value) => InternalNbtTag::LongArray(value.clone()),
             };
-            visiting.pop();
+            if container {
+                visiting.pop();
+            }
             Ok(tag)
         }
 
@@ -292,10 +301,39 @@ mod tests {
         );
     }
 
+    /// The deepest tag the NBT reader accepts: `MAX_NBT_DEPTH` lists or compounds, the innermost
+    /// holding a value. A plugin gets it and gives it back.
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "a panic of the thread fails the test")]
+    fn the_deepest_nbt_the_reader_accepts_comes_back_from_a_plugin() {
+        // Three quarters of a 2 MiB Tokio worker stack.
+        std::thread::Builder::new()
+            .stack_size(3 * 512 * 1024)
+            .spawn(|| {
+                for lists in [false, true] {
+                    let mut tag = InternalNbtTag::Int(1);
+                    for _ in 0..pumpkin_nbt::MAX_NBT_DEPTH {
+                        tag = if lists {
+                            InternalNbtTag::List(vec![tag])
+                        } else {
+                            let mut compound = NbtCompound::new();
+                            compound.put("a", tag);
+                            InternalNbtTag::Compound(compound)
+                        };
+                    }
+                    let tree = NbtTree::from(tag.clone());
+                    assert_eq!(InternalNbtTag::try_from(&tree), Ok(tag), "lists: {lists}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn from_nbt_tree_rejects_excessive_depth() {
         let mut tags = vec![NbtTag::Byte(1)];
-        for i in 0..MAX_WIT_NBT_DEPTH {
+        for i in 0..=MAX_WIT_NBT_DEPTH {
             tags.push(NbtTag::ListTag(vec![i as u32]));
         }
         let tree = NbtTree {

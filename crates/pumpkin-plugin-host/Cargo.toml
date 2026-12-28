@@ -29,5 +29,8 @@ tracing.workspace = true
 tracing-serde-structured.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+ironpumpkin-test-support.workspace = true
+
 [lints]
 workspace = true
