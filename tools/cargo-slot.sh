@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs cargo in one of two build slots that every checkout and worktree of this repository
-# shares, so parallel agents never run more than two cargo commands at once. The workstation has
-# 62 GB of RAM, and 32 parallel linkers at 2-3 GB each ran it out of memory.
+# Runs cargo in one of the build slots that every checkout and worktree of this repository shares:
+# two, and a third one while the machine has room. The workstation has 62 GB of RAM, and 32 parallel
+# linkers at 2-3 GB each ran it out of memory.
 #
 #   tools/cargo-slot.sh nextest run -p ironpumpkin-mods --lib --test-threads 4
 set -u
@@ -10,6 +10,7 @@ common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 locks="$(dirname "$common")/target/cargo-slots"
 # Read-only opens: a sandboxed agent in a worktree may not write to the main checkout.
 [ -e "$locks/queue" ] || { mkdir -p "$locks" && touch "$locks/slot1" "$locks/slot2" "$locks/queue"; } || exit 1
+[ -e "$locks/slot3" ] || touch "$locks/slot3" 2>/dev/null
 # lld links a test binary of pumpkin-core in 3 s, the default linker in 25 s. gcc looks for `ld` in
 # COMPILER_PATH first. A linker flag for cargo would rebuild every crate instead.
 if lld=$(command -v ld.lld); then
@@ -30,12 +31,17 @@ if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null && mkdir -p "$ca
 fi
 # rustfmt compiles nothing and needs little memory, so it does not wait for a slot.
 [ "${1:-}" = fmt ] && exec cargo "$@"
+has_room() {
+    [ -e "$locks/slot3" ] && awk '/^MemAvailable:/ { exit !($2 >= 25 * 1024 * 1024) }' /proc/meminfo &&
+        awk '{ exit !($1 < 20) }' /proc/loadavg
+}
 # Only the first command of the queue looks for a free slot. The kernel gives this lock to the
 # commands in the order in which they came.
 exec 8<"$locks/queue"
 flock 8
 while :; do
-    for slot in 1 2; do
+    for slot in 1 2 3; do
+        [ "$slot" = 3 ] && ! has_room && continue
         exec 9<"$locks/slot$slot"
         # The script holds the slot and cargo runs without fd 9: a test process that outlives
         # its run (a leaked thread, an orphan server) must not keep the slot for hours.
@@ -43,7 +49,7 @@ while :; do
             exec 8<&-
             # Alone on the machine: more jobs. The check is a snapshot, so the gain stays small
             # enough for two commands at 8 jobs to link within the memory limit.
-            other=$(( 3 - slot ))
+            other=$(( slot == 1 ? 2 : 1 ))
             if [ -z "${CARGO_BUILD_JOBS_SET:-}" ] && flock -n "$locks/slot$other" true; then
                 export CARGO_BUILD_JOBS=8
             fi
