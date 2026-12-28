@@ -248,6 +248,15 @@ fn accessor_fields_use_the_methods_of_the_event() {
         "{conversion}"
     );
 
+    let (_, conversion) = conversion_of(
+        r#"#[cancellable] #[event(cancel_only)] struct TickEvent { #[event(accessor = "i32")] amount: i32 }"#,
+    );
+    assert!(!conversion.contains("set_amount"), "{conversion}");
+    assert!(
+        conversion.contains("(self.cancelled,)=(data.cancelled,);"),
+        "{conversion}"
+    );
+
     let item =
         syn::parse_str(r#"struct Tick { #[event(accessor = "not a type")] damage: Container }"#)
             .unwrap();

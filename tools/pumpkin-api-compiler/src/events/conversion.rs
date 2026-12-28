@@ -427,7 +427,10 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         };
         encode.push(quote!(#wire: #outgoing));
         if accessor {
-            written.push((core.clone(), incoming.clone()));
+            // A cancel-only event has a getter and no setter.
+            if field.writable || matches!(event.core.writeback, Writeback::Replace) {
+                written.push((core.clone(), incoming.clone()));
+            }
         } else if !event.defaults.contains_key(source) {
             decode.push(quote!(#core: #incoming));
         }
