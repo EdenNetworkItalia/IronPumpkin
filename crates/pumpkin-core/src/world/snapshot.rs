@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, Location, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
@@ -1886,7 +1886,14 @@ impl WorldPart {
         self.terrain = world.copy_terrain(parallel);
     }
 
+    /// The folder of the world, for a message.
+    fn name(&self) -> String {
+        let folder = &self.world.level.level_folder.dim_folder;
+        folder.display().to_string()
+    }
+
     async fn write(self) -> WorldOutcome {
+        let name = self.name();
         let Self {
             world,
             records,
@@ -1935,6 +1942,7 @@ impl WorldPart {
         results.push(run(files).await);
         WorldOutcome {
             world: key(&world),
+            name,
             result: all_of(results),
             lasting: world.check_custom_data(),
             refused,
@@ -2149,12 +2157,13 @@ impl Snapshot {
             return Outcome::of_error(err);
         }
         for part in std::mem::take(&mut self.worlds) {
-            let world = key(&part.world);
+            let (world, name) = (key(&part.world), part.name());
             let written = AssertUnwindSafe(part.write()).catch_unwind().await;
             outcome.worlds.push(written.unwrap_or_else(|_| {
                 error!("The save of a world panicked");
                 WorldOutcome {
                     world,
+                    name,
                     result: Err("The save of the world panicked".to_owned()),
                     lasting: Ok(()),
                     refused: Vec::new(),
@@ -2207,7 +2216,6 @@ impl Snapshot {
                 .players
                 .extend(player.data.map(|result| (player.uuid, result)));
             if let Some(error) = player.advancements_error {
-                let error = format!("The advancements of {}: {error}", player.uuid);
                 outcome.advancements.push((player.uuid, error));
             }
             for (world, chunk, ride) in player.kept {
@@ -2431,6 +2439,7 @@ async fn on_writers<T: Send + 'static, R: Send + 'static>(
 
 struct WorldOutcome {
     world: usize,
+    name: String,
     result: Result<(), String>,
     /// An error that every later save has too, so it asks for none.
     lasting: Result<(), String>,
@@ -2509,6 +2518,31 @@ impl Outcome {
         all_of(std::iter::once(self.retried()).chain(lasting))
     }
 
+    /// What this save could not write, each with its error.
+    pub(crate) fn failures(&self) -> BTreeMap<String, String> {
+        if let Some(error) = &self.error {
+            return BTreeMap::from([("the game".to_owned(), error.to_string())]);
+        }
+        let players = self.players.iter().filter_map(|(player, result)| {
+            let error = result.as_ref().err()?;
+            Some((format!("the data of {player}"), error.clone()))
+        });
+        let advancements = self.advancements.iter();
+        let advancements = advancements
+            .map(|(player, error)| (format!("the advancements of {player}"), error.clone()));
+        let worlds = self.worlds.iter().filter_map(|world| {
+            let error = all_of([world.result.clone(), world.lasting.clone()]).err()?;
+            Some((format!("the world in {}", world.name), error))
+        });
+        let files = self.files.clone().err();
+        let files = files.map(|error| ("the files of the server".to_owned(), error));
+        players
+            .chain(advancements)
+            .chain(worlds)
+            .chain(files)
+            .collect()
+    }
+
     /// The errors of the parts that a later save can write.
     fn retried(&self) -> Result<(), String> {
         self.error()?;
@@ -2518,7 +2552,8 @@ impl Outcome {
             Ok(())
         });
         let advancements = self.advancements.iter();
-        let advancements = advancements.map(|(_, error)| Err(error.clone()));
+        let advancements = advancements
+            .map(|(player, error)| Err(format!("The advancements of {player}: {error}")));
         let worlds = self.worlds.iter().map(|world| world.result.clone());
         all_of(
             players

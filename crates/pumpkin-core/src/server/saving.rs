@@ -2,7 +2,7 @@
 //! unloaded, `/save-all`, the unload of a world and the stop. [`snapshot`](crate::world::snapshot)
 //! takes and writes it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use pumpkin_world::level::Level;
 use pumpkin_world::world_info::anvil::AnvilLevelInfo;
-use tracing::error;
+use tracing::{error, info};
 
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
@@ -36,8 +36,8 @@ const MAX_WAITING_CHUNKS: usize = 4096;
 pub struct SaveTimer {
     since_autosave: u64,
     last_start: Option<Instant>,
-    /// The error of the last save that a tick started. The log has it once.
-    last_error: Option<String>,
+    /// What the saves that a tick started could not write, each with its error.
+    failures: BTreeMap<String, String>,
 }
 
 impl SaveTimer {
@@ -45,8 +45,31 @@ impl SaveTimer {
     fn is_time_for(&self, chunks: usize, is_asked: bool) -> bool {
         let is_early = |start: Instant| start.elapsed() < ASKED_INTERVAL;
         // The chunks of a disk that does not write wait on, and each tick would save again.
-        chunks >= MAX_WAITING_CHUNKS && self.last_error.is_none()
+        chunks >= MAX_WAITING_CHUNKS && self.failures.is_empty()
             || (chunks > 0 || is_asked) && !self.last_start.is_some_and(is_early)
+    }
+
+    /// Notes what a save could not write. Returns the messages for what the save before it wrote or
+    /// could not write for another reason, and for what is written again.
+    fn note(&mut self, outcome: &Outcome) -> (Vec<String>, Vec<String>) {
+        let failures = outcome.failures();
+        let failed = failures
+            .iter()
+            .filter(|(what, error)| self.failures.get(*what) != Some(*error))
+            .map(|(what, error)| format!("The server cannot save {what}: {error}"))
+            .collect();
+        if !outcome.has_written() {
+            // It says nothing about the single files.
+            self.failures.extend(failures);
+            return (failed, Vec::new());
+        }
+        let before = std::mem::replace(&mut self.failures, failures);
+        let written = before
+            .into_keys()
+            .filter(|what| !self.failures.contains_key(what))
+            .map(|what| format!("The server saves {what} again"))
+            .collect();
+        (failed, written)
     }
 }
 
@@ -77,24 +100,21 @@ impl Server {
         let server = self.clone();
         self.spawn_task(async move {
             let outcome = server.save_everything(Wait::Background).await;
-            let error = outcome.result().err();
-            let mut timer = server.save_timer();
-            if let Some(err) = &error
-                && timer.last_error != error
-            {
-                error!("The autosave failed: {err}");
-                if outcome.has_failed() {
-                    server.tell_operators(&format!("The server cannot save: {err}"));
-                }
+            let (failed, written) = server.save_timer().note(&outcome);
+            for message in failed {
+                error!("{message}");
+                server.tell_operators(message, NamedColor::Red);
             }
-            timer.last_error = error;
-            drop(timer);
+            for message in written {
+                info!("{message}");
+                server.tell_operators(message, NamedColor::Green);
+            }
             drop(running);
         });
     }
 
-    fn tell_operators(&self, message: &str) {
-        let message = TextComponent::text(message.to_owned()).color_named(NamedColor::Red);
+    fn tell_operators(&self, message: String, color: NamedColor) {
+        let message = TextComponent::text(message).color_named(color);
         for player in self.get_all_players() {
             if player.permission_lvl.load() >= self.basic_config.op_permission_level {
                 player.send_system_message(&message);
@@ -370,7 +390,8 @@ mod tests {
         timer.last_start = Some(Instant::now());
         assert!(!timer.is_time_for(0, true) && !timer.is_time_for(MAX_WAITING_CHUNKS - 1, true));
         assert!(timer.is_time_for(MAX_WAITING_CHUNKS, false));
-        timer.last_error = Some("the disk is full".to_owned());
+        let failures = &mut timer.failures;
+        failures.insert("the game".to_owned(), "the disk is full".to_owned());
         assert!(!timer.is_time_for(MAX_WAITING_CHUNKS, false));
         timer.last_start = Instant::now().checked_sub(ASKED_INTERVAL);
         assert!(timer.is_time_for(0, true));
