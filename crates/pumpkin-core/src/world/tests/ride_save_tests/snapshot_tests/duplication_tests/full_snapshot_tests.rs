@@ -204,32 +204,46 @@ async fn a_failed_player_file_and_the_chest_have_one_moment() -> TestResult {
     Ok(())
 }
 
-/// The state of a leave still waits after a failed save, so a later tick saves again. The autosave is
-/// off here; with the default it comes after 5 minutes.
+/// The state of a leave is in no file after a failed save, so a later tick saves again. The autosave
+/// is off here; with the default it comes after 5 minutes. A state in the second place is safe, and
+/// waits for the next save.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_save_is_tried_again() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server_with(&folder, |config| {
-        config.world.autosave_ticks = 0;
-    })
-    .await?;
-    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
-    player.inventory().set_stack(0, diamonds(5));
-    server.save_all().await?;
-    player.inventory().set_stack(0, diamonds(2));
-    leave(&server, &player).await;
-    let asked = server.saves.is_asked();
-    let unblock = block_file(&server, player.gameprofile.id)?;
-    let failed = server.save_all().await;
-    unblock()?;
-    // No tick has started a save yet, so the 30 s are over.
-    server.tick_saves();
-    let again = server.saves.runs_background();
-    server.end_autosave().await;
-    server.shutdown().await;
-    assert!(asked && failed.is_err());
-    assert!(again, "the state of the leave waits, and no save comes");
+    for has_second_place in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.world.autosave_ticks = 0;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+        player.inventory().set_stack(0, diamonds(5));
+        server.save_all().await?;
+        player.inventory().set_stack(0, diamonds(2));
+        leave(&server, &player).await;
+        let asked = server.saves.is_asked();
+        let id = player.gameprofile.id;
+        let unblock = block_file(&server, id)?;
+        // A file where the folder has to be.
+        let place = server.player_data_storage.data_path().join("unwritten");
+        if !has_second_place {
+            std::fs::write(&place, b"")?;
+        }
+        let failed = server.save_all().await;
+        unblock()?;
+        if !has_second_place {
+            std::fs::remove_file(&place)?;
+        }
+        // No tick has started a save yet, so the 30 s are over.
+        server.tick_saves();
+        let again = server.saves.runs_background();
+        server.end_autosave().await;
+        server.shutdown().await;
+        let count = in_file(&server, id)?;
+        assert!(asked && failed.is_err());
+        assert_eq!(again, !has_second_place, "the save of a later tick");
+        assert_eq!(count, 2, "second place: {has_second_place}");
+    }
     Ok(())
 }
 

@@ -2536,7 +2536,9 @@ impl Outcome {
 
     /// The errors of all parts.
     pub(crate) fn result(&self) -> Result<(), String> {
-        let lasting = self.worlds.iter().map(|world| world.lasting.clone());
+        let players = self.player_errors(|saved| matches!(saved, Saved::Second(_)));
+        let worlds = self.worlds.iter().map(|world| world.lasting.clone());
+        let lasting = players.chain(worlds);
         all_of(std::iter::once(self.retried()).chain(lasting))
     }
 
@@ -2566,10 +2568,11 @@ impl Outcome {
             .collect()
     }
 
-    /// The errors of the parts that a later save can write.
+    /// The errors of the parts that are in no file, and that a later save can write. A state in a
+    /// second place is safe, and the next autosave tries its own file.
     fn retried(&self) -> Result<(), String> {
         self.error()?;
-        let players = self.player_errors(|saved| saved.error().is_some());
+        let players = self.player_errors(|saved| matches!(saved, Saved::Nowhere(_)));
         let worlds = self.worlds.iter().map(|world| world.result.clone());
         all_of(players.chain(worlds).chain([self.files.clone()]))
     }
