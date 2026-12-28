@@ -4170,6 +4170,8 @@ impl World {
         // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
         // snapshot.
         let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
+        // `ServerPlayer.restoreFrom`
+        let keep_inventory = keep_inventory || player.is_spectator();
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);

@@ -3750,7 +3750,9 @@ impl LivingEntity {
                 hold_drops(holds_drops, &mut held_drops, || mob.pre_drop_death_loot());
             }
 
-            let should_drop_loot = perished && dyn_self.should_drop_loot();
+            // `ServerPlayer.die` skips `dropAllDeathLoot` for a spectator.
+            let is_spectator = is_player && dyn_self.is_spectator();
+            let should_drop_loot = perished && !is_spectator && dyn_self.should_drop_loot();
             if should_drop_loot {
                 hold_drops(holds_drops, &mut held_drops, || {
                     self.drop_loot(&*dyn_self, &params);
@@ -3762,6 +3764,7 @@ impl LivingEntity {
 
             let award_experience = || {
                 if perished
+                    && !is_spectator
                     && has_player_kill
                     && world.level_info.load().game_rules.mob_drops
                     && dyn_self.should_drop_experience()

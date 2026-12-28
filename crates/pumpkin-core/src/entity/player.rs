@@ -7636,7 +7636,8 @@ impl Player {
     ) -> bool {
         // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
         // for the main slots and every equipment slot.
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
+        let spectator = self.is_spectator();
+        let keep_inventory = spectator || self.world().level_info.load().game_rules.keep_inventory;
         let inventory = self.inventory();
         let stacks = if keep_inventory {
             inventory.main_to_change().map(|_| Vec::new())
@@ -7664,7 +7665,9 @@ impl Player {
 
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
-        let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
+        // A spectator runs no `dropAllDeathLoot`.
+        let holds_drops =
+            !spectator && crate::plugin::living_events::listens_to_drops(&self.living_entity);
         let drops: Vec<_> = stacks
             .into_iter()
             .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))

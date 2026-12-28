@@ -172,6 +172,36 @@ fn equipped() -> Vec<(u16, u8)> {
     items
 }
 
+fn carried(player: &Player) -> Vec<(u16, u8)> {
+    let inventory = player.inventory();
+    let mut items: Vec<_> = inventory
+        .main_inventory
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| (stack.item.id, stack.item_count))
+        .collect();
+    items.extend(
+        inventory
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .equipment
+            .values()
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| (stack.item.id, stack.item_count)),
+    );
+    items.sort_unstable();
+    items
+}
+
+fn levels(player: &Player) -> i32 {
+    player
+        .experience_level
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Vanilla `LivingEntity.createItemStackToDrop(stack, true, false)`: at the eyes minus 0.3, a
 /// pickup delay of 40, a random horizontal velocity up to 0.5 and 0.2 up, and no statistic.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -222,6 +252,26 @@ async fn a_death_throws_the_stacks_from_the_eyes() -> TestResult {
         }
         scene.server.shutdown().await;
     }
+    Ok(())
+}
+
+/// Vanilla `ServerPlayer.die` and `restoreFrom`: a spectator drops nothing and keeps its
+/// inventory and experience.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spectator_keeps_its_items_through_death_and_respawn() -> TestResult {
+    let scene = scene().await?;
+    let (player, _peer) = scene.player("Ghost")?;
+    player.gamemode.store(GameMode::Spectator);
+    equip(&player);
+
+    player.kill();
+
+    assert!(player.living_entity.health.load() <= 0.0);
+    assert_eq!((scene.items(), scene.experience_orbs()), (Vec::new(), 0));
+    scene.respawn(&player).await;
+    assert_eq!(carried(&player), equipped());
+    assert_eq!(levels(&player), 10);
+    scene.server.shutdown().await;
     Ok(())
 }
 
