@@ -826,6 +826,8 @@ impl Saves {
             {
                 return Err("It is unloaded already".to_owned());
             }
+            // After the checks: a world that stays open loses no stack and no ride of a join.
+            world_.set_entities_refused(true);
             let request = Request::of_server(&server);
             // Before the world leaves the server: a panic changes nothing.
             let snapshot = saves.capture(&request, parallel);
@@ -1122,6 +1124,7 @@ impl Drop for Closing {
         if let Some(index) = self.index {
             self.server.put_back(index, &self.world);
         }
+        self.world.set_entities_refused(false);
         self.world.set_door_closed(false);
     }
 }

@@ -492,7 +492,8 @@ pub struct World {
     pub(crate) closing: std::sync::atomic::AtomicBool,
     /// Set while the last snapshot of this world runs and after it: no player comes in.
     door_closed: std::sync::atomic::AtomicBool,
-    /// The same for the entities. An entity holds it while it comes in.
+    /// The same for the entities, when no player is in the world. An entity holds it while it comes
+    /// in.
     entities_refused: RwLock<bool>,
     /// The players that come into this world and are not in its list yet.
     arriving: std::sync::atomic::AtomicUsize,
@@ -7582,13 +7583,17 @@ impl World {
         true
     }
 
-    /// Opens or closes the world for players and entities, see [`Self::insert_entity`].
+    /// Opens or closes the world for players, see [`Self::admit`].
     pub(crate) fn set_door_closed(&self, closed: bool) {
         self.door_closed.store(closed, Ordering::SeqCst);
+    }
+
+    /// Opens or closes the world for entities, see [`Self::insert_entity`].
+    pub(crate) fn set_entities_refused(&self, refused: bool) {
         *self
             .entities_refused
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = closed;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = refused;
     }
 
     /// Records the sequential order of an entity spawned while an entity ticks.
