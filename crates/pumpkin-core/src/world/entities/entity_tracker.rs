@@ -46,7 +46,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
-use crate::entity::attributes::syncable_properties;
+use crate::entity::attributes::{is_living_for, syncable_properties};
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
@@ -1115,7 +1115,9 @@ impl TrackedEntity {
             .with_non_default_values(client.encoding_key(), |values| {
                 let mut packets = spawn.to_vec();
                 self.add_java_data(client, values, &mut packets);
-                if let Some(attributes) = &attributes {
+                if let Some(attributes) = &attributes
+                    && is_living_for(entity.entity_type, client.encoding_key().content_ids())
+                {
                     let properties = syncable_properties(attributes);
                     if !properties.is_empty() {
                         let id = self.entity_id.into();
