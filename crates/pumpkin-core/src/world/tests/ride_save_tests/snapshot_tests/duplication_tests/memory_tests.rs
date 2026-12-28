@@ -5,6 +5,8 @@ use super::*;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_world::chunk_system::ChunkLoading;
+use pumpkin_world::level::SyncChunk;
+use rustc_hash::FxHashSet;
 
 /// The diamonds that the player carries and in its ender chest, its column, and the level of its speed.
 fn state_of(player: &Arc<Player>) -> (i32, i32, [f64; 2], Option<u8>) {
@@ -286,72 +288,136 @@ fn resident() -> usize {
     pages.and_then(|pages| pages.parse().ok()).unwrap_or(0) * 4096
 }
 
-/// Prints how many unloaded chunks wait for a save, and their memory, while players fly in straight
-/// lines over new terrain with an elytra and rockets. Run it alone in an optimized build.
+/// The bytes that one of `count` copies of these chunks takes.
+fn memory_of_a_copy(chunks: &[SyncChunk], count: usize) -> usize {
+    let copies = || -> Vec<_> {
+        let chunks = chunks.iter().cycle().take(count);
+        chunks.map(|chunk| chunk.copy_for_save()).collect()
+    };
+    // The first ones fill the free memory of the process.
+    let first = copies();
+    let before = resident();
+    let second = copies();
+    let bytes = resident().saturating_sub(before);
+    drop((first, second));
+    bytes / count
+}
+
+/// Prints the memory and the write of 4096 chunks of real terrain, and then how many unloaded chunks
+/// wait for a save while players fly in straight lines with an elytra and rockets. The world of the
+/// flight is empty: it loads as fast as they fly, which real terrain does not. As a client, a player
+/// waits at the border of a chunk that is not loaded. Run it alone in an optimized build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
 async fn memory_of_the_waiting_chunks_of_a_flight() -> TestResult {
-    const PLAYERS: i32 = 50;
+    const PLAYERS: usize = 50;
     const VIEW: u8 = 10;
     const BLOCKS_PER_SECOND: f64 = 33.5;
-    const MIB: usize = 1 << 20;
-    let flight = Duration::from_secs(30);
+    const REAL: i32 = 4096;
+    let flight = Duration::from_secs(20);
     let level_of_view = ChunkLoading::get_level_from_view_distance(VIEW);
+    // The areas of two players do not touch.
+    let place = |player: usize, chunk: i32| Vector2::new(chunk, player as i32 * 32);
+
+    let (_folder, server, world) = started(&[]).await?;
+    let mut terrain = Vec::new();
+    for index in 0..16 {
+        let pos = Vector2::new(index * 8, 0);
+        terrain.push(world.level.get_or_fetch_chunk(pos, Clone::clone).await);
+    }
+    let bytes = memory_of_a_copy(&terrain, REAL as usize);
+    let chunks: Vec<SyncChunk> = (0..REAL)
+        .map(|index| {
+            let mut chunk = terrain[index as usize % terrain.len()].copy_for_save();
+            (chunk.x, chunk.z) = (1000 + index % 64, index / 64);
+            chunk.mark_dirty(true);
+            Arc::new(chunk)
+        })
+        .collect();
+    let start = Instant::now();
+    let queued = world.level.queue_terrain(&chunks, false);
+    world.level.write_terrain(queued).await?;
+    println!(
+        "real terrain: {} KiB for a chunk, {REAL} chunks are written in {:?}",
+        bytes / 1024,
+        start.elapsed()
+    );
+    drop(chunks);
+    server.shutdown().await;
+
     for held in [false, true] {
-        let folder = tempfile::tempdir()?;
-        let server = test_support::server(&folder).await?;
+        let (_folder, server, _) = started(&[]).await?;
         server.set_saving_off(held);
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let world = empty_world(&server)?;
         let level = world.level.clone();
-        let move_to = |old: Option<i32>, new: i32| {
+        let load = |changes: &[(usize, Option<i32>, i32)]| {
             let mut loading = level.chunk_loading.lock().unwrap();
-            for player in 0..PLAYERS {
-                let row = player * (2 * i32::from(VIEW) + 6);
-                loading.add_ticket(Vector2::new(new, row), level_of_view);
+            for (player, old, new) in changes {
+                loading.add_ticket(place(*player, *new), level_of_view);
                 if let Some(old) = old {
-                    loading.remove_ticket(Vector2::new(old, row), level_of_view);
+                    loading.remove_ticket(place(*player, *old), level_of_view);
                 }
             }
             loading.send_change();
+            drop(loading);
+            level.should_unload.store(true, Ordering::Relaxed);
+            level.level_channel.notify();
         };
         let ticker = Ticker::start(&server);
-        move_to(None, 0);
-        let (start, mut at) = (Instant::now(), 0);
-        let (mut most, mut last, mut starts) = ((0, 0, 0), 0, 0);
+        load(&(0..PLAYERS).map(|p| (p, None, 0)).collect::<Vec<_>>());
+        let is_loaded = |player, chunk| level.loaded_chunks.contains_key(&place(player, chunk));
+        let area = PLAYERS * (2 * usize::from(VIEW) + 1).pow(2);
+        wait_until("the players join", || level.loaded_chunks.len() >= area).await;
+
+        let mut flown = [0.0; PLAYERS];
+        let (start, mut last_step) = (Instant::now(), Instant::now());
+        let (mut seen, mut most, mut last) = (FxHashSet::default(), 0, 0);
+        let mut saves = Vec::new();
         while start.elapsed() < flight {
-            let chunk = (start.elapsed().as_secs_f64() * BLOCKS_PER_SECOND / 16.0) as i32;
-            if chunk > at {
-                move_to(Some(at), chunk);
-                level.should_unload.store(true, Ordering::Relaxed);
-                level.level_channel.notify();
-                at = chunk;
-            }
             tokio::time::sleep(Duration::from_millis(20)).await;
+            let step = last_step.elapsed().as_secs_f64() * BLOCKS_PER_SECOND / 16.0;
+            last_step = Instant::now();
+            let mut changes = Vec::new();
+            for (player, flown) in flown.iter_mut().enumerate() {
+                let (old, new) = (*flown as i32, (*flown + step) as i32);
+                if old == new || is_loaded(player, new) {
+                    *flown += step;
+                }
+                if old != *flown as i32 {
+                    changes.push((player, Some(old), new));
+                }
+            }
+            if !changes.is_empty() {
+                load(&changes);
+            }
+            seen.extend(level.loaded_chunks.iter().map(|chunk| *chunk.key()));
             let waiting = level.waiting_chunks();
-            starts += usize::from(waiting < last);
+            if waiting < last {
+                saves.push((start.elapsed().as_millis(), last));
+            }
             last = waiting;
-            most = most.max((waiting, level.loaded_chunks.len(), resident() / MIB));
+            most = most.max(waiting);
         }
-        let (waiting, loaded, memory) = most;
+        let unloaded = seen.len() - level.loaded_chunks.len();
+        flown.sort_unstable_by(f64::total_cmp);
+        let blocks = [0, PLAYERS / 2, PLAYERS - 1].map(|i| (flown[i] * 16.0) as i32);
         println!(
-            "/save-off: {held}. At most {waiting} chunks wait, with {loaded} loaded and {memory} MiB resident, {starts} saves in {flight:?}"
+            "/save-off: {held}. Flown blocks (least, median, most): {blocks:?} in {flight:?}, load {}",
+            std::fs::read_to_string("/proc/loadavg")
+                .unwrap_or_default()
+                .trim()
         );
-        let real: Vec<_> = level
-            .loaded_chunks
-            .iter()
-            .take(1000)
-            .map(|chunk| chunk.value().clone())
-            .collect();
-        let before = resident();
-        let copies: Vec<_> = real.iter().map(|chunk| chunk.copy_for_save()).collect();
-        let memory = resident().saturating_sub(before) / copies.len().max(1);
-        println!("  one copy of real terrain: {} KiB", memory / 1024);
-        drop((copies, real));
+        println!(
+            "  {} full chunks were loaded, {unloaded} of them unloaded",
+            seen.len()
+        );
+        // The generation leaves unfinished chunks around the full ones, and they wait too.
+        println!(
+            "  at most {most} chunks wait, full and unfinished. Saves (ms, waiting chunks): {saves:?}"
+        );
         ticker.stop();
-        let start = Instant::now();
         server.shutdown().await;
-        println!("  the stop writes the rest in {:?}", start.elapsed());
     }
     Ok(())
 }

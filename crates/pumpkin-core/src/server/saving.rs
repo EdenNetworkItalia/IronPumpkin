@@ -25,7 +25,9 @@ use crate::world::snapshot::{HELD, IN_TICK, Outcome, Request, SaveJob, Wait, all
 /// The least time between two saves that players that left or unloaded chunks start.
 const ASKED_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The unloaded chunks that wait for a save before one starts at once.
+/// The unloaded chunks that wait for a save before one starts at once: about 290 MiB, because a chunk
+/// of new terrain takes 72 KiB on average. 50 players that fly over new terrain leave about 3600 in
+/// [`ASKED_INTERVAL`], so they do not reach it.
 const MAX_WAITING_CHUNKS: usize = 4096;
 
 /// When the ticks save.
