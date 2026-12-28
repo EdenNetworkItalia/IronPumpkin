@@ -675,7 +675,6 @@ impl World {
     }
 
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
