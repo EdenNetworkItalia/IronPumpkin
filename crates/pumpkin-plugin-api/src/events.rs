@@ -318,6 +318,7 @@ macro_rules! event_kinds {
 
 mod kinds;
 pub use kinds::*;
+pub mod neoforge;
 
 #[cfg(test)]
 mod tests {
