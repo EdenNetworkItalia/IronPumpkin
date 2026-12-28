@@ -33,8 +33,10 @@ use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
+use crate::entity::player::Player;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::plugin::api::events::living::{DamageContainer, Reduction};
+use crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent;
 use crate::plugin::living_events::hold_drops;
 use crate::server::Server;
 use crate::world::World;
@@ -1610,6 +1612,15 @@ impl LivingEntity {
             return;
         }
 
+        // `LivingEntityUseItemEvent.Finish`, before the stack changes: a cancel changes nothing.
+        if item.get_data_component::<ConsumableImpl>().is_some()
+            && self.is_consume_cancelled(player, &item)
+        {
+            self.clear_active_hand();
+            player.resync_hand_slot(hand);
+            return;
+        }
+
         let mut extras = Vec::new();
         let used = Self::apply_use_remainder(
             &item,
@@ -1641,6 +1652,21 @@ impl LivingEntity {
         );
         player.apply_use_cooldown(&item);
         self.clear_active_hand();
+    }
+
+    fn is_consume_cancelled(&self, player: &Player, item: &ItemStack) -> bool {
+        let world = self.entity.world.load();
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id) else {
+            return false;
+        };
+        let event = PlayerItemConsumeEvent::new(player_arc, item.item.registry_key.to_string());
+        server
+            .plugin_manager
+            .fire_action(&server, player, event)
+            .cancelled
     }
 
     pub fn was_recently_stabbed(&self, target_id: i32, now: i32, allowed_ticks: i32) -> bool {

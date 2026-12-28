@@ -33,7 +33,6 @@ use pumpkin_core::{
             anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
             player_drop_item::PlayerDropItemEvent,
             player_edit_book::PlayerEditBookEvent,
-            player_item_consume::PlayerItemConsumeEvent,
             player_item_damage::PlayerItemDamageEvent,
             player_item_mend::PlayerItemMendEvent,
             player_level_change::PlayerLevelChangeEvent,
@@ -515,7 +514,7 @@ fn a_player_that_leaves_during_a_use_does_not_use_the_item() {
     player
         .inventory
         .set_stack(0, ItemStack::new(1, &Item::SNOWBALL));
-    on::<PlayerItemConsumeEvent, _>(|event| {
+    on::<PlayerInteractEvent, _>(|event| {
         if named(&event.player, "UsesAndLeaves") {
             leave(&event.player);
         }
@@ -829,7 +828,7 @@ fn a_use_handler_that_moves_the_chestplate_makes_no_copy() {
         &EquipmentSlot::CHEST,
         ItemStack::new(1, &Item::IRON_CHESTPLATE),
     );
-    on::<PlayerItemConsumeEvent, _>(|event| {
+    on::<PlayerInteractEvent, _>(|event| {
         if named(&event.player, "MovesInUse") {
             let stack = event.player.inventory.remove_stack(0);
             event.player.inventory.set_stack(20, stack);

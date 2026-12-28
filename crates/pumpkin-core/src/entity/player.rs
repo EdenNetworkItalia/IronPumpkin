@@ -4,6 +4,8 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ironpumpkin;
+#[cfg(test)]
+mod item_use_tests;
 mod live_slot;
 use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;

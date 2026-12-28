@@ -152,7 +152,7 @@ pub struct LivingDamageEventPost {
 /// `ModInit::register_parent_event` to get [`LivingEntityUseItemEventStart`],
 /// [`LivingEntityUseItemEventTick`] and [`LivingEntityUseItemEventStop`].
 /// `LivingEntityUseItemEvent.Finish` is `PlayerItemConsumeEvent`, which does not reach a parent
-/// handler.
+/// handler and fires before the item finishes.
 #[derive(NeoForgeEvent, Clone)]
 pub struct LivingEntityUseItemEvent;
 
