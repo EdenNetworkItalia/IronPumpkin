@@ -49,6 +49,7 @@ The table below contrasts a NeoForge 26.4 mod with an IronPumpkin native mod:
 - [Lifecycle](./lifecycle.md): `@Mod`, the FML lifecycle events, `neoforge.mods.toml` and `ModList` against `NativeMod`.
 - [Configuration](./configuration.md): `ModConfigSpec` and the config types against `ConfigSpec` and `ConfigType`.
 - [Events](./events.md): `@SubscribeEvent` and `IEventBus` against `ModInit::register_event`.
+- [Mutators and their events](./mutators.md): each world method of a mod and the event that it fires.
 - [Network payloads](./network.md): `PayloadRegistrar`, `IPayloadContext`, `PacketDistributor` and the configuration tasks against the `network` module.
 - [Capabilities and the transfer API](./capabilities.md): `BlockCapability`, `RegisterCapabilitiesEvent`, the transfer handlers and transactions against the `capabilities` and `transfer` modules, and what hoppers and droppers do with them.
 - [Global loot modifiers](./loot-modifiers.md): `IGlobalLootModifier`, `LootModifier` and the `loot_modifiers` files against the `loot` module.

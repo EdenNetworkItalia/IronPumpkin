@@ -581,7 +581,7 @@ fn on_hit_block(world: &Arc<World>, laser: &dyn EntityBase, pos: BlockPos) {
 }
 ```
 
-The table "Mutators and their events" of `design.md` in the change folder lists every method and its event.
+[Mutators and their events](./mutators.md) lists every method and its event.
 
 ---
 
