@@ -24,7 +24,7 @@ python3 -I $S/idx.py $S/idx/n211.pkl universal=$P/net/neoforged/neoforge/21.1.24
 # 3. JDK supertypes of those classes, through javap
 python3 -I $S/jdk.py
 # 4. aggregation, 26.3 check, coverage against mapping-table.md, markdown
-python3 -I $S/report.py /home/cappyt/Documenti/Repos/Pumpkin/docs/neoforge-inventory/modpack-usage.md
+python3 -I $S/report.py docs/neoforge-inventory/modpack-usage.md
 
 ```
 
