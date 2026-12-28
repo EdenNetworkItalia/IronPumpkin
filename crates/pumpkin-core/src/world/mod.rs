@@ -4170,13 +4170,18 @@ impl World {
         // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
         // snapshot.
         let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
-        // `ServerPlayer.restoreFrom`
-        let keep_inventory = keep_inventory || player.is_spectator();
+        // `ServerPlayer.restoreFrom`, with what the death decided.
+        let keep_inventory = player
+            .death_keeps_inventory
+            .load()
+            .unwrap_or_else(|| keep_inventory || player.is_spectator());
         player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
         }
+        // After the reset: a save before it has the decision with what it applies to.
+        player.death_keeps_inventory.store(None);
 
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);

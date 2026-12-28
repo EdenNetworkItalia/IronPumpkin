@@ -448,6 +448,8 @@ fn read_attach(root_vehicle: &NbtCompound) -> Option<Uuid> {
     ))
 }
 
+const DEATH_KEEPS_INVENTORY_KEY: &str = "PumpkinDeathKeepsInventory";
+
 fn write_last_death_location(nbt: &mut NbtCompound, dimension: &ResourceLocation, pos: &BlockPos) {
     let mut death_compound = NbtCompound::new();
     death_compound.put_string("dimension", dimension.clone());
@@ -855,6 +857,9 @@ pub struct Player {
     leaving: AtomicBool,
     /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
+    /// What the last death keeps, until the respawn. It is saved, so that a player that joins
+    /// again dead neither loses the items that it kept nor keeps the experience that it dropped.
+    pub(crate) death_keeps_inventory: AtomicCell<Option<bool>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
     pending_item_refunds: Mutex<Vec<ItemStack>>,
@@ -1233,6 +1238,7 @@ impl Player {
             unread: Mutex::default(),
             leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
+            death_keeps_inventory: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
             pending_item_refunds: Mutex::default(),
@@ -7634,10 +7640,23 @@ impl Player {
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
     ) -> bool {
+        let keep_inventory = self.world().level_info.load().game_rules.keep_inventory;
+        self.handle_killed_keeping(death_msg, keep_inventory, source)
+    }
+
+    /// [`Self::handle_killed`] with the `keep_inventory` of `PlayerDeathEvent`.
+    pub(crate) fn handle_killed_keeping(
+        &self,
+        death_msg: &TextComponent,
+        keep_inventory: bool,
+        source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
+    ) -> bool {
         // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
         // for the main slots and every equipment slot.
         let spectator = self.is_spectator();
-        let keep_inventory = spectator || self.world().level_info.load().game_rules.keep_inventory;
+        let keep_inventory = keep_inventory || spectator;
+        // Before the stacks leave the inventory: a save from then on has the decision with them.
+        self.death_keeps_inventory.store(Some(keep_inventory));
         let inventory = self.inventory();
         let stacks = if keep_inventory {
             inventory.main_to_change().map(|_| Vec::new())
@@ -10533,6 +10552,10 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
+        if let Some(keeps) = self.death_keeps_inventory.load() {
+            nbt.put_bool(DEATH_KEEPS_INVENTORY_KEY, keeps);
+        }
+
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -10731,6 +10754,11 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
+        // A leave can cut a death short: the file of a living player can have its decision.
+        self.death_keeps_inventory.store(
+            nbt.get_bool(DEATH_KEEPS_INVENTORY_KEY)
+                .filter(|_| self.living_entity.health.load() <= 0.0),
+        );
         let root_vehicle = nbt.get_compound("RootVehicle");
         let ride = root_vehicle.filter(|root_vehicle| root_vehicle.has("Entity"));
         self.root_vehicle_uuid.store(match ride {
@@ -10749,7 +10777,12 @@ impl EntityBase for Player {
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
-        if self.is_spectator() || self.world().level_info.load().game_rules.keep_inventory {
+        // `Player.getBaseExperienceReward`
+        let keeps_inventory = self
+            .death_keeps_inventory
+            .load()
+            .unwrap_or_else(|| self.world().level_info.load().game_rules.keep_inventory);
+        if self.is_spectator() || keeps_inventory {
             return 0;
         }
         let level = self.experience_level.load(Ordering::Relaxed);

@@ -275,6 +275,101 @@ async fn a_spectator_keeps_its_items_through_death_and_respawn() -> TestResult {
     Ok(())
 }
 
+/// A handler of `PlayerDeathEvent` sets `keep_inventory` against the game rule `rule`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_death_event_decides_what_the_player_keeps() -> TestResult {
+    for rule in [false, true] {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.keep_inventory = rule);
+        let seen = Arc::new(Mutex::new(None));
+        let sink = seen.clone();
+        scene.on::<PlayerDeathEvent>(move |event| {
+            *sink.lock().unwrap() = Some(event.keep_inventory);
+            event.keep_inventory = !rule;
+        });
+        let (player, _peer) = scene.player("Decided")?;
+        equip(&player);
+
+        player.kill();
+
+        assert_eq!(*seen.lock().unwrap(), Some(rule));
+        let keeps = !rule;
+        let dropped = if keeps { Vec::new() } else { equipped() };
+        assert_eq!(scene.item_counts(), dropped, "rule: {rule}");
+        assert_eq!(scene.experience_orbs() == 0, keeps, "rule: {rule}");
+        scene.respawn(&player).await;
+        let kept = if keeps { equipped() } else { Vec::new() };
+        assert_eq!(carried(&player), kept, "rule: {rule}");
+        assert_eq!(levels(&player), if keeps { 10 } else { 0 }, "rule: {rule}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A dead player leaves and joins again: the respawn still follows the decision of its death.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_player_that_joins_again_respawns_with_what_its_death_kept() -> TestResult {
+    for rule in [false, true] {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.keep_inventory = rule);
+        scene.on::<PlayerDeathEvent>(move |event| event.keep_inventory = !rule);
+        let (player, _peer) = scene.player("Leaver")?;
+        equip(&player);
+        player.kill();
+        let mut saved = NbtCompound::new();
+        EntityBase::write_nbt(player.as_ref(), &mut saved);
+
+        let (joined, _peer) = scene.player("Leaver2")?;
+        EntityBase::read_nbt_non_mut(joined.as_ref(), &saved);
+        assert!(joined.living_entity.health.load() <= 0.0);
+        scene.respawn(&joined).await;
+
+        let kept = if rule { Vec::new() } else { equipped() };
+        assert_eq!(carried(&joined), kept, "rule: {rule}");
+        assert_eq!(levels(&joined), if rule { 0 } else { 10 }, "rule: {rule}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A leave can cut a death short after its decision, so the file of a living player can have one.
+/// It belongs to no death.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_living_player_reads_no_death_decision() -> TestResult {
+    let scene = scene().await?;
+    scene.game_rules(|data| data.game_rules.keep_inventory = true);
+    let (player, _peer) = scene.player("Cut")?;
+    equip(&player);
+    player.death_keeps_inventory.store(Some(false));
+    let mut saved = NbtCompound::new();
+    EntityBase::write_nbt(player.as_ref(), &mut saved);
+
+    let (joined, _peer) = scene.player("Cut2")?;
+    EntityBase::read_nbt_non_mut(joined.as_ref(), &saved);
+    scene.respawn(&joined).await;
+
+    assert_eq!(carried(&joined), equipped());
+    assert_eq!(levels(&joined), 10);
+    scene.server.shutdown().await;
+    Ok(())
+}
+
+/// A cancelled `PlayerDeathEvent` drops nothing, so no experience either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_death_event_drops_nothing() -> TestResult {
+    let scene = scene().await?;
+    scene.on::<PlayerDeathEvent>(|event| event.set_cancelled(true));
+    let (player, _peer) = scene.player("Saved")?;
+    equip(&player);
+
+    player.kill();
+
+    assert_eq!((scene.items(), scene.experience_orbs()), (Vec::new(), 0));
+    assert_eq!(carried(&player), equipped());
+    scene.server.shutdown().await;
+    Ok(())
+}
+
 fn kill_mob(mob: &Arc<dyn EntityBase>) {
     let Some(living) = mob.get_living_entity() else {
         panic!("not a living entity");

@@ -3930,7 +3930,8 @@ impl LivingEntity {
         }
     }
 
-    /// Returns `false` when a player left during its death and kept its items.
+    /// Returns `false` when a player drops no experience: after a cancel of `PlayerDeathEvent`,
+    /// and when it left during its death and kept its items.
     fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
@@ -3944,31 +3945,39 @@ impl LivingEntity {
             let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
             let mut final_death_message = death_message;
             if let Some(player) = dyn_self.get_player() {
+                // The respawn after a cancelled death follows the game rule.
+                player.death_keeps_inventory.store(None);
+                let mut keep_inventory = world.level_info.load().game_rules.keep_inventory;
                 if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
                     && let Some(server) = world.server.upgrade()
                     && let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
-                        crate::plugin::api::events::entity::entity_death::PlayerDeathEvent::new(
-                            player_arc,
-                            final_death_message.clone(),
-                            0,
-                        )
+                        let mut event =
+                            crate::plugin::api::events::entity::entity_death::PlayerDeathEvent::new(
+                                player_arc,
+                                final_death_message.clone(),
+                                0,
+                            );
+                        event.keep_inventory = keep_inventory;
+                        event
                     })
                 {
                     if event.cancelled {
-                        return true;
+                        return false;
                     }
                     final_death_message = event.death_message;
+                    keep_inventory = event.keep_inventory;
                 }
 
-                let has_died = player.handle_killed(&final_death_message, || {
-                    crate::plugin::living_events::damage_source(
-                        self,
-                        damage_type,
-                        None,
-                        source,
-                        cause,
-                    )
-                });
+                let has_died =
+                    player.handle_killed_keeping(&final_death_message, keep_inventory, || {
+                        crate::plugin::living_events::damage_source(
+                            self,
+                            damage_type,
+                            None,
+                            source,
+                            cause,
+                        )
+                    });
                 if !has_died {
                     return false;
                 }
