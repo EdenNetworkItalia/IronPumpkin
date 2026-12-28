@@ -1088,11 +1088,10 @@ impl TrackedEntity {
             .send_java_spawn_packets(client, &mut |data| spawn.push(data));
         let entity = self.entity.get_entity();
         let start = Instant::now();
-        let mut changes = 0;
-        loop {
-            // Vanilla always sends the equipment. No other lock is held while this waits for it: the
-            // viewer guard would block writers of `seen_by`.
-            let worn = self.entity.get_living_entity().map(|living| {
+        // Vanilla always sends the equipment. No other lock is held while this waits for it: the viewer
+        // guard would block writers of `seen_by`.
+        let read_equipment = |changes: u32| {
+            self.entity.get_living_entity().map(|living| {
                 let player = self.entity.get_player();
                 let selected_slot = player.map(|player| player.inventory.get_selected_slot());
                 let stacks = self.worn_items(living, true).map(|(_, stacks)| stacks);
@@ -1105,7 +1104,11 @@ impl TrackedEntity {
                     stacks,
                     packet,
                 }
-            });
+            })
+        };
+        let mut changes = 0;
+        let mut worn = read_equipment(changes);
+        loop {
             let waits = start.elapsed() < BUSY_PAIRING;
             let mut pairing = JavaPairing::Stopped;
             crate::plugin::attachments::sync_entity(entity, &viewer.player, &mut |payload| {
@@ -1121,7 +1124,10 @@ impl TrackedEntity {
             });
             match pairing {
                 JavaPairing::Stopped => return false,
-                JavaPairing::EquipmentChanged => changes += 1,
+                JavaPairing::EquipmentChanged => {
+                    changes += 1;
+                    worn = read_equipment(changes);
+                }
                 JavaPairing::Busy => std::thread::sleep(Duration::from_micros(50)),
                 JavaPairing::Queued(late) => {
                     self.keep_late_part(viewer, late);
