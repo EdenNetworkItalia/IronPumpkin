@@ -5724,13 +5724,13 @@ impl LivingEntity {
             } else {
                 self.set_health(0.0);
             }
-            let death_event =
-                crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
-                    self.entity.entity_id,
-                    0,
-                );
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, death_event);
+                server.plugin_manager.fire_blocking_with(&server, || {
+                    crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
+                        self.entity.entity_id,
+                        0,
+                    )
+                });
             }
             if took_full_damage {
                 self.play_secondary_hurt_sound(caller, damage_type);

@@ -14,15 +14,16 @@ impl JavaClient {
             return;
         };
 
-        let mut anim_event = crate::plugin::api::events::player::player_animation::PlayerAnimationEvent::new(
-            player.clone(),
-            match hand {
-                Hand::Left => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingOff,
-                Hand::Right => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingMain,
-            },
-        );
-        anim_event = server.plugin_manager.fire_blocking(server, anim_event);
-        if anim_event.cancelled {
+        let anim_event = server.plugin_manager.fire_blocking_with(server, || {
+            crate::plugin::api::events::player::player_animation::PlayerAnimationEvent::new(
+                player.clone(),
+                match hand {
+                    Hand::Left => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingOff,
+                    Hand::Right => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingMain,
+                },
+            )
+        });
+        if anim_event.is_some_and(|event| event.cancelled) {
             return;
         }
 

@@ -7428,19 +7428,21 @@ impl Player {
         self.hunger_manager.level.load()
     }
 
-    pub fn set_food_level(&self, food_level: u8) {
-        let mut food_event =
-            crate::plugin::api::events::entity::food_level_change::FoodLevelChangeEvent::new(
-                self.living_entity.entity.entity_id,
-                food_level,
-            );
-        if let Some(server) = self.world().server.upgrade() {
-            food_event = server.plugin_manager.fire_blocking(&server, food_event);
+    pub fn set_food_level(&self, mut food_level: u8) {
+        if let Some(server) = self.world().server.upgrade()
+            && let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
+                crate::plugin::api::events::entity::food_level_change::FoodLevelChangeEvent::new(
+                    self.living_entity.entity.entity_id,
+                    food_level,
+                )
+            })
+        {
+            if event.cancelled {
+                return;
+            }
+            food_level = event.food_level;
         }
-        if food_event.cancelled {
-            return;
-        }
-        self.hunger_manager.set_level(food_event.food_level);
+        self.hunger_manager.set_level(food_level);
         self.send_health();
     }
 
@@ -10089,8 +10091,8 @@ impl NBTStorage for PlayerInventory {
             self.unread_slots.set(unread);
         }
 
-        for (name, tag) in equipment
-            .map_or_else(Default::default, |equipment| equipment.child_tags.iter())
+        for (name, tag) in
+            equipment.map_or_else(Default::default, |equipment| equipment.child_tags.iter())
         {
             if let Some(slot) = EquipmentSlot::get_from_name(name)
                 && !matches!(slot, EquipmentSlot::MainHand(_))
