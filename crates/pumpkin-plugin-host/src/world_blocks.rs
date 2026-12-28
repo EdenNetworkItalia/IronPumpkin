@@ -290,11 +290,10 @@ pub fn to_block_state(state: &InternalBlockState, pos: Option<&InternalBlockPos>
     let internal_pos = pos.unwrap_or(&dummy_pos);
     let block = InternalBlock::from_state_id(state.id);
     let properties = block
-        .properties(state.id)
+        .string_properties(state.id)
         .map(|p| {
-            p.to_props()
-                .into_iter()
-                .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
+            p.into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect()
         })
         .unwrap_or_default();
@@ -355,14 +354,14 @@ pub fn resolve_block_state(name: &str, properties: Vec<(String, String)>) -> Opt
         return Some(block.default_state.id.as_u16());
     }
 
-    let props: Vec<pumpkin_data::Property> = properties
+    let props: Vec<(&str, &str)> = properties
         .iter()
-        .filter_map(|(k, v)| pumpkin_data::Property::from_str_pair(k, v))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    // from_properties/from_value panics on unknown property values,
-    // so catch panics to avoid crashing on schematics from other MC versions.
+    // An unknown property value keeps the default, but a panic must not cross the host
+    // boundary when a schematic comes from another MC version.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let block_props = block.from_properties(&props);
+        let block_props = block.from_string_properties(&props);
         block_props.to_state_id(block).as_u16()
     }));
     result.ok()
@@ -376,13 +375,12 @@ pub fn block_state_to_info(state_id: u16) -> Option<BlockStateInfo> {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let bsid = InternalBlockStateId::new_or_air(state_id);
         let block = InternalBlock::from_state_id(bsid);
-        let name = format!("minecraft:{}", block.name);
+        let name = pumpkin_data::dynamic::namespaced_name(block.name).into_owned();
         let properties = block
-            .properties(bsid)
+            .string_properties(bsid)
             .map(|p| {
-                p.to_props()
-                    .into_iter()
-                    .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
+                p.into_iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
                     .collect()
             })
             .unwrap_or_default();
@@ -495,11 +493,10 @@ pub fn get_block_properties(state_id: u16) -> Vec<(String, String)> {
     let bsid = InternalBlockStateId::new_or_air(state_id);
     let block = InternalBlock::from_state_id(bsid);
     block
-        .properties(bsid)
+        .string_properties(bsid)
         .map(|p| {
-            p.to_props()
-                .into_iter()
-                .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
+            p.into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect()
         })
         .unwrap_or_default()

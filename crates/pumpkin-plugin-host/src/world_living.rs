@@ -5,6 +5,7 @@ use crate::{
 use pumpkin_core::entity::{
     EntityBase, attributes::send_attribute_updates_for_living, living::LivingEntity as CoreLiving,
 };
+use pumpkin_core::plugin::guest_call;
 use pumpkin_data::{
     data_component_impl::EquipmentSlot as InternalEquipmentSlot, effect::StatusEffect,
     entity::EntityPose, status_effect::EffectType,
@@ -234,32 +235,22 @@ impl LivingEntityHandle {
 
     pub fn reset_attribute(&self, attr: Attribute) {
         if let Some(living) = self.0.get_living_entity() {
-            {
-                let mut map = living
-                    .attributes
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.remove(&attr.id)
-            };
-            send_attribute_updates_for_living(living, vec![attr.clone()]);
+            living.reset_attribute(attr);
         }
     }
 
+    /// Gives every attribute the base value of a new entity of this type and removes its
+    /// modifiers. The effects and the equipment stay, and so do their modifiers.
     pub fn reset_all_attributes(&self) {
         if let Some(living) = self.0.get_living_entity() {
-            living.reset_effects_and_attributes();
+            living.reset_attributes();
         }
     }
 
     #[must_use]
     pub fn get_equipment(&self, slot: EquipmentSlot) -> Option<ItemStack> {
         let living = self.0.get_living_entity()?;
-        let slot: InternalEquipmentSlot = slot.into();
-        let equipment = living
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stack = equipment.get(&slot);
+        let stack = living.get_item_by_slot(self.0.as_ref(), &slot.into());
         (!stack.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(stack)))
     }
 
@@ -268,34 +259,16 @@ impl LivingEntityHandle {
             Some(stack_res) => stack_res.lock().await.clone(),
             None => pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
         };
+        // The equipment diff of the living tick tells the clients and fires the events.
         if let Some(living) = self.0.get_living_entity() {
-            let slot: InternalEquipmentSlot = slot.into();
-            {
-                let mut equipment = living
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                equipment.put(&slot, item_stack.clone())
-            };
-            living.send_equipment_changes(&[(slot, item_stack)]);
+            living.set_item_slot(self.0.as_ref(), &slot.into(), item_stack);
         }
     }
 
     pub fn clear_equipment(&self) {
+        // The equipment diff of the living tick tells the clients and fires the events.
         if let Some(living) = self.0.get_living_entity() {
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let slots_to_clear: Vec<(InternalEquipmentSlot, pumpkin_data::item_stack::ItemStack)> =
-                equipment
-                    .equipment
-                    .drain()
-                    .map(|(slot, _)| (slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone()))
-                    .collect();
-            drop(equipment);
-
-            living.send_equipment_changes(&slots_to_clear);
+            living.clear_equipment(self.0.as_ref());
         }
     }
 
@@ -321,15 +294,19 @@ impl LivingEntityHandle {
     }
 
     /// Removes a status effect from this living entity. Returns true if an effect was removed.
+    /// Inside a guest call, every event fired during this call reaches native handlers only: a
+    /// Wasm handler does not get it.
     #[must_use]
     pub fn remove_effect(&self, effect: StatusEffectType) -> bool {
         let effect_type: EffectType = effect.into();
         let Some(status_effect) = StatusEffect::from_name(effect_type.to_name()) else {
             return false;
         };
-        self.0
-            .get_living_entity()
-            .is_some_and(|living| living.remove_effect(status_effect))
+        guest_call::native_handlers_only(|| {
+            self.0
+                .get_living_entity()
+                .is_some_and(|living| living.remove_effect(status_effect))
+        })
     }
 
     /// Checks if this living entity currently has the specified status effect.

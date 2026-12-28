@@ -789,6 +789,8 @@ impl MobHandle {
             MobData::Shulker(shulker_data) => {
                 if let Some(shulker) = any.downcast_ref::<ShulkerEntity>() {
                     shulker.set_attach_face(shulker_data.attached_face.into());
+                    // The peek plays a sound, which fires an event. See the compare-and-replace work
+                    // on `t3/m4-join` for the write.
                     shulker.set_raw_peek(shulker_data.peek_amount);
                     shulker.set_color(shulker_data.color.map(u8::from));
                     return true;

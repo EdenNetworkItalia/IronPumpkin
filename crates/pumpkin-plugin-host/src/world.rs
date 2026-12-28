@@ -1,6 +1,7 @@
 use crate::{
     HostContext, HostResult,
     common::{BlockPos, EntityPose, Position},
+    guest,
     uuid::Uuid,
     world_blocks::{Block, BlockFlags, BlockState, BoundingBox, to_block_state},
     world_chunks::{GeneratorPhases, OverlayPhases},
@@ -12,7 +13,10 @@ use pumpkin_core::{
         item::ItemEntity,
         mob::spawn::{EntitySpawnReason, finalize_spawn},
     },
-    plugin::player::player_teleport::TeleportCause,
+    plugin::{
+        attachments::{ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY},
+        player::player_teleport::TeleportCause,
+    },
     server::Server,
     world::{World as CoreWorld, explosion::ExplosionInteraction as InternalExplosionInteraction},
 };
@@ -26,7 +30,7 @@ use pumpkin_util::math::{
     vector2::Vector2, vector3::Vector3,
 };
 use pumpkin_world::{
-    chunk::{ChunkHeightmapType, io::Dirtiable},
+    chunk::ChunkHeightmapType,
     generation::generator::{
         CustomChunkGenerator, HybridChunkGenerator, VanillaGenerator, WorldGenerator,
     },
@@ -766,7 +770,7 @@ impl EntityHandle {
     /// Returns whether this entity is still valid (alive and not removed from the world).
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.0.get_entity().is_alive()
+        !self.0.get_entity().is_removed()
             && self
                 .0
                 .get_living_entity()
@@ -843,6 +847,7 @@ impl EntityHandle {
     }
 
     pub fn remove(&self) {
+        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
         self.0.get_entity().remove();
     }
 
@@ -1139,35 +1144,16 @@ impl WorldHandle {
     }
 
     /// Sets whether the chunk at the specified chunk coordinates is force-loaded.
+    /// The chunk loads after the guest call returns, so that a handler of `chunk-load-event`
+    /// can run.
     pub fn set_chunk_force_loaded(&self, x: i32, z: i32, forced: bool) {
         let pos = Vector2::new(x, z);
-        let changed = {
-            let mut forced_chunks = self
-                .0
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
-            }
-        };
-        if changed {
-            let mut loading = self
-                .0
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            self.0.update_active_chunks();
+        if self.0.set_chunk_forced(pos, forced) {
+            // The update fires `ChunkEvent.Load` for the chunks that it loads.
+            let world = Arc::clone(&self.0);
+            guest::defer("world set-chunk-force-loaded", move || {
+                world.update_active_chunks();
+            });
         }
     }
 
@@ -1497,7 +1483,8 @@ impl WorldHandle {
         Scoreboard::World(Arc::clone(&self.0))
     }
 
-    /// Plays a sound at the specified position for all players in the world.
+    /// Plays a sound at the specified position for the players in range. The sound plays after the
+    /// call returns, so that a handler of the sound event can run.
     pub fn play_sound(
         &self,
         sound: Sound,
@@ -1507,12 +1494,19 @@ impl WorldHandle {
         pitch: f32,
     ) -> HostResult<(), String> {
         let sound_data = sound?;
-        self.0
-            .play_sound_raw(sound_data as u16, category, &pos.into(), volume, pitch);
+        let world = Arc::clone(&self.0);
+        // The sound fires `PlayLevelSoundEvent`, which can reach a handler of a waiting plugin.
+        guest::defer(
+            &format!("world play-sound {}", sound_data.to_name()),
+            move || {
+                world.play_sound_raw(sound_data as u16, category, &pos.into(), volume, pitch);
+            },
+        );
         Ok(())
     }
 
-    /// Plays a custom resource pack sound identifier at the specified position for all players in the world.
+    /// Plays a custom resource pack sound identifier at the specified position for the players in
+    /// range. The sound plays after the call returns, so that a handler of the sound event can run.
     pub fn play_custom_sound(
         &self,
         sound_name: &str,
@@ -1521,8 +1515,14 @@ impl WorldHandle {
         volume: f32,
         pitch: f32,
     ) {
-        self.0
-            .play_custom_sound(sound_name, category, &pos.into(), volume, pitch);
+        let world = Arc::clone(&self.0);
+        let sound_name = sound_name.to_owned();
+        guest::defer(
+            &format!("world play-custom-sound {sound_name}"),
+            move || {
+                world.play_custom_sound(&sound_name, category, &pos.into(), volume, pitch);
+            },
+        );
     }
 
     /// Spawns particles at the specified position.
@@ -1621,25 +1621,13 @@ impl WorldHandle {
     #[api(since = "0.2.1")]
     #[must_use]
     pub fn get_biome_raw_id(&self, pos: BlockPos) -> Option<u8> {
-        self.0.level.get_rough_biome_id(&pos.into())
+        self.0.level.get_biome_id(&pos.into())
     }
 
     /// Sets the 4x4x4 biome cell containing the specified position (if the chunk is loaded).
     pub fn set_biome(&self, pos: BlockPos, biome: Biome) -> HostResult<(), String> {
         let internal_biome: &pumpkin_data::biome::Biome = biome.try_into()?;
-        let chunk_pos = Vector2::new(pos.x.div_euclid(16), pos.z.div_euclid(16));
-        if let Some(chunk) = self.0.level.loaded_chunks.get(&chunk_pos) {
-            let y_rel = pos.y - chunk.section.min_y;
-            if y_rel >= 0 {
-                let rel_x = (pos.x.rem_euclid(16) as usize >> 2) & 3;
-                let rel_y = y_rel as usize >> 2;
-                let rel_z = (pos.z.rem_euclid(16) as usize >> 2) & 3;
-                chunk
-                    .section
-                    .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
-                chunk.mark_dirty(true);
-            }
-        }
+        self.0.level.set_cell_biome(&pos.into(), internal_biome.id);
         Ok(())
     }
 
@@ -1829,8 +1817,7 @@ impl WorldHandle {
     }
 
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
-    #[must_use]
-    pub fn get_block_entity_nbt(&self, pos: BlockPos) -> Option<Vec<u8>> {
+    pub fn get_block_entity_nbt(&self, pos: BlockPos) -> HostResult<Option<Vec<u8>>, String> {
         let internal_pos = InternalBlockPos::from(pos);
 
         let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
@@ -1838,7 +1825,8 @@ impl WorldHandle {
             entity.write_internal(&mut nbt);
             nbt
         } else {
-            self.0
+            let pending = self
+                .0
                 .level
                 .read_chunk_sync(&internal_pos.chunk_position(), |chunk| {
                     chunk
@@ -1848,7 +1836,14 @@ impl WorldHandle {
                         .get(&internal_pos)
                         .cloned()
                 })
-                .flatten()?
+                .flatten();
+            let Some(mut pending) = pending else {
+                return Ok(None);
+            };
+            // As for a live block entity: no saved attachment reaches a plugin.
+            pending.child_tags.remove(ATTACHMENTS_NBT_KEY);
+            pending.child_tags.remove(REPLACED_NBT_KEY);
+            pending
         };
 
         if !nbt.child_tags.contains_key("PumpkinCustomData")
@@ -1860,8 +1855,10 @@ impl WorldHandle {
             );
         }
 
-        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-        Some(bytes.to_vec())
+        let bytes = pumpkin_nbt::Nbt::from(nbt)
+            .try_write_unnamed()
+            .map_err(|error| error.to_string())?;
+        Ok(Some(bytes.to_vec()))
     }
 
     /// Restores a block entity from raw NBT bytes at the given position.
@@ -1912,6 +1909,7 @@ impl WorldHandle {
             )));
         }
 
+        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
         // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
         if let Some(custom_data) = nbt
             .get_compound("PumpkinCustomData")
@@ -1930,14 +1928,14 @@ impl WorldHandle {
             // Open screens hold the old block entity's inventory, and clicks
             // there would no longer reach the block.
             self.0.close_container_screens_at(&internal_pos);
-            self.0.add_block_entity(block_entity);
+            self.0.add_block_entity_from_nbt(block_entity, &nbt);
             // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
             self.0
                 .update_neighbour_for_output_signal(&internal_pos, self.0.get_block(&internal_pos));
             return Ok(Ok(()));
         }
 
-        self.0.add_block_entity(block_entity);
+        self.0.add_block_entity_from_nbt(block_entity, &nbt);
         // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
         // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
         self.0.add_block_entity_nbt(internal_pos, &nbt);
@@ -2171,13 +2169,15 @@ impl WorldHandle {
         self.0.get_game_rule(&rule)
     }
 
-    /// Sets the value of a game rule in this world.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the WIT signature takes ownership"
-    )]
+    /// Sets the value of a game rule in this world. The change applies after the guest call
+    /// returns, so that a handler of `game-rule-changed-event` can run. A read in the same
+    /// guest call may see the old or the new value: work that reaches no Wasm handler runs at
+    /// once.
     pub fn set_game_rule(&self, rule: GameRule, value: GameRuleValue) {
-        self.0.set_game_rule(&rule, value);
+        let world = Arc::clone(&self.0);
+        guest::defer("world set-game-rule", move || {
+            world.set_game_rule(&rule, value);
+        });
     }
 
     /// Sets the total age of the world in ticks.
@@ -2214,6 +2214,7 @@ impl WorldHandle {
     /// Removes the block entity at the specified position, if any.
     pub fn remove_block_entity(&self, pos: BlockPos) {
         let internal_pos = InternalBlockPos::from(pos);
+        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
         self.0.remove_block_entity(&internal_pos);
         self.0.close_container_screens_at(&internal_pos);
     }
@@ -2230,8 +2231,10 @@ impl WorldHandle {
     ) -> HostResult<(), String> {
         let sound_data = sound?;
         let vec = Vector3::from(pos);
-        self.0
-            .play_sound_raw_with_seed(sound_data as u16, category, &vec, volume, pitch, seed);
+        let world = Arc::clone(&self.0);
+        guest::defer("world play-sound-with-seed", move || {
+            world.play_sound_raw_with_seed(sound_data as u16, category, &vec, volume, pitch, seed);
+        });
         Ok(())
     }
 

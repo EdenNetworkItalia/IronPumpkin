@@ -17,7 +17,7 @@ use pumpkin_core::{
         datapack::dynamic_registry_manager::RegisterEntryError,
     },
     net::DisconnectReason,
-    plugin::permissions,
+    plugin::{permissions, server_events::permission_change_cancelled},
     server::Server as CoreServer,
 };
 use pumpkin_data::dimension::Dimension as CoreDimension;
@@ -219,6 +219,7 @@ impl OpManager {
     }
 
     /// Grants operator status to a player (online or offline) with the specified level and bypass setting.
+    /// Returns normally and changes nothing when a handler of the permissions changed event cancels the op.
     #[api(blocking)]
     pub fn op_player(
         &self,
@@ -230,6 +231,9 @@ impl OpManager {
         let uuid = uuid::Uuid::from(id);
         let internal_level: PermissionLvl = level.into();
 
+        if permission_change_cancelled(&self.0, uuid, internal_level) {
+            return;
+        }
         let mut config = write_ignore_poison(&self.0.data.operator_config);
         if let Some(existing) = config.ops.iter_mut().find(|o| o.uuid == uuid) {
             existing.level = internal_level;
@@ -250,10 +254,14 @@ impl OpManager {
     }
 
     /// Revokes operator status from a player (online or offline). Returns true if the player was previously op.
+    /// Returns false and changes nothing when a handler of the permissions changed event cancels the deop, so the player stays op.
     #[api(blocking)]
     #[must_use]
     pub fn deop_player(&self, id: Uuid) -> bool {
         let uuid = uuid::Uuid::from(id);
+        if permission_change_cancelled(&self.0, uuid, PermissionLvl::Zero) {
+            return false;
+        }
         let removed = {
             let mut config = write_ignore_poison(&self.0.data.operator_config);
             let pos = config.ops.iter().position(|o| o.uuid == uuid);
@@ -724,8 +732,13 @@ impl Server {
             CommandSender::Console => CoreCommandSender::Console,
             CommandSender::Player(player) => CoreCommandSender::Player(player),
         };
-        let dispatcher = self.0.command_dispatcher.load();
-        dispatcher.handle_command(&native_sender.into_source(&self.0), command);
+        // The import has no result for a command that did not run. The log has the error.
+        let _ = self.0.run_between_ticks_blocking(|| {
+            self.0
+                .command_dispatcher
+                .load()
+                .handle_command(&native_sender.into_source(&self.0), command);
+        });
     }
 
     /// Creates or loads a world by its name and dimension.
@@ -799,13 +812,16 @@ impl Server {
         ))
     }
 
-    /// Unloads and saves a world by its name or dimension.
+    /// Saves the server and unloads a world by its name or dimension.
     /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.
+    /// It also returns an error under `/save-off`, and in a call that the tick waits for: use a scheduled task.
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
         self.0.unload_world(name).await
     }
 
-    /// Saves all players, player advancements, and loaded worlds to disk.
+    /// Saves everything of the server to the disk, from one moment at the end of a tick.
+    /// In a call that the tick waits for, as an event handler in a tick, it returns an error at
+    /// once and the save runs after the tick. A scheduled task can wait for the result.
     pub async fn save_all(&self) -> Result<(), String> {
         self.0.save_all().await
     }
@@ -1067,7 +1083,10 @@ impl Server {
         root.put_list("carvers", Vec::new());
         root.put_list("features", Vec::new());
 
-        let nbt_bytes = Nbt::from(root).write_unnamed().to_vec().into_boxed_slice();
+        let nbt_bytes = match Nbt::from(root).try_write_unnamed() {
+            Ok(bytes) => bytes.to_vec().into_boxed_slice(),
+            Err(error) => return Err(format!("custom biome does not encode: {error}")),
+        };
 
         // Chunks store biomes as `u8`, so the registry cannot grow past 256 entries.
         let raw_id = self.0.datapack_manager.register_dynamic_registry_entry(
@@ -1205,7 +1224,8 @@ impl Server {
         self.0.tick_rate_manager.set_frozen(&self.0, frozen);
     }
 
-    /// Initiates a graceful server shutdown, optionally saving all worlds first.
+    /// Initiates a graceful server shutdown, which saves everything. With `save`, an error of a
+    /// save before it stops the shutdown. A call that the tick waits for does not have this save.
     /// Requires the `server.shutdown` plugin permission.
     pub async fn shutdown(&self, ctx: &HostContext<'_>, save: bool) -> Result<(), String> {
         let allowed = ctx
@@ -1218,7 +1238,8 @@ impl Server {
                 permissions::SERVER_SHUTDOWN
             ));
         }
-        if save {
+        // The stop saves everything too. This save tells the guest about an error before it.
+        if save && self.0.can_wait_for_save() {
             self.0.save_all().await?;
         }
         self.0.stop();

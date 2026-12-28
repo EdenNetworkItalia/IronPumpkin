@@ -183,38 +183,16 @@ impl ChunkHandle {
     }
 
     /// Sets whether this chunk is marked as force-loaded.
+    /// The chunk loads after the guest call returns, so that a handler of `chunk-load-event`
+    /// can run.
     pub fn set_force_loaded(&self, forced: bool) -> HostResult<()> {
         let chunk_data = self.loaded_data()?;
         let pos = Vector2::new(chunk_data.x, chunk_data.z);
-        let changed = {
-            let mut forced_chunks = self
-                .0
-                .0
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                forced_chunks.insert(pos)
-            } else {
-                forced_chunks.remove(&pos)
-            }
-        };
-        if changed {
-            let mut loading = self
-                .0
-                .0
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                loading.add_force_ticket(pos);
-            } else {
-                loading.remove_force_ticket(pos);
-            }
-            loading.send_change();
-            drop(loading);
-            self.0.0.update_active_chunks();
+        if self.0.0.set_chunk_forced(pos, forced) {
+            let world = Arc::clone(&self.0.0);
+            crate::guest::defer("chunk set-force-loaded", move || {
+                world.update_active_chunks();
+            });
         }
         Ok(())
     }
@@ -334,11 +312,8 @@ impl ChunkHandle {
     /// X and Z must be in the range [0, 15].
     /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
     pub fn get_biome(&self, pos: BlockPos) -> HostResult<Biome, String> {
-        let chunk_data = self.loaded_data().map_err(str::to_owned)?;
-        let id = chunk_data
-            .section
-            .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
-            .unwrap_or(0);
+        self.loaded_data().map_err(str::to_owned)?;
+        let id = self.get_biome_raw_id(pos).unwrap_or(0);
         let biome =
             pumpkin_data::biome::Biome::from_id(id).unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
         BiomeIndex::try_from(biome)
@@ -349,9 +324,13 @@ impl ChunkHandle {
     #[must_use]
     pub fn get_biome_raw_id(&self, pos: BlockPos) -> Option<u8> {
         self.0.1.upgrade().and_then(|chunk| {
-            chunk
-                .section
-                .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
+            // As `World::get_biome` gives it.
+            let position = InternalBlockPos::new(
+                chunk.x * 16 + (pos.x & 15),
+                pos.y,
+                chunk.z * 16 + (pos.z & 15),
+            );
+            self.0.0.level.get_biome_id(&position)
         })
     }
 
@@ -360,15 +339,10 @@ impl ChunkHandle {
     pub fn set_biome(&self, pos: BlockPos, biome: Biome) -> HostResult<(), String> {
         let chunk_data = self.loaded_data().map_err(str::to_owned)?;
         let internal_biome: &pumpkin_data::biome::Biome = biome.try_into()?;
-        let y_rel = pos.y - chunk_data.section.min_y;
-        if y_rel >= 0 && (0..16).contains(&pos.x) && (0..16).contains(&pos.z) {
-            let rel_x = (pos.x as usize >> 2) & 3;
-            let rel_y = y_rel as usize >> 2;
-            let rel_z = (pos.z as usize >> 2) & 3;
-            chunk_data
-                .section
-                .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
-            chunk_data.mark_dirty(true);
+        if (0..16).contains(&pos.x) && (0..16).contains(&pos.z) {
+            let position =
+                InternalBlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
+            self.0.0.level.set_cell_biome(&position, internal_biome.id);
         }
         Ok(())
     }

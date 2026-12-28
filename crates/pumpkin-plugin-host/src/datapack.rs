@@ -1,7 +1,7 @@
 use pumpkin_core::data::datapack::{
     DatapackEnablePosition, DatapackInfo as CoreInfo, DatapackManager as CoreManager,
 };
-use pumpkin_core::server::Server;
+use pumpkin_core::server::{Server, TickWaitError};
 use pumpkin_macros::api;
 use ref_cast::RefCast;
 use std::sync::Arc;
@@ -37,6 +37,11 @@ impl From<CoreInfo> for DatapackInfo {
 /// Position options for enabling a datapack relative to other packs.
 #[api(structural)]
 pub type EnablePosition = DatapackEnablePosition;
+
+/// The result of a call that ran, or why it did not run.
+fn flatten<T>(result: Result<Result<T, String>, TickWaitError>) -> Result<T, String> {
+    result.map_err(|error| error.to_string())?
+}
 
 fn pack_infos(packs: Vec<CoreInfo>) -> Vec<DatapackInfo> {
     packs.into_iter().map(DatapackInfo::from).collect()
@@ -88,26 +93,38 @@ impl DatapackManager {
     /// Enables a datapack with a specific priority position.
     #[api(blocking)]
     pub fn enable_pack(&self, name: &str, position: EnablePosition) -> Result<(), String> {
-        CoreManager::enable_pack(&self.0, name, position)
+        flatten(
+            self.0
+                .run_between_ticks_blocking(|| CoreManager::enable_pack(&self.0, name, position)),
+        )
     }
 
     /// Disables an enabled datapack.
     #[api(blocking)]
     pub fn disable_pack(&self, name: &str) -> Result<(), String> {
-        CoreManager::disable_pack(&self.0, name)
+        flatten(
+            self.0
+                .run_between_ticks_blocking(|| CoreManager::disable_pack(&self.0, name)),
+        )
     }
 
     /// Reloads all enabled datapacks, recipes, and function tags,
     /// synchronizes recipes with online players, and triggers `#minecraft:load`.
     #[api(blocking)]
     pub fn reload(&self) -> Result<(), String> {
-        CoreManager::reload(&self.0)
+        flatten(
+            self.0
+                .run_between_ticks_blocking(|| CoreManager::reload(&self.0)),
+        )
     }
 
     /// Executes a datapack function or function tag (e.g. "namespace:fn" or "#namespace:tag").
     /// Returns the number of commands executed.
     #[api(blocking)]
     pub fn execute_function(&self, name: &str) -> Result<u32, String> {
-        CoreManager::execute_function_from_console(&self.0, name).map(|count| count as u32)
+        flatten(self.0.run_between_ticks_blocking(|| {
+            CoreManager::execute_function_from_console(&self.0, name)
+        }))
+        .map(|count| count as u32)
     }
 }
