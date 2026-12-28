@@ -192,19 +192,26 @@ impl BlockEntity for DecoratedPotBlockEntity {
         let Some(to) = to.as_any().downcast_ref::<Self>() else {
             return;
         };
-        let table = self
-            .loot_table
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let (table, seed) = {
+            let mut table = self
+                .loot_table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.rolling_loot.load(Ordering::Relaxed) {
+                // The roll that runs drops its loot, see `unpack_loot_table`.
+                (None, 0)
+            } else {
+                (
+                    table.take(),
+                    self.loot_table_seed.swap(0, Ordering::Relaxed),
+                )
+            }
+        };
         let stack = std::mem::replace(
             &mut self.items.write().unwrap_or_else(PoisonError::into_inner)[0],
             ItemStack::EMPTY.clone(),
         );
-        to.loot_table_seed.store(
-            self.loot_table_seed.swap(0, Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        to.loot_table_seed.store(seed, Ordering::Relaxed);
         *to.loot_table.lock().unwrap_or_else(PoisonError::into_inner) = table;
         to.items.write().unwrap_or_else(PoisonError::into_inner)[0] = stack;
         self.mark_dirty();
@@ -332,15 +339,11 @@ impl DecoratedPotBlockEntity {
         {
             // The table ends and its loot appears under one lock, so a save has one of both.
             let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
-            let table = self
+            *self
                 .loot_table
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if table.is_none() {
-                // `move_content` took the table during the roll, so the other pot has the loot.
-                rolled = ItemStack::EMPTY.clone();
-            } else if items[0].is_empty() {
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            if items[0].is_empty() {
                 items[0] = std::mem::replace(&mut rolled, ItemStack::EMPTY.clone());
             }
         }
