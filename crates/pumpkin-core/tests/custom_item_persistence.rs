@@ -85,7 +85,10 @@ fn custom_item_in_player_inventory_survives_relog() {
     before.write_nbt(&mut nbt);
     let mut ids = item_ids(&nbt, "Inventory");
     ids.sort();
-    assert_eq!(ids, ["minecraft:diamond", RUBY, RUBY]);
+    assert_eq!(ids, ["minecraft:diamond", RUBY]);
+    let equipment = nbt.get_compound("equipment").expect("equipment");
+    let offhand = equipment.get_compound("offhand").expect("off hand");
+    assert_eq!(offhand.get_string("id"), Some(RUBY));
     storage
         .save_player_data(&uuid, nbt)
         .expect("save player data");
@@ -97,6 +100,44 @@ fn custom_item_in_player_inventory_survives_relog() {
     assert_ruby(&after.get_stack(3), 5);
     assert_ruby(&after.get_stack(OFFHAND), 1);
     assert_eq!(after.get_stack(4).item, &Item::DIAMOND);
+}
+
+/// Vanilla reads worn items only from `equipment`. Files of an older server hold them also as
+/// `Inventory` slots 100 to 103 and -106.
+#[test]
+fn a_worn_item_that_left_the_equipment_does_not_come_back() {
+    const HEAD: usize = 39;
+    let worn = |slot: i8| {
+        let mut record = ItemStack::new(1, &Item::DIAMOND_HELMET)
+            .to_nbt()
+            .expect("saved helmet");
+        record.put_byte("Slot", slot);
+        NbtTag::Compound(record)
+    };
+    let mut nbt = NbtCompound::new();
+    nbt.put_list("Inventory", vec![worn(5), worn(103), worn(-106)]);
+
+    let without_equipment = player_inventory();
+    without_equipment.read_nbt_non_mut(&nbt);
+    assert_eq!(
+        without_equipment.get_stack(HEAD).item,
+        &Item::DIAMOND_HELMET
+    );
+    assert_eq!(
+        without_equipment.get_stack(OFFHAND).item,
+        &Item::DIAMOND_HELMET
+    );
+
+    nbt.put_compound("equipment", NbtCompound::new());
+    let inventory = player_inventory();
+    inventory.read_nbt_non_mut(&nbt);
+    assert_eq!(inventory.get_stack(5).item, &Item::DIAMOND_HELMET);
+    assert!(inventory.get_stack(HEAD).is_empty());
+    assert!(inventory.get_stack(OFFHAND).is_empty());
+
+    let mut saved = NbtCompound::new();
+    inventory.write_nbt(&mut saved);
+    assert_eq!(saved.get_list("Inventory").expect("item list").len(), 1);
 }
 
 /// The `Items` list that chests and the other container block entities save in chunk data.

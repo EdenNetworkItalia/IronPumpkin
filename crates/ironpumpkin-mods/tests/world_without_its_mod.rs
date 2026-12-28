@@ -882,30 +882,6 @@ fn unpack_sections(chunk: &mut NbtCompound) {
     chunk.put_list("sections", sections);
 }
 
-/// The player file holds what the player wears twice, in `equipment` and as `Inventory` slots 100
-/// to 103 and -106, and the load puts both in one slot. Removes the second one, which has to be
-/// equal to the first one.
-fn drop_equipment_mirror(player: &mut NbtCompound) {
-    let equipment = player.get_compound("equipment").unwrap().clone();
-    for (name, slot) in [
-        ("feet", 100i8),
-        ("legs", 101),
-        ("chest", 102),
-        ("head", 103),
-        ("offhand", -106),
-    ] {
-        let Some(worn) = equipment.get_compound(name) else {
-            continue;
-        };
-        let mut mirror = worn.clone();
-        mirror.put_byte("Slot", slot);
-        let mirror = canonical(&NbtTag::Compound(mirror));
-        remove_one(list_mut(player, "Inventory"), name, |entry| {
-            canonical(&NbtTag::Compound(entry.clone())) == mirror
-        });
-    }
-}
-
 /// What a dump holds of the mod.
 #[derive(Debug, Default, PartialEq)]
 struct Content {
@@ -929,9 +905,6 @@ impl Content {
         for (file, value) in &dump.child_tags {
             let mut value = value.clone();
             if let NbtTag::Compound(chunk) = &mut value {
-                if file.contains("players/data/") {
-                    drop_equipment_mirror(chunk);
-                }
                 unpack_sections(chunk);
                 content.count_blocks(chunk);
             }

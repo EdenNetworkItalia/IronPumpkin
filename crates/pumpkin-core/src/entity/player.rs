@@ -10014,7 +10014,7 @@ impl NBTStorage for PlayerInventory {
         nbt.put_int("SelectedItemSlot", i32::from(self.get_selected_slot()));
 
         // Create inventory list with the correct capacity (inventory size)
-        let mut items: Vec<NbtTag> = Vec::with_capacity(41);
+        let mut items: Vec<NbtTag> = Vec::with_capacity(Self::MAIN_SIZE);
         {
             let main_inv = self
                 .main_inventory
@@ -10035,35 +10035,11 @@ impl NBTStorage for PlayerInventory {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (slot, stack) in &equipment_guard.equipment {
-                if let Some(item_compound) = stack.to_nbt() {
-                    let vanilla_slot = match slot {
-                        EquipmentSlot::Feet(_) => {
-                            equipment_compound.put_compound("feet", item_compound.clone());
-                            Some(100i8)
-                        }
-                        EquipmentSlot::Legs(_) => {
-                            equipment_compound.put_compound("legs", item_compound.clone());
-                            Some(101i8)
-                        }
-                        EquipmentSlot::Chest(_) => {
-                            equipment_compound.put_compound("chest", item_compound.clone());
-                            Some(102i8)
-                        }
-                        EquipmentSlot::Head(_) => {
-                            equipment_compound.put_compound("head", item_compound.clone());
-                            Some(103i8)
-                        }
-                        EquipmentSlot::OffHand(_) => {
-                            equipment_compound.put_compound("offhand", item_compound.clone());
-                            Some(-106i8)
-                        }
-                        _ => None,
-                    };
-                    if let Some(slot_byte) = vanilla_slot {
-                        let mut inv_item_compound = item_compound;
-                        inv_item_compound.put_byte("Slot", slot_byte);
-                        items.push(NbtTag::Compound(inv_item_compound));
-                    }
+                // The main hand is the selected slot of `Inventory`.
+                if !matches!(slot, EquipmentSlot::MainHand(_))
+                    && let Some(item_compound) = stack.to_nbt()
+                {
+                    equipment_compound.put_compound(slot.to_name(), item_compound);
                 }
             }
         }
@@ -10091,6 +10067,7 @@ impl NBTStorage for PlayerInventory {
             }
         };
 
+        let equipment = nbt.get_compound("equipment");
         if let Some(inventory_list) = nbt.get_list("Inventory") {
             let unread = read_slot_list(inventory_list, |slot, stack| {
                 let slot = match slot.cast_signed() {
@@ -10102,41 +10079,28 @@ impl NBTStorage for PlayerInventory {
                     s if (0..=40).contains(&s) => s as usize,
                     _ => return false,
                 };
-                set_stack_sync(slot, stack);
+                // Older saves of this server hold the worn stacks here too. `equipment` decides
+                // what the player wears: a stack that is gone from there must not come back.
+                if slot < Self::MAIN_SIZE || equipment.is_none() {
+                    set_stack_sync(slot, stack);
+                }
                 true
             });
             self.unread_slots.set(unread);
         }
 
-        if let Some(equipment) = nbt.get_compound("equipment") {
-            if let Some(offhand) = equipment.get_compound("offhand")
-                && let Some(item_stack) = ItemStack::read_item_stack(offhand)
+        for (name, tag) in equipment
+            .map_or_else(Default::default, |equipment| equipment.child_tags.iter())
+        {
+            if let Some(slot) = EquipmentSlot::get_from_name(name)
+                && !matches!(slot, EquipmentSlot::MainHand(_))
+                && let Some(compound) = tag.extract_compound()
+                && let Some(stack) = ItemStack::read_item_stack(compound)
             {
-                set_stack_sync(40, item_stack);
-            }
-
-            if let Some(head) = equipment.get_compound("head")
-                && let Some(item_stack) = ItemStack::read_item_stack(head)
-            {
-                set_stack_sync(39, item_stack);
-            }
-
-            if let Some(chest) = equipment.get_compound("chest")
-                && let Some(item_stack) = ItemStack::read_item_stack(chest)
-            {
-                set_stack_sync(38, item_stack);
-            }
-
-            if let Some(legs) = equipment.get_compound("legs")
-                && let Some(item_stack) = ItemStack::read_item_stack(legs)
-            {
-                set_stack_sync(37, item_stack);
-            }
-
-            if let Some(feet) = equipment.get_compound("feet")
-                && let Some(item_stack) = ItemStack::read_item_stack(feet)
-            {
-                set_stack_sync(36, item_stack);
+                self.entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .put(slot, stack);
             }
         }
     }
