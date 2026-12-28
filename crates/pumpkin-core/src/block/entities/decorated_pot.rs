@@ -445,8 +445,7 @@ impl Inventory for DecoratedPotBlockEntity {
         if world.is_some_and(|world| !self.is_live(&world)) {
             return false;
         }
-        let changed = self.closed.update(&self.items, slot, update);
-        changed
+        self.closed.update(&self.items, slot, update)
     }
 
     fn mark_dirty(&self) {
