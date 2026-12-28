@@ -168,6 +168,8 @@ impl ToResourceLocation for &'static Block {
     }
 }
 
+/// The target of a saved scheduled tick. A placeholder is no target: the tick of an absent mod
+/// stays in the save, while a run would consume it.
 impl FromResourceLocation for &'static Block {
     fn from_resource_location(resource_location: &ResourceLocation) -> Option<Self> {
         Block::from_registry_key(
@@ -175,6 +177,7 @@ impl FromResourceLocation for &'static Block {
                 .strip_prefix("minecraft:")
                 .unwrap_or(resource_location),
         )
+        .filter(|block| !block.is_placeholder())
     }
 }
 

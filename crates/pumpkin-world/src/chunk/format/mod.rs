@@ -2027,6 +2027,8 @@ impl ChunkData {
                         block_table.len()
                     ))
                 })?;
+                // A tick of an absent mod stays in the save, as in `read_ticks`.
+                let block = block.filter(|block| !block.is_placeholder());
                 if block.is_none() {
                     let pos = BlockPos::new(x, y, z);
                     unread_block_ticks.push(tick_tag(pos, delay, priority, name.to_string()));
