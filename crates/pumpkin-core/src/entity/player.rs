@@ -8535,17 +8535,16 @@ impl Player {
             );
             server.plugin_manager.fire_blocking(&server, event);
         }
-        {
-            let _change = self
-                .experience_change
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let new = change(self.experience());
-            self.experience_level.store(new.level, Ordering::Relaxed);
-            self.experience_progress.store(new.progress.clamp(0.0, 1.0));
-            self.experience_points.store(new.points, Ordering::Relaxed);
-            self.experience_total.store(new.total, Ordering::Relaxed)
-        };
+        let guard = self
+            .experience_change
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new = change(self.experience());
+        self.experience_level.store(new.level, Ordering::Relaxed);
+        self.experience_progress.store(new.progress.clamp(0.0, 1.0));
+        self.experience_points.store(new.points, Ordering::Relaxed);
+        self.experience_total.store(new.total, Ordering::Relaxed);
+        drop(guard);
         self.last_sent_xp.store(-1, Ordering::Relaxed);
         self.tick_experience();
     }
