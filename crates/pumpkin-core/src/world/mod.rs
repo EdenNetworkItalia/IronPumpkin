@@ -6129,7 +6129,12 @@ impl World {
                             watched.all_chunks_within(),
                         );
                         player.change_world_chunks(&destination);
-                        player.living_entity.entity.set_world(destination.clone());
+                        // A save sees the new world and the place in it together.
+                        destination.saves().step(|| {
+                            player.get_entity().set_world(destination.clone());
+                            player.forget_unread_position();
+                            player.get_entity().set_pos(position);
+                        });
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());

@@ -6175,8 +6175,15 @@ impl Player {
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
-                self.living_entity.entity.set_world(new_world.clone());
-                self.forget_unread_position();
+                // A save sees the new world and the place in it together.
+                new_world.saves().step(|| {
+                    let entity = self.get_entity();
+                    entity.set_world(new_world.clone());
+                    self.forget_unread_position();
+                    entity.set_pos(position);
+                    entity.set_rotation(yaw, pitch);
+                    entity.last_pos.store(position);
+                });
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6240,10 +6247,6 @@ impl Player {
                 }
 
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
