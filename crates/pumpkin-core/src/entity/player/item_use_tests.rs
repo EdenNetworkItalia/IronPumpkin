@@ -307,3 +307,58 @@ async fn a_dyed_sheep_counts_no_use_of_the_dye() -> TestResult {
     scene.server.shutdown().await;
     Ok(())
 }
+
+/// Attacks `target` with one `item` in the hand. Returns the uses of the item.
+fn uses_after_attack(scene: &Scene, item: &'static Item, target: &Arc<dyn EntityBase>) -> i32 {
+    scene
+        .player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, item));
+    scene.player.attack(target);
+    scene.used(item)
+}
+
+/// Vanilla `ItemStack.hurtEnemy`: only an item with the `WEAPON` component, only on a
+/// `LivingEntity`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_weapon_hit_on_a_living_entity_counts_a_use() -> TestResult {
+    let scene = scene("Fighter").await?;
+    let cow = scene.spawn(&EntityType::COW, 1.0);
+    let crystal = scene.spawn(&EntityType::END_CRYSTAL, 2.0);
+    let health = cow.get_living_entity().map(|cow| cow.health.load());
+
+    assert_eq!(uses_after_attack(&scene, &Item::IRON_SWORD, &cow), 1);
+    assert!(cow.get_living_entity().map(|cow| cow.health.load()) < health);
+    assert_eq!(uses_after_attack(&scene, &Item::DIAMOND_SWORD, &crystal), 0);
+    assert!(crystal.get_entity().is_removed(), "the crystal was not hit");
+    let pig = scene.spawn(&EntityType::PIG, 3.0);
+    assert_eq!(uses_after_attack(&scene, &Item::STICK, &pig), 0);
+    scene.server.shutdown().await;
+    Ok(())
+}
+
+/// Vanilla `Player.stabAttack` goes through `itemAttackInteraction`, so a spear stab counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spear_stab_counts_a_use() -> TestResult {
+    let scene = scene("Spearman").await?;
+    let cow = scene.spawn(&EntityType::COW, 3.0);
+    // The player looks level, over a cow that stands on the same ground.
+    cow.get_entity().set_pos(POS + Vector3::new(0.0, 0.5, 3.0));
+    let spear = ItemStack::new(1, &Item::IRON_SPEAR);
+    scene.player.inventory().set_stack(0, spear.clone());
+    scene
+        .player
+        .last_attacked_ticks
+        .store(100, Ordering::Release);
+    let health = cow.get_living_entity().map(|cow| cow.health.load());
+
+    scene
+        .server
+        .item_registry
+        .on_spear_jab(&spear, &scene.player);
+
+    assert!(cow.get_living_entity().map(|cow| cow.health.load()) < health);
+    assert_eq!(scene.used(&Item::IRON_SPEAR), 1);
+    scene.server.shutdown().await;
+    Ok(())
+}

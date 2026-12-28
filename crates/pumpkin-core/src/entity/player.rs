@@ -2079,14 +2079,6 @@ impl Player {
             Some((stack, slot)) => (stack, slot),
             None => (inventory.held_item(), None),
         };
-        if !item_stack.is_empty() && !is_spin_attack {
-            self.increment_stat(
-                statistics::StatisticCategory::Used,
-                item_stack.item.id as i32,
-                1,
-            );
-        }
-
         let base_damage = if is_spin_attack {
             f64::from(self.living_entity.auto_spin_attack_dmg.load())
         } else {
@@ -2247,6 +2239,7 @@ impl Player {
         // Item.hurtEnemy targets the parent, while enchantments still target the hit part.
         let parent = victim_entity.parent_entity();
         let hurt_target = parent.as_deref().unwrap_or(victim.as_ref());
+        self.count_weapon_use(&item_stack, hurt_target);
         let is_mace_smash_living = is_mace_smash && hurt_target.get_living_entity().is_some();
         if is_mace_smash_living {
             let attacker = &self.living_entity.entity;
@@ -2394,6 +2387,21 @@ impl Player {
 
         crate::enchantment::EnchantmentHelper::on_post_piercing_attack(self, &self.living_entity);
         if config.swing {}
+    }
+
+    /// Vanilla `ItemStack.hurtEnemy`: a hit with a weapon on a living entity counts as a use.
+    pub(crate) fn count_weapon_use(&self, stack: &ItemStack, hurt_target: &dyn EntityBase) {
+        if hurt_target.get_living_entity().is_some()
+            && stack
+                .get_data_component::<pumpkin_data::data_component_impl::WeaponImpl>()
+                .is_some()
+        {
+            self.increment_stat(
+                statistics::StatisticCategory::Used,
+                i32::from(stack.item.id),
+                1,
+            );
+        }
     }
 
     /// Returns the durability cost for using the held item as a weapon in combat.
