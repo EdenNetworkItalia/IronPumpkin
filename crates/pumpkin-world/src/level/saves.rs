@@ -36,7 +36,7 @@ impl Drop for QueuedTerrain {
 }
 
 impl Level {
-    fn lock_waiting(&self) -> std::sync::MutexGuard<'_, Vec<(Vector2<i32>, SyncChunk)>> {
+    fn lock_waiting(&self) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, SyncChunk>> {
         self.waiting_terrain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -83,13 +83,18 @@ impl Level {
         self.park(&mut self.lock_waiting(), chunks);
     }
 
+    /// The next save writes the newest copy of a chunk only, so an older one that waits for it goes.
     fn park(
         &self,
-        waiting: &mut Vec<(Vector2<i32>, SyncChunk)>,
+        waiting: &mut FxHashMap<Vector2<i32>, SyncChunk>,
         chunks: Vec<(Vector2<i32>, SyncChunk)>,
     ) {
         self.chunk_saver.queue_held(&self.level_folder, &chunks);
-        waiting.extend(chunks);
+        for (pos, chunk) in chunks {
+            if let Some(older) = waiting.insert(pos, chunk) {
+                self.chunk_saver.drop_held(pos, &older);
+            }
+        }
     }
 
     /// Copies those of `chunks` that changed since their last save, and queues the copies with the
@@ -107,7 +112,7 @@ impl Level {
             chunks.iter().map(copy).collect()
         };
         let mut terrain = QueuedTerrain {
-            copies: std::mem::take(&mut *waiting),
+            copies: std::mem::take(&mut *waiting).into_iter().collect(),
             saver: Some(self.chunk_saver.clone()),
             failed: 0,
         };

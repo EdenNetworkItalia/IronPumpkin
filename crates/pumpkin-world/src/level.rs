@@ -163,9 +163,9 @@ pub struct Level {
     refused_retries: ArcSwap<CancellationToken>,
 
     pub shut_down_chunk_system: AtomicBool,
-    /// The copies of the chunks that unloaded since the last save, oldest first. Locked while a save
-    /// copies chunks and queues the copies.
-    waiting_terrain: Mutex<Vec<(Vector2<i32>, SyncChunk)>>,
+    /// The newest copy of each chunk that unloaded since the last save, also of the unfinished ones.
+    /// Locked while a save copies chunks and queues the copies.
+    waiting_terrain: Mutex<FxHashMap<Vector2<i32>, SyncChunk>>,
     pub should_unload: AtomicBool,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,

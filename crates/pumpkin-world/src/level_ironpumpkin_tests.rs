@@ -1171,6 +1171,43 @@ async fn each_save_writes_its_own_copy_of_a_chunk() {
     assert_eq!(on_disk().await, Some(2));
 }
 
+/// A chunk that unloads many times before a save waits once: the older copies leave the memory. The
+/// copy of a save that runs already stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_that_unloads_again_replaces_its_waiting_copy() {
+    let pos = Vector2::new(0, 0);
+    let (folder, level) = level_with_saved_area(pos).await;
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let unload = |value| {
+        let (_, chunk) = saved_chunk(pos, None);
+        chunk.custom_data.lock().unwrap().put_int("value", value);
+        let copy = Arc::downgrade(&chunk);
+        level.park_generated(vec![(pos, chunk)]);
+        copy
+    };
+    let root = folder.path().to_path_buf();
+    let on_disk = async || {
+        let config = LevelConfig::default();
+        let level = Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+        value(&*level.unwrap().chunk_saver_read(pos).await)
+    };
+    let in_save = unload(1);
+    let save = level.queue_terrain(&[], false);
+    let copies = [2, 3, 4].map(unload);
+    assert_eq!(level.waiting_chunks(), 1);
+    assert_eq!(
+        copies.each_ref().map(|copy| copy.strong_count() > 0),
+        [false, false, true]
+    );
+    assert!(in_save.strong_count() > 0);
+    assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(4));
+    level.write_terrain(save).await.unwrap();
+    assert_eq!(on_disk().await, Some(1));
+    let next = level.queue_terrain(&[], false);
+    level.write_terrain(next).await.unwrap();
+    assert_eq!(on_disk().await, Some(4));
+}
+
 /// A save that ends without its write, as after a panic, leaves its copies to the next write.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_copies_of_a_dropped_save_are_written_later() {
@@ -1246,4 +1283,90 @@ impl Level {
             _ => panic!("chunk {pos:?} does not read"),
         }
     }
+}
+
+/// Prints how many chunks wait for a save after one player crossed new terrain, how much memory a
+/// chunk of each status takes, and how long their write takes. The unfinished chunks are the
+/// neighbours that the generation needed. Run it alone in an optimized build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement, not a check"]
+#[expect(clippy::print_stdout, reason = "the measurement is the output")]
+async fn memory_of_the_waiting_chunks_of_new_terrain() {
+    const VIEW: i32 = 10;
+    const COLUMNS: i32 = 40;
+    const COPIES: usize = 1024;
+    let resident = || {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: usize = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+        pages * 4096
+    };
+    let folder = TempDir::new().unwrap();
+    let config = LevelConfig::default();
+    let root = folder.path().to_path_buf();
+    let level = Level::from_root_folder(&config, root, 0, Dimension::OVERWORLD).unwrap();
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+    let view = ChunkLoading::get_level_from_view_distance(VIEW as u8);
+    for column in 0..=COLUMNS {
+        {
+            let mut loading = level.chunk_loading.lock().unwrap();
+            loading.add_ticket(Vector2::new(column, 0), view);
+            if column > 0 {
+                loading.remove_ticket(Vector2::new(column - 1, 0), view);
+            }
+            loading.send_change();
+        }
+        level.should_unload.store(true, Ordering::Relaxed);
+        level.level_channel.notify();
+        let is_loaded = |z| {
+            let front = Vector2::new(column + VIEW, z);
+            level.loaded_chunks.contains_key(&front)
+        };
+        let start = std::time::Instant::now();
+        while !(-VIEW..=VIEW).all(is_loaded) {
+            assert!(start.elapsed() < Duration::from_secs(60), "column {column}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    let mut waiting = 0;
+    while waiting != level.waiting_chunks() {
+        waiting = level.waiting_chunks();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    let mut by_status = std::collections::BTreeMap::<_, Vec<SyncChunk>>::new();
+    for chunk in level.waiting_terrain.lock().unwrap().values() {
+        let status = format!("{:?}", chunk.status);
+        by_status.entry(status).or_default().push(chunk.clone());
+    }
+    let mut total = 0;
+    // A freed copy would give its memory to the next status.
+    let mut held = Vec::new();
+    for (status, chunks) in by_status {
+        let copies = || -> Vec<_> {
+            let chunks = chunks.iter().cycle().take(COPIES);
+            chunks.map(|chunk| chunk.copy_for_save()).collect()
+        };
+        // The first ones fill the free memory of the process.
+        let first = copies();
+        let before = resident();
+        let second = copies();
+        let bytes = resident().saturating_sub(before) / COPIES;
+        held.push((first, second));
+        total += bytes * chunks.len();
+        println!(
+            "{status}: {} chunks, {} KiB each",
+            chunks.len(),
+            bytes / 1024
+        );
+    }
+    drop(held);
+    let start = std::time::Instant::now();
+    let terrain = level.queue_terrain(&[], false);
+    level.write_terrain(terrain).await.unwrap();
+    println!(
+        "{waiting} chunks wait, {} MiB, written in {:?}",
+        total >> 20,
+        start.elapsed()
+    );
+    level.shutdown().await;
 }

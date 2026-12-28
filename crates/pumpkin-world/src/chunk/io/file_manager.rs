@@ -562,6 +562,17 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         }
     }
 
+    /// Drops a held copy that a newer one replaced.
+    fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(waiting) = pending.get_mut(&region_chunk_index(pos)) {
+            waiting.retain(|queued| !Arc::ptr_eq(&queued.chunk, copy));
+        }
+    }
+
     /// Lets the next write take the newest copy of each chunk.
     fn release_all(&self) {
         let mut pending = self
@@ -831,20 +842,28 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
+    /// The region of a chunk with a copy that waits: such a region does not close.
+    fn waiting_entry(&self, pos: Vector2<i32>) -> Option<Arc<RegionEntry<R, D>>> {
+        let regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        regions.get(&region_of(pos)).cloned()
+    }
+
     /// Lets the next write take the copies that [`Self::queue_held`] queued.
     fn release(&self, chunks: &[(Vector2<i32>, Arc<D>)]) {
         for (pos, chunk) in chunks {
-            let entry = {
-                let regions = self
-                    .regions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                // A region with a copy that waits does not close.
-                regions.get(&region_of(*pos)).cloned()
-            };
-            if let Some(entry) = entry {
+            if let Some(entry) = self.waiting_entry(*pos) {
                 entry.release(*pos, chunk);
             }
+        }
+    }
+
+    /// Drops a copy that [`Self::queue_held`] queued, after a newer one of the same chunk.
+    fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+        if let Some(entry) = self.waiting_entry(pos) {
+            entry.drop_held(pos, copy);
         }
     }
 
@@ -1219,6 +1238,14 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
             Self::Linear(io) => io.release(chunks),
             Self::Anvil(io) => io.release(chunks),
             Self::Pump(io) => io.release(chunks),
+        }
+    }
+
+    pub(crate) fn drop_held(&self, pos: Vector2<i32>, copy: &Arc<D>) {
+        match self {
+            Self::Linear(io) => io.drop_held(pos, copy),
+            Self::Anvil(io) => io.drop_held(pos, copy),
+            Self::Pump(io) => io.drop_held(pos, copy),
         }
     }
 
