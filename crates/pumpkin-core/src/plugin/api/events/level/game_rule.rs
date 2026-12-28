@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use crate::world::World;
 
@@ -13,7 +13,7 @@ use crate::world::World;
 /// `EventHooks.onGameRuleChanged` in `MinecraftServer.onGameRuleChanged` after the change. It
 /// fires for the `/gamerule` command, which changes the rules of the server, and for
 /// `World::set_game_rule`, which changes the rules of one world.
-#[derive(Event)]
+#[derive(NeoForgeEvent)]
 pub struct GameRuleChangedEvent {
     pub rule: GameRule,
     /// The new value (`getNewValue`).

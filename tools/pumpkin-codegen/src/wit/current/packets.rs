@@ -75,6 +75,9 @@ impl Packets {
                         }
                     }
                 }
+                if dir.starts_with("java/") {
+                    java_v02(&mut item);
+                }
                 if dir == "java/client/play"
                     && let Item::Struct(s) = &mut item
                     && s.ident == "LightData"
@@ -238,6 +241,27 @@ fn bedrock_v02(item: &mut Item) -> bool {
             true
         }
         _ => true,
+    }
+}
+
+// IronPumpkin protocol fields that the published records do not have. No mapping writes them from a
+// guest value.
+fn java_v02(item: &mut Item) {
+    let Item::Struct(s) = item else { return };
+    let hidden: &[&str] = match s.ident.to_string().as_str() {
+        "SClientInformationConfig" | "SClientInformationPlay" => &["particle_status"],
+        "CSwingArm" => &["animation_type", "duration"],
+        _ => return,
+    };
+    if let Fields::Named(fields) = &mut s.fields {
+        fields.named = std::mem::take(&mut fields.named)
+            .into_iter()
+            .filter(|field| {
+                !hidden
+                    .iter()
+                    .any(|name| field.ident.as_ref().is_some_and(|id| id == name))
+            })
+            .collect();
     }
 }
 

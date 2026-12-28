@@ -27,6 +27,7 @@ pub struct BlockBreakEvent {
     pub block: &'static Block,
 
     /// The state of the block that is being broken (`BlockEvent#getState`).
+    #[event(native)]
     pub state: &'static BlockState,
 
     /// The position of the block that is being broken.

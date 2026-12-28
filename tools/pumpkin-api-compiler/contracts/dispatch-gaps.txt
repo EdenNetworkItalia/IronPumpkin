@@ -4,9 +4,7 @@ BatToggleSleepEvent
 BlockDispenseArmorEvent
 BlockDispenseLootEvent
 BlockFadeEvent
-BlockMultiPlaceEvent
 BlockReceiveGameEvent
-ChunkLoad
 ChunkSave
 EnderDragonChangePhaseEvent
 EntityCombustByBlockEvent

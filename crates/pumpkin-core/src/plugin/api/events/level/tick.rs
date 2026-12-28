@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use crate::entity::{EntityBase, player::Player};
 
@@ -14,7 +14,7 @@ use crate::entity::{EntityBase, player::Player};
 /// [`EntityTickEventPost`]. The entities tick in parallel, so the handlers of two entities can
 /// run at the same time.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityTickEventPre {
     pub entity: Arc<dyn EntityBase>,
 }
@@ -23,7 +23,7 @@ pub struct EntityTickEventPre {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.tick.EntityTickEvent.Post`, fired by
 /// `EventHooks.fireEntityTickPost` in `ServerLevel.tickNonPassenger`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EntityTickEventPost {
     pub entity: Arc<dyn EntityBase>,
 }
@@ -49,7 +49,7 @@ impl EntityTickEventPost {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.tick.PlayerTickEvent.Pre`, fired by
 /// `EventHooks.firePlayerTickPre` at the start of `Player.tick`. The players tick in parallel.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerTickEventPre {
     pub player: Arc<Player>,
 }
@@ -58,7 +58,7 @@ pub struct PlayerTickEventPre {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.tick.PlayerTickEvent.Post`, fired by
 /// `EventHooks.firePlayerTickPost` at the end of `Player.tick`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerTickEventPost {
     pub player: Arc<Player>,
 }

@@ -16,6 +16,7 @@ pub mod entity;
 pub mod event_types;
 pub mod forms;
 pub mod gametest;
+pub(crate) mod guest;
 pub mod gui;
 pub mod i18n;
 pub mod inventory;

@@ -138,12 +138,30 @@ fn scan(
         scope: Scope::default(),
     };
     scanner.items(&source.items);
-    scan_modules(root, &dir, &source.items, test, inventory, macros)
+    let paths = file.parent().unwrap_or(Path::new(""));
+    scan_modules(root, &dir, paths, &source.items, test, inventory, macros)
+}
+
+/// The file of a `#[path = ".."]` attribute.
+fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| match &attr.meta {
+        syn::Meta::NameValue(syn::MetaNameValue {
+            path,
+            value:
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(file),
+                    ..
+                }),
+            ..
+        }) if path.is_ident("path") => Some(file.value()),
+        _ => None,
+    })
 }
 
 fn scan_modules(
     root: &Path,
     dir: &Path,
+    paths: &Path,
     items: &[Item],
     test: bool,
     inventory: &mut Inventory,
@@ -154,9 +172,11 @@ fn scan_modules(
         let child = dir.join(module.ident.to_string().trim_start_matches("r#"));
         let test = test || test_only(&module.attrs);
         if let Some((_, items)) = &module.content {
-            scan_modules(root, &child, items, test, inventory, macros)?;
+            scan_modules(root, &child, &child, items, test, inventory, macros)?;
         } else {
-            let module_file = if root.join(&child).join("mod.rs").exists() {
+            let module_file = if let Some(file) = path_attribute(&module.attrs) {
+                paths.join(file)
+            } else if root.join(&child).join("mod.rs").exists() {
                 child.join("mod.rs")
             } else {
                 child.with_extension("rs")
@@ -335,11 +355,25 @@ impl Scanner<'_> {
             Expr::Closure(c) => self.value(&c.body),
             Expr::Await(a) => self.value(&a.base),
             Expr::Block(block) => match block.block.stmts.last()? {
-                Stmt::Expr(tail, None) => self.value(tail),
+                Stmt::Expr(tail, None) => self.value(tail).or_else(|| {
+                    // `let mut event = Event::new(..); event.field = ..; event`
+                    let Expr::Path(tail) = tail else { return None };
+                    block.block.stmts.iter().rev().find_map(|stmt| match stmt {
+                        Stmt::Local(syn::Local {
+                            pat: syn::Pat::Ident(pat),
+                            init: Some(init),
+                            ..
+                        }) if tail.path.is_ident(&pat.ident) => self.value(&init.expr),
+                        _ => None,
+                    })
+                }),
                 _ => None,
             },
             Expr::MethodCall(call) if is_dispatch(call) => {
                 self.value(call.args.last()?).map(|(name, _)| (name, true))
+            }
+            Expr::MethodCall(call) if call.method.to_string().starts_with("with_") => {
+                self.value(&call.receiver)
             }
             _ => self.constructor(expr).map(|name| (name, false)),
         }
@@ -380,7 +414,16 @@ impl Scanner<'_> {
 fn is_dispatch(call: &syn::ExprMethodCall) -> bool {
     matches!(
         call.method.to_string().as_str(),
-        "fire" | "fire_blocking" | "plugin_event" | "cancelled_by_plugin" | "fire_block_event"
+        "fire"
+            | "fire_blocking"
+            | "plugin_event"
+            | "cancelled_by_plugin"
+            | "fire_block_event"
+            // IronPumpkin
+            | "fire_action"
+            | "fire_with"
+            | "fire_blocking_with"
+            | "plugin_event_in_world"
     )
 }
 

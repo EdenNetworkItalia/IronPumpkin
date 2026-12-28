@@ -1,4 +1,4 @@
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::PermissionLvl;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use crate::entity::player::Player;
 /// player has now. `Player::change_permission_lvl` changes the level of the player alone, so
 /// its old level is the level that the player has now.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PermissionsChangedEvent {
     /// The player whose level changes.
     pub player: Arc<Player>,

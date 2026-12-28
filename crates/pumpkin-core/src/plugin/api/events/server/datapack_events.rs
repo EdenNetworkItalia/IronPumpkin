@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::loot_table::DynamicLootTable;
 use thiserror::Error;
 
@@ -17,7 +17,7 @@ use crate::server::Server;
 /// The server fires [`TagsUpdatedEventServerDataLoad`], and a
 /// [`ParentEventHandler`](crate::plugin::ParentEventHandler) registered for this event gets it.
 /// The client subclass has no use on a server.
-#[derive(Event, Clone, Copy, Default)]
+#[derive(NeoForgeEvent, Clone, Copy, Default)]
 pub struct TagsUpdatedEvent;
 
 /// The server loaded its tags: at the start, and after each reload of the data packs.
@@ -25,7 +25,7 @@ pub struct TagsUpdatedEvent;
 /// `NeoForge`: `TagsUpdatedEvent.ServerDataLoad`, fired by
 /// `ReloadableServerResources.updateComponentsAndStaticRegistryTags`. The event has no
 /// registry access or server resources: the tags are in the data pack manager of the server.
-#[derive(Event, Clone, Copy, Default)]
+#[derive(NeoForgeEvent, Clone, Copy, Default)]
 #[event_parents(TagsUpdatedEvent)]
 pub struct TagsUpdatedEventServerDataLoad;
 
@@ -35,7 +35,7 @@ pub struct TagsUpdatedEventServerDataLoad;
 /// `NeoForge`: `OnDatapackSyncEvent`, fired by `PlayerList.placeNewPlayer` for the joining player
 /// and by `PlayerList.reloadResources` for all players. `sendRecipes` is not supported: the
 /// recipe content payload has no sender.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct OnDatapackSyncEvent {
     /// The joining player, or `None` when the event syncs all players, as after a reload
     /// (`getPlayer`). Use [`Self::relevant_players`] for the players to sync.
@@ -70,7 +70,7 @@ impl OnDatapackSyncEvent {
 /// gets `table` as a shared pointer: `Arc::make_mut` changes a copy, and the server keeps the
 /// table of the handler only when it is another pointer.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LootTableLoadEvent {
     /// The id of the table, such as `mymod:blocks/ruby_ore` (`getName`).
     pub name: String,
@@ -116,7 +116,7 @@ pub enum ReloadListenerError {
 /// listeners". [`Self::add_dependency`] orders two listeners. A cycle fails the sort: the server
 /// logs the error and runs none of the listeners of that load. The listeners also run at the
 /// first load, after the worlds load.
-#[derive(Event, Clone, Default)]
+#[derive(NeoForgeEvent, Clone, Default)]
 pub struct AddServerReloadListenersEvent {
     listeners: Vec<(String, Arc<dyn ReloadListener>)>,
     dependencies: Vec<(usize, usize)>,

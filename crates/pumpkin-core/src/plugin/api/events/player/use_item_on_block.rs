@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{BlockDirection, item_stack::ItemStack};
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::Hand;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
@@ -15,7 +15,7 @@ use crate::plugin::api::events::results::InteractionResult;
 /// action right click block. A cancel skips the phase and gives `cancellation_result` in place
 /// of its result. In the item before block phase any result other than `Pass` ends the use.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct UseItemOnBlockEvent {
     pub player: Arc<Player>,
     pub hand: Hand,

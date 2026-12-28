@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::sound::SoundCategory;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 /// [`ParentEventHandler`](crate::plugin::ParentEventHandler) for it with
 /// `ModInit::register_parent_event` to get [`PlayLevelSoundEventAtPosition`] and
 /// [`PlayLevelSoundEventAtEntity`].
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayLevelSoundEvent;
 
 /// A world plays a sound at a position, before it sends the packet.
@@ -27,7 +27,7 @@ pub struct PlayLevelSoundEvent;
 /// world goes through that call. `sound`, `source`, `new_volume` and `new_pitch` are settable. A
 /// cancel, or a `sound` of `None`, sends nothing.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 #[event_parents(PlayLevelSoundEvent)]
 pub struct PlayLevelSoundEventAtPosition {
     /// The world that plays the sound (`getLevel`).
@@ -78,7 +78,7 @@ impl PlayLevelSoundEventAtPosition {
 /// entity form of `ServerLevel.playSeededSound`. [`World::play_seeded_sound_at_entity`] fires it.
 /// The settable fields and the cancel are those of [`PlayLevelSoundEventAtPosition`].
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 #[event_parents(PlayLevelSoundEvent)]
 pub struct PlayLevelSoundEventAtEntity {
     /// The world of the entity (`getLevel`).

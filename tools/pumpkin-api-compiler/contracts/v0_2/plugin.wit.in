@@ -36,6 +36,8 @@ world plugin {
     import entity-statuses;
     /// Provides gametest framework for automated testing.
     import gametest;
+    /// The NeoForge-shaped events of IronPumpkin.
+    import neoforge-events;
 
     // --- Plugin-provided exports ---
 

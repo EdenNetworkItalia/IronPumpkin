@@ -19,6 +19,7 @@ pub struct BlockMultiPlaceEvent {
     pub placed_blocks: Vec<(BlockPos, BlockStateId)>,
     /// The states that the placement replaces, in the order of `placed_blocks`
     /// (`getReplacedBlockSnapshots`).
+    #[event(native)]
     pub replaced_blocks: Vec<(BlockPos, &'static BlockState)>,
 }
 

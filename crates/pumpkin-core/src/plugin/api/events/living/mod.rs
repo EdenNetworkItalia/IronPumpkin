@@ -12,7 +12,7 @@ use pumpkin_data::{
     BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
     potion::Effect,
 };
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
@@ -63,7 +63,7 @@ pub struct DamageReductions {
 /// and the mob effects came before the event and the absorption comes after it. The container
 /// is the only holder of the damage: [`new_damage`](Self::new_damage) and
 /// [`set_new_damage`](Self::set_new_damage) read and write the damage of the container.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingDamageEventPre {
     pub entity: Arc<dyn EntityBase>,
     pub source: DamageSource,
@@ -122,7 +122,7 @@ impl LivingDamageEventPre {
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Post`, fired by
 /// `CommonHooks.onLivingDamagePost` at the end of `LivingEntity.hurtServer`, also after a damage
 /// that killed the entity.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingDamageEventPost {
     pub entity: Arc<dyn EntityBase>,
     pub source: DamageSource,
@@ -153,7 +153,7 @@ pub struct LivingDamageEventPost {
 /// [`LivingEntityUseItemEventTick`] and [`LivingEntityUseItemEventStop`].
 /// `LivingEntityUseItemEvent.Finish` is `PlayerItemConsumeEvent`, which does not reach a parent
 /// handler.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingEntityUseItemEvent;
 
 /// Fires when a living entity starts to use an item, such as a food, a bow or a shield.
@@ -162,7 +162,7 @@ pub struct LivingEntityUseItemEvent;
 /// `LivingEntity.startUsingItem`. `duration` is settable. A cancel or a negative `duration` starts
 /// no use.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 #[event_parents(LivingEntityUseItemEvent)]
 pub struct LivingEntityUseItemEventStart {
     pub entity: Arc<dyn EntityBase>,
@@ -196,7 +196,7 @@ impl LivingEntityUseItemEventStart {
 /// cancel sets them to -1. With no remaining tick the item does not tick, and the use finishes as
 /// if its time ran out.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 #[event_parents(LivingEntityUseItemEvent)]
 pub struct LivingEntityUseItemEventTick {
     pub entity: Arc<dyn EntityBase>,
@@ -229,7 +229,7 @@ impl LivingEntityUseItemEventTick {
 /// `LivingEntity.releaseUsingItem`. `duration` is the remaining use ticks. A cancel skips the
 /// release of the item, so a bow shoots nothing; the use still stops.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 #[event_parents(LivingEntityUseItemEvent)]
 pub struct LivingEntityUseItemEventStop {
     pub entity: Arc<dyn EntityBase>,
@@ -262,7 +262,7 @@ impl LivingEntityUseItemEventStop {
 /// `CommonHooks.onLivingKnockBack` in `LivingEntity.knockback`: the knockback of a damage and of a
 /// player attack. `strength`, `ratio_x` and `ratio_z` are settable. A cancel gives no knockback.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingKnockBackEvent {
     pub entity: Arc<dyn EntityBase>,
     pub strength: f32,
@@ -301,7 +301,7 @@ impl LivingKnockBackEvent {
 /// fall statistic of a player. `distance` and `damage_multiplier` are settable. A cancel deals no
 /// fall damage. The fall distance of a player comes from its client.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingFallEvent {
     pub entity: Arc<dyn EntityBase>,
     pub distance: f64,
@@ -328,7 +328,7 @@ impl LivingFallEvent {
 /// `false` deals no damage. `bubble_count` has no effect on the server, as in vanilla. Pumpkin
 /// ticks the air of players only.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingDrownEvent {
     pub entity: Arc<dyn EntityBase>,
     pub drowning: bool,
@@ -358,7 +358,7 @@ impl LivingDrownEvent {
 /// `EventHooks.getExperienceDrop` in `LivingEntity.dropExperience`. `dropped_experience` is
 /// settable. A cancel drops no experience.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingExperienceDropEvent {
     pub entity: Arc<dyn EntityBase>,
     pub attacking_player: Option<Arc<Player>>,
@@ -412,7 +412,7 @@ pub struct ItemDrop {
 ///
 /// Gap: a handler cannot change the pickup delay of a drop.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingDropsEvent {
     pub entity: Arc<dyn EntityBase>,
     pub source: DamageSource,
@@ -445,7 +445,7 @@ impl LivingDropsEvent {
 /// and `shield_damage` are settable. `original_blocked` is `false` for a damage that bypasses the
 /// shield. With `blocked` set to `false` the shield blocks nothing. `blocked_damage` is clamped
 /// to `damage`, and `shield_damage` -1 keeps the vanilla durability loss.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingShieldBlockEvent {
     pub entity: Arc<dyn EntityBase>,
     pub source: DamageSource,
@@ -486,7 +486,7 @@ impl LivingShieldBlockEvent {
 /// `CommonHooks.getProjectile` in `Player.getProjectile` and `Monster.getProjectile`.
 /// `projectile` is settable, and empty is no ammunition. A projectile that a handler sets is a
 /// copy: the server takes nothing from the inventory for it.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingGetProjectileEvent {
     pub entity: Arc<dyn EntityBase>,
     pub projectile_weapon: ItemStack,
@@ -514,7 +514,7 @@ impl LivingGetProjectileEvent {
 /// `LivingEntity.jumpFromGround`. A mob jumps in its own tick. The movement of a player comes
 /// from its client: the server fires the event when the movement packets show the jump, after
 /// the client jumped, and a handler cannot change the jump.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingEventLivingJumpEvent {
     pub entity: Arc<dyn EntityBase>,
 }
@@ -532,7 +532,7 @@ impl LivingEventLivingJumpEvent {
 /// `CommonHooks.getEntityVisibilityMultiplier` in `LivingEntity.getVisibilityPercent`.
 /// `visibility_modifier` is settable and starts at the vanilla visibility; the result is at least
 /// 0 and at most 10.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingEventLivingVisibilityEvent {
     pub entity: Arc<dyn EntityBase>,
     pub looking_entity: Option<Arc<dyn EntityBase>>,
@@ -566,7 +566,7 @@ impl LivingEventLivingVisibilityEvent {
 /// `EventHooks.onEntityDestroyBlock` in `WitherBoss.customServerAiStep` and through
 /// `CommonHooks.canEntityDestroy` in `BreakDoorGoal.canUse`. A cancel keeps the block.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingDestroyBlockEvent {
     pub entity: Arc<dyn EntityBase>,
     pub pos: BlockPos,
@@ -593,7 +593,7 @@ impl LivingDestroyBlockEvent {
 ///
 /// `NeoForge`: `LivingConversionEvent.Post`, fired by `EventHooks.onLivingConvert` in the
 /// conversion of a hoglin to a zoglin and of a piglin or a piglin brute to a zombified piglin.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingConversionEventPost {
     pub entity: Arc<dyn EntityBase>,
     pub outcome: Arc<dyn EntityBase>,
@@ -612,7 +612,7 @@ impl LivingConversionEventPost {
 /// fired in `LivingEntity.updateSynchronizedMobEffectParticles`. `visible` and `particle_color`
 /// are settable. Pumpkin sends the effect particle `minecraft:entity_effect` only, so the
 /// particle options are its ARGB colour.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EffectParticleModificationEvent {
     pub entity: Arc<dyn EntityBase>,
     pub effect: Effect,
@@ -652,7 +652,7 @@ pub enum MobEffectEventApplicableResult {
 /// `LivingEntity.addEffect`, before `MobEffectEvent.Added` (`EntityPotionEffectEvent`). `result`
 /// is settable. `effect_source` is the entity that applies the effect, `None` for a source
 /// Pumpkin does not pass, such as a command.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct MobEffectEventApplicable {
     pub entity: Arc<dyn EntityBase>,
     pub effect: Effect,
@@ -697,7 +697,7 @@ impl MobEffectEventApplicable {
 /// compares with empty slots.
 ///
 /// `from` and `to` are copies: `NeoForge` hands out the live stacks, but the event has no setter.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LivingEquipmentChangeEvent {
     pub entity: Arc<dyn EntityBase>,
     pub slot: EquipmentSlot,
@@ -744,7 +744,7 @@ impl BedSleepingProblem {
 /// and from `LivingEntity.checkBedExists` in the living tick (the problem is `OTHER_PROBLEM` when
 /// the bed is gone). `may_continue_sleeping` starts as `problem.is_none()` and is settable; when
 /// it is false after the handlers, the entity wakes up. It has no cancel.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CanContinueSleepingEvent {
     pub entity: Arc<dyn EntityBase>,
     pub problem: Option<BedSleepingProblem>,

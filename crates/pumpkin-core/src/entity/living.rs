@@ -5231,7 +5231,7 @@ impl LivingEntity {
             if damage_event.cancelled || self.is_dead_or_dying() {
                 return None;
             }
-            *container = damage_event.container;
+            *container = damage_event.damage;
             if container.new_damage().to_bits() != damage_at_start.to_bits() {
                 amount = container.new_damage();
             }

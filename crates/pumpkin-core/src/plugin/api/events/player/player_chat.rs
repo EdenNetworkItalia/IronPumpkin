@@ -19,6 +19,7 @@ pub struct PlayerChatEvent {
 
     /// The message as the player sent it. Handlers do not change it. It is empty when no handler
     /// listened as the event was created, so a server without a chat handler copies nothing.
+    #[event(native)]
     pub raw_text: String,
 
     /// The recipients of the message. If empty, the message is broadcasted to all players.

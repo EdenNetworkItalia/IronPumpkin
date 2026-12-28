@@ -230,7 +230,10 @@ fn accessor_fields_use_the_methods_of_the_event() {
         r#"struct TickEvent { first: i32, #[event(accessor = "f32")] damage: Container }"#,
     );
     assert_eq!(fields, record(&[("first", "s32"), ("damage", "f32")]));
-    assert!(conversion.contains("damage:self.damage()"), "{conversion}");
+    assert!(
+        conversion.contains("damage:self.damage().to_owned()"),
+        "{conversion}"
+    );
     assert!(
         conversion
             .contains("letdamage=data.damage;(self.first,)=(data.first,);self.set_damage(damage);"),

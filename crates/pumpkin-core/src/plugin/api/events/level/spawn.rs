@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::entity::MobCategory;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
 use crate::world::World;
@@ -19,7 +19,7 @@ use crate::world::World;
 /// spawns nothing. The biome lists of Pumpkin have no weights, so the pick is uniform, and no
 /// nether fortress list replaces the biome list.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LevelEventPotentialSpawns {
     pub world: Arc<World>,
     /// `getMobCategory`.
@@ -57,7 +57,7 @@ impl LevelEventPotentialSpawns {
 /// the spawn there, and a cancel skips the vanilla search, so the spawn that the handler set
 /// stays. Without a cancel, the vanilla search replaces the spawn X and Z.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct LevelEventCreateSpawnPosition {
     pub world: Arc<World>,
 }

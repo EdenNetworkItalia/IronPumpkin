@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_protocol::java::neoforge::{ConnectionProtocol, KnownRegistryDataMapsPayload};
 use pumpkin_util::{
     identifier::Identifier,
@@ -75,7 +75,7 @@ pub enum UpdateCause {
 /// `NeoForge`: `net.neoforged.neoforge.registries.datamaps.DataMapsUpdatedEvent`, posted by
 /// `DataMapLoader.apply` for each registry that has at least one data map file. The values are
 /// read through the data map types of `ironpumpkin-mods`.
-#[derive(Event, Debug, Clone)]
+#[derive(NeoForgeEvent, Debug, Clone)]
 pub struct DataMapsUpdatedEvent {
     registry: Identifier,
     cause: UpdateCause,

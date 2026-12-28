@@ -291,7 +291,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
             }
             Conversion::ChunkX => {
                 let (position, chunk) = match event.case.as_str() {
-                    "chunk-load" | "chunk-save" => (
+                    "chunk-save" => (
                         quote!(
                             self.chunk
                                 .try_read()
@@ -299,7 +299,7 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
                         ),
                         quote!(chunk: Arc::new(tokio::sync::RwLock::new(world::chunk(data.chunk_x, data.chunk_z)))),
                     ),
-                    "chunk-send" => (
+                    "chunk-load" | "chunk-send" => (
                         quote!((self.chunk.x, self.chunk.z)),
                         quote!(chunk: Arc::new(world::chunk(data.chunk_x, data.chunk_z))),
                     ),
@@ -326,7 +326,8 @@ pub(super) fn generate(event: &ResolvedEvent<'_>) -> Result<String, String> {
         let wire = format_ident!("{}", field.name.to_snake_case());
         let accessor = event.core.accessors.iter().any(|name| name == source);
         let value = if accessor {
-            quote!(self.#core())
+            // The getter can return a borrow, such as `&str`.
+            quote!(self.#core().to_owned())
         } else {
             quote!(self.#core)
         };

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use crate::entity::player::Player;
 
@@ -31,7 +31,7 @@ pub enum ClickAction {
 /// the event got. `NeoForge` also gives the `Slot`: here `slot` is its index in the screen
 /// handler.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ItemStackedOnOtherEvent {
     pub player: Arc<Player>,
     /// The stack on the cursor, which may be empty.

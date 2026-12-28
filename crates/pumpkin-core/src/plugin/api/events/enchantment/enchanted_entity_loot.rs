@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::Enchantment;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use crate::entity::EntityBase;
 use crate::plugin::living::DamageSource;
@@ -13,7 +13,7 @@ use crate::plugin::living::DamageSource;
 /// `LootItemRandomChanceWithEnchantedBonusCondition` when the loot context has a living entity
 /// and a damage source. `enchantment_level` is settable: the loot function or condition reads it
 /// after the event. A negative level is ignored, as `setEnchantmentLevel` throws for it.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EnchantedEntityLootEvent {
     /// The entity that drops the loot, the killed one.
     pub entity: Arc<dyn EntityBase>,

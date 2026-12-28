@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 
 use super::PlayerEvent;
 use crate::entity::{EntityBase, player::Player};
@@ -11,7 +11,7 @@ use crate::plugin::api::events::results::TriState;
 ///
 /// Fires in `ItemEntity::on_player_collision` before any check. `can_pickup` is read back:
 /// `False` stops the pickup, `True` ignores the pickup delay, `Default` lets vanilla decide.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ItemEntityPickupEventPre {
     pub player: Arc<Player>,
     pub item_entity: Arc<dyn EntityBase>,
@@ -38,7 +38,7 @@ impl PlayerEvent for ItemEntityPickupEventPre {
 /// `NeoForge` `ItemEntityPickupEvent.Post`: a player picked up some or all of an item entity.
 ///
 /// Fires in `ItemEntity::on_player_collision` after the items moved to the inventory.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ItemEntityPickupEventPost {
     pub player: Arc<Player>,
     pub item_entity: Arc<dyn EntityBase>,
@@ -76,7 +76,7 @@ impl PlayerEvent for ItemEntityPickupEventPost {
 /// Fires in `ExperienceOrbEntity::on_player_collision` when the pickup delay allows it, before
 /// the orb is taken. A cancel leaves the orb.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerXpEventPickupXp {
     pub player: Arc<Player>,
     pub orb: Arc<dyn EntityBase>,

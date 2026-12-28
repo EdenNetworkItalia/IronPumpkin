@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// `cancelled` has no effect.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct ChunkLoad {
     /// The world in which the chunk is being loaded.
     pub world: Arc<World>,
@@ -21,6 +22,7 @@ pub struct ChunkLoad {
 
     /// Whether the chunk generation made the chunk full for this load, as `ChunkEvent.Load`
     /// `isNewChunk`. It is `false` for a full chunk read from disk or kept in memory.
+    #[event(native)]
     pub is_new_chunk: bool,
 }
 

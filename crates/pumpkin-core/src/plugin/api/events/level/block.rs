@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::{BlockDirection, BlockState, fluid::Fluid, item_stack::ItemStack};
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::{EntityBase, player::Player};
@@ -18,7 +18,7 @@ use crate::world::World;
 /// A cancel keeps the block. `NeoForge` 26.3 builds the snapshot at the block below the target, so
 /// its `getPos` and `getState` name that block; here `pos` is the target.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct BlockEventEntityPlaceEvent {
     /// The entity that places the block (`getEntity`).
     pub entity: Arc<dyn EntityBase>,
@@ -77,7 +77,7 @@ pub enum CropGrowResult {
 /// head, a cactus and a chorus flower: the head gives the block that it grows into, the other two
 /// the block above them (`canCropGrow(level, above, state, true)` in `NeoForge`). `result` is
 /// settable.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CropGrowEventPre {
     pub world: Arc<World>,
     pub pos: BlockPos,
@@ -105,7 +105,7 @@ impl CropGrowEventPre {
 /// for a player or `EntityMobGriefingEvent` for another entity, and a size above 0.512. A cancel
 /// keeps the farmland.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct BlockEventFarmlandTrampleEvent {
     /// The entity that falls (`getEntity`).
     pub entity: Arc<dyn EntityBase>,
@@ -142,7 +142,7 @@ impl BlockEventFarmlandTrampleEvent {
 /// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Post`, fired by
 /// `CommonHooks.fireCropGrowPost` in `CropBlock.randomTick` after the block changed. It fires
 /// in the same blocks as [`CropGrowEventPre`].
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CropGrowEventPost {
     pub world: Arc<World>,
     pub pos: BlockPos,
@@ -176,7 +176,7 @@ impl CropGrowEventPost {
 /// the note id of `getVanillaNoteId`, from 0 to 24, and is settable: a value above 24 keeps the
 /// vanilla note. A cancel keeps the note, plays nothing and fails the use.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct NoteBlockEventChange {
     pub world: Arc<World>,
     pub pos: BlockPos,
@@ -219,7 +219,7 @@ pub enum PistonMoveType {
 /// `NeoForge`: `net.neoforged.neoforge.event.level.PistonEvent.Post`, fired by
 /// `EventHooks.onPistonMovePost` at the end of `PistonBaseBlock.triggerEvent`, after the blocks
 /// moved. `PistonEvent.Pre` is `BlockPistonExtendEvent` or `BlockPistonRetractEvent`.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PistonEventPost {
     pub world: Arc<World>,
     /// The position of the piston base.
@@ -257,7 +257,7 @@ impl PistonEventPost {
 /// is settable and starts at `vanilla_result`, the source conversion game rule of the fluid.
 /// Pumpkin checks a new source also when the fluid spreads, so the event fires more often than in
 /// vanilla.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct CreateFluidSourceEvent {
     /// The flowing fluid (`getFluid`). The WIT record does not have it.
     pub fluid: &'static Fluid,
@@ -312,7 +312,7 @@ pub const SHEARS_HARVEST: &str = "shears_harvest";
 /// settable; `None` means no change. When the last handler leaves `state`, the vanilla change
 /// applies. A cancel means no change: a fire starter places fire next to the block instead.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct BlockEventBlockToolModificationEvent {
     pub world: Arc<World>,
     pub pos: BlockPos,

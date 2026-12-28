@@ -16,14 +16,17 @@ use super::PlayerEvent;
 /// It can be cancelled to prevent the default interaction behavior.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerInteractEvent {
     /// The player who performed the interaction.
     pub player: Arc<Player>,
 
     /// The type of action the player performed.
+    #[event(writable)]
     pub action: InteractAction,
 
     /// The position of the block that was clicked, if any.
+    #[event(writable)]
     pub clicked_pos: Option<BlockPos>,
 
     /// The block face that was clicked, if any.
@@ -34,26 +37,32 @@ pub struct PlayerInteractEvent {
     pub hand: Hand,
 
     /// The block that was interacted with.
+    #[event(writable)]
     pub block: &'static Block,
 
     // IronPumpkin: the fields of `NeoForge` `PlayerInteractEvent.LeftClickBlock`,
     // `RightClickBlock` and `RightClickItem`. `hand` and `clicked_face` above are shared with them.
     /// The clicked point of a right click on a block, in world coordinates.
+    #[event(native)]
     pub hit_vector: Option<Vector3<f64>>,
 
     /// The dig action of a left click on a block.
+    #[event(native)]
     pub left_click_action: Option<LeftClickBlockAction>,
 
     /// Whether the block reacts. On a right click, `False` skips the block use and `True` runs
     /// it also for a sneaking player. At the start of a dig, `False` skips the block attack.
+    #[event(native)]
     pub use_block: TriState,
 
     /// Whether the item reacts to a right click on a block. `False` skips the item use and
     /// `True` runs it also for an empty hand. A left click ignores it, as in `NeoForge`.
+    #[event(native)]
     pub use_item: TriState,
 
     /// The result of a cancelled right click, in place of the block or item use.
     /// `Success` swings the arm for the other players, `SuccessServer` for every player.
+    #[event(native)]
     pub cancellation_result: InteractionResult,
 }
 

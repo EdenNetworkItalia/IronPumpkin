@@ -426,7 +426,8 @@ interface event {
         clicked-pos: option<block-pos>,
         /// The block face that was clicked, if any.
         clicked-face: option<block-direction>,
-        /// The hand used to perform the interaction.
+        /// The hand used to perform the interaction. A left click on a block uses the main hand,
+        /// `Hand::Right`.
         hand: hand,
         /// The block that was interacted with.
         block: string,
@@ -492,6 +493,9 @@ interface event {
     }
 
     /// Event that is triggered when a player closes an inventory.
+    ///
+    /// It fires after the inventory gave its items back and the player has its own screen open. A
+    /// handler can open another screen, which stays open.
     record inventory-close-event {
         /// The player who closed the inventory.
         player: player,
@@ -518,6 +522,9 @@ interface event {
     ///
     /// This event contains information about the player breaking the block, the block itself,
     /// the experience gained, and whether the block should drop items.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.level.block.BreakBlockEvent`, fired in
+    /// `World::break_block` before the block changes.
     record block-break-event {
         /// The world in which the block is being broken.
         target-world: %world,
@@ -527,7 +534,7 @@ interface event {
         block: string,
         /// The position of the block that is being broken.
         block-pos: block-pos,
-        /// The amount of experience gained from breaking the block.
+        /// The experience that the break drops, read back when the block drops items.
         exp: u32,
         /// A boolean indicating whether the block should drop items.
         should-drop: bool,
@@ -602,6 +609,9 @@ interface event {
     ///
     /// This event contains information about the player placing the block, the block being placed,
     /// the block being placed against, and whether the player can build.
+    ///
+    /// `NeoForge`: `BlockEvent.EntityPlaceEvent` placed by a player, fired in
+    /// `BlockRegistry::place_block` before the block changes.
     record block-place-event {
         /// The player placing the block.
         player: player,
@@ -828,6 +838,10 @@ interface event {
     /// An event that occurs when a chunk is loaded in a world.
     ///
     /// This event contains information about the world and the chunk being loaded.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.level.ChunkEvent.Load`. It fires in the world tick
+    /// after the chunk joined the loaded chunks of the world. The chunk is already loaded, so
+    /// `cancelled` has no effect.
     record chunk-load-event {
         /// The world in which the chunk is being loaded.
         target-world: %world,
@@ -860,11 +874,20 @@ interface event {
     }
 
     /// An event that occurs when an entity takes damage.
+    ///
+    /// `NeoForge`: `LivingIncomingDamageEvent`. The container is the only holder of the damage, as in
+    /// `NeoForge`: [`damage`](Self::damage) and [`set_damage`](Self::set_damage) are `getAmount` and
+    /// `setAmount`, and they read and write the damage of the container, so every handler sees the
+    /// change of the handlers before it. A handler also adds a reduction function to the container
+    /// with [`DamageContainer::add_modifier`], and sets its post attack invulnerability ticks. Only
+    /// the damage of a living entity uses the rest of the container; the other entities use the
+    /// damage.
     record entity-damage-event {
         target-world: %world,
         /// The ID of the entity taking damage.
         entity-id: s32,
-        /// The amount of damage taken.
+        /// The damage container of the hit. A handler reads it with [`container`](Self::container) and
+        /// changes it with [`container_mut`](Self::container_mut). A Wasm plugin sees the damage only.
         damage: f32,
         /// The damage type.
         damage-type: damage-type,
@@ -1272,7 +1295,8 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when TNT is primed.
+    /// An event that occurs when TNT is primed. `prime_reason` is one of the cause constants of
+    /// [`TNTPrimeEvent`].
     record tnt-prime-event {
         block-pos: block-pos,
         prime-reason: string,
@@ -1358,11 +1382,17 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a generic game event is triggered in a world.
+    /// A vanilla game event is emitted in a world.
+    ///
+    /// `NeoForge`: `VanillaGameEvent`, fired by `CommonHooks.onVanillaGameEvent` in
+    /// `ServerLevel.gameEvent`. [`World::emit_game_event_with_context`] is the one emit path, so the
+    /// event fires for every game event that the server emits. A cancel stops the vanilla
+    /// listeners, such as the vibration listeners. The event has no other setter, as in `NeoForge`: use
+    /// the getters for the key and the position.
     record generic-game-event {
-        /// The key or type of the game event.
+        /// The key or type of the game event (`getVanillaEvent`), such as `block_activate`.
         event-id: string,
-        /// The position where the game event occurred.
+        /// The position where the game event occurred (`getEventPosition`).
         pos: position,
         cancelled: bool
     }
@@ -1563,20 +1593,38 @@ interface event {
     }
 
     /// An event that occurs when an item is prepared in an anvil.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.AnvilUpdateEvent`, fired by
+    /// `CommonHooks.onAnvilUpdate` after `AnvilMenu.createResult` computed the vanilla result, when
+    /// the left input is not empty. It fires on each result update (an input click, a quick move, a
+    /// rename), after the player released the lock of its screen handler. The anvil applies
+    /// `output`, `repair_cost` and `material_cost` as the last handler left them; a cancelled event
+    /// leaves the anvil with no output and no cost. When the inputs, the name or the result changed
+    /// while the event fired, the anvil keeps its state.
     record prepare-anvil-event {
         /// The player using the anvil.
         player: player,
-        /// The name prepared in the anvil input text field.
+        /// The name in the anvil text field, empty when the client sent none: `NeoForge` gives
+        /// `null` for no name, this field cannot tell no name from an empty name. The server cannot
+        /// change it, so the anvil ignores a change.
         rename-text: string,
-        /// The repair cost in experience levels.
+        /// The level cost of the operation (`AnvilUpdateEvent#getXpCost`), the vanilla cost by default.
         repair-cost: u32
     }
 
     /// An event that occurs when items are placed into a grindstone.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.GrindstoneEvent.OnPlaceItem`, fired by
+    /// `CommonHooks.onGrindstoneChange` from `GrindstoneMenu.createResult` when an input changes,
+    /// after the player released the lock of its screen handler. A cancelled event leaves the
+    /// grindstone with no output. Otherwise an empty `output` keeps the vanilla result and
+    /// experience, and a set `output` replaces the vanilla result, with `xp` as its experience when
+    /// it is 0 or more. When the inputs or the result changed while the event fired, the grindstone
+    /// keeps its state.
     record prepare-grindstone-event {
         /// The player using the grindstone.
         player: player,
-        /// The resulting item ID prepared in the output slot.
+        /// The id of the vanilla result for the inputs, `None` when vanilla gives no result.
         result-item: option<string>
     }
 
@@ -1712,6 +1760,9 @@ interface event {
     }
 
     /// An event triggered when an item is prepared for enchanting in an enchanting table.
+    ///
+    /// It fires once for the three rows, after the clues are chosen, so a changed level keeps the
+    /// clue of the vanilla level.
     record prepare-item-enchant-event {
         /// The player preparing the enchantment.
         player: player,
@@ -1863,9 +1914,13 @@ interface event {
     }
 
     /// An event that occurs when multiple blocks are placed at once (e.g. bed, door).
+    ///
+    /// `NeoForge`: `BlockEvent.EntityMultiPlaceEvent` placed by a player, fired in
+    /// `BlockRegistry::place_block` after `BlockPlaceEvent` and before the blocks change.
     record block-multi-place-event {
         player: player,
         target-world: %world,
+        /// The blocks that the placement sets, the placed block first.
         placed-blocks: list<tuple<block-pos, u16>>,
         cancelled: bool
     }
@@ -2867,13 +2922,13 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a player's statistic is incremented.
+    /// An event that occurs when a player's statistic is incremented or set.
     record player-statistic-increment-event {
         /// The player whose statistic changed.
         player: player,
-        /// The statistic identifier name.
+        /// The statistic identifier name, `{category:?}:{stat}` of the statistic at fire time.
         statistic-id: string,
-        /// The amount incremented.
+        /// The change of the statistic: the new total minus the total before the event.
         amount: s32,
         cancelled: bool
     }
@@ -3012,6 +3067,10 @@ interface event {
     }
 
     /// An event that occurs when determining player spawn position.
+    ///
+    /// `NeoForge` `PlayerRespawnPositionEvent`: `spawn_pos`, `yaw`, `pitch`, `dimension` and
+    /// `copy_original_spawn_position` are read back. A cancel keeps the vanilla position and the
+    /// respawn point (`NeoForge` has no cancel).
     record player-spawn-location-event {
         /// The player.
         player: player,

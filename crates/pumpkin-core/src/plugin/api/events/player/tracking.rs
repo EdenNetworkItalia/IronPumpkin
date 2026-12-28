@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::{EntityBase, player::Player};
@@ -8,7 +8,7 @@ use crate::entity::{EntityBase, player::Player};
 /// `NeoForge` `PlayerEvent.StartTracking`: an entity became visible to a player.
 ///
 /// Fires in `TrackedEntity::add_pairing` after the spawn packets are queued for the player.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventStartTracking {
     pub player: Arc<Player>,
     pub target: Arc<dyn EntityBase>,
@@ -31,7 +31,7 @@ impl PlayerEvent for PlayerEventStartTracking {
 ///
 /// Fires in `TrackedEntity::remove_player`, `forget_player` and `broadcast_removed` for each
 /// player that saw the entity.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventStopTracking {
     pub player: Arc<Player>,
     pub target: Arc<dyn EntityBase>,

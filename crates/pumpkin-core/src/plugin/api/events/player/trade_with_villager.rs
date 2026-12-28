@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_protocol::java::client::play::MerchantOffer;
 
 use super::PlayerEvent;
@@ -12,7 +12,7 @@ use crate::entity::{EntityBase, player::Player};
 /// Fires for each trade of a slot click after the click released the screen-handler lock of the
 /// trade screen. The merchant counted the offer use in `complete_trade`, and `offer` is a copy
 /// made then.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct TradeWithVillagerEvent {
     pub player: Arc<Player>,
     pub offer: MerchantOffer,

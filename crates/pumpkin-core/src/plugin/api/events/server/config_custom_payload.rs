@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_protocol::java::neoforge::{ConnectionProtocol, ModdedNetworkQueryComponent};
 use pumpkin_util::{identifier::Identifier, version::JavaMinecraftVersion};
 use uuid::Uuid;
@@ -14,7 +14,7 @@ use crate::net::java::neoforge::ConnectionType;
 /// It fires after the server handled the payload itself, so the channel fields already include
 /// what this payload declared. Only blocking handlers can answer, with
 /// [`Self::send_custom_payload`].
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct ConfigCustomPayloadEvent {
     pub connection_id: u64,
     pub player_name: String,

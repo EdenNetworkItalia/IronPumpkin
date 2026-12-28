@@ -89,16 +89,16 @@ interface attributes {
     waypoint-transmit-range,
     waypoint-receive-range,
   }
-  enum modifier-operation {
-    add,
-    multiply-base,
-    multiply-total,
-  }
-  record attribute-modifier {
-    id: string,
-    amount: f64,
-    operation: modifier-operation,
-  }
+    enum modifier-operation {
+        add,
+        multiply-base,
+        multiply-total,
+    }
+    record attribute-modifier {
+        id: string,
+        amount: f64,
+        operation: modifier-operation,
+    }
 }
 
 // bedrock-packets.wit
@@ -5385,7 +5385,8 @@ interface event {
         clicked-pos: option<block-pos>,
         /// The block face that was clicked, if any.
         clicked-face: option<block-direction>,
-        /// The hand used to perform the interaction.
+        /// The hand used to perform the interaction. A left click on a block uses the main hand,
+        /// `Hand::Right`.
         hand: hand,
         /// The block that was interacted with.
         block: string,
@@ -5451,6 +5452,9 @@ interface event {
     }
 
     /// Event that is triggered when a player closes an inventory.
+    ///
+    /// It fires after the inventory gave its items back and the player has its own screen open. A
+    /// handler can open another screen, which stays open.
     record inventory-close-event {
         /// The player who closed the inventory.
         player: player,
@@ -5477,6 +5481,9 @@ interface event {
     ///
     /// This event contains information about the player breaking the block, the block itself,
     /// the experience gained, and whether the block should drop items.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.level.block.BreakBlockEvent`, fired in
+    /// `World::break_block` before the block changes.
     record block-break-event {
         /// The world in which the block is being broken.
         target-world: %world,
@@ -5486,7 +5493,7 @@ interface event {
         block: string,
         /// The position of the block that is being broken.
         block-pos: block-pos,
-        /// The amount of experience gained from breaking the block.
+        /// The experience that the break drops, read back when the block drops items.
         exp: u32,
         /// A boolean indicating whether the block should drop items.
         should-drop: bool,
@@ -5561,6 +5568,9 @@ interface event {
     ///
     /// This event contains information about the player placing the block, the block being placed,
     /// the block being placed against, and whether the player can build.
+    ///
+    /// `NeoForge`: `BlockEvent.EntityPlaceEvent` placed by a player, fired in
+    /// `BlockRegistry::place_block` before the block changes.
     record block-place-event {
         /// The player placing the block.
         player: player,
@@ -5787,6 +5797,10 @@ interface event {
     /// An event that occurs when a chunk is loaded in a world.
     ///
     /// This event contains information about the world and the chunk being loaded.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.level.ChunkEvent.Load`. It fires in the world tick
+    /// after the chunk joined the loaded chunks of the world. The chunk is already loaded, so
+    /// `cancelled` has no effect.
     record chunk-load-event {
         /// The world in which the chunk is being loaded.
         target-world: %world,
@@ -5819,11 +5833,20 @@ interface event {
     }
 
     /// An event that occurs when an entity takes damage.
+    ///
+    /// `NeoForge`: `LivingIncomingDamageEvent`. The container is the only holder of the damage, as in
+    /// `NeoForge`: [`damage`](Self::damage) and [`set_damage`](Self::set_damage) are `getAmount` and
+    /// `setAmount`, and they read and write the damage of the container, so every handler sees the
+    /// change of the handlers before it. A handler also adds a reduction function to the container
+    /// with [`DamageContainer::add_modifier`], and sets its post attack invulnerability ticks. Only
+    /// the damage of a living entity uses the rest of the container; the other entities use the
+    /// damage.
     record entity-damage-event {
         target-world: %world,
         /// The ID of the entity taking damage.
         entity-id: s32,
-        /// The amount of damage taken.
+        /// The damage container of the hit. A handler reads it with [`container`](Self::container) and
+        /// changes it with [`container_mut`](Self::container_mut). A Wasm plugin sees the damage only.
         damage: f32,
         /// The damage type.
         damage-type: damage-type,
@@ -6231,7 +6254,8 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when TNT is primed.
+    /// An event that occurs when TNT is primed. `prime_reason` is one of the cause constants of
+    /// [`TNTPrimeEvent`].
     record tnt-prime-event {
         block-pos: block-pos,
         prime-reason: string,
@@ -6317,11 +6341,17 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a generic game event is triggered in a world.
+    /// A vanilla game event is emitted in a world.
+    ///
+    /// `NeoForge`: `VanillaGameEvent`, fired by `CommonHooks.onVanillaGameEvent` in
+    /// `ServerLevel.gameEvent`. [`World::emit_game_event_with_context`] is the one emit path, so the
+    /// event fires for every game event that the server emits. A cancel stops the vanilla
+    /// listeners, such as the vibration listeners. The event has no other setter, as in `NeoForge`: use
+    /// the getters for the key and the position.
     record generic-game-event {
-        /// The key or type of the game event.
+        /// The key or type of the game event (`getVanillaEvent`), such as `block_activate`.
         event-id: string,
-        /// The position where the game event occurred.
+        /// The position where the game event occurred (`getEventPosition`).
         pos: position,
         cancelled: bool
     }
@@ -6522,20 +6552,38 @@ interface event {
     }
 
     /// An event that occurs when an item is prepared in an anvil.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.AnvilUpdateEvent`, fired by
+    /// `CommonHooks.onAnvilUpdate` after `AnvilMenu.createResult` computed the vanilla result, when
+    /// the left input is not empty. It fires on each result update (an input click, a quick move, a
+    /// rename), after the player released the lock of its screen handler. The anvil applies
+    /// `output`, `repair_cost` and `material_cost` as the last handler left them; a cancelled event
+    /// leaves the anvil with no output and no cost. When the inputs, the name or the result changed
+    /// while the event fired, the anvil keeps its state.
     record prepare-anvil-event {
         /// The player using the anvil.
         player: player,
-        /// The name prepared in the anvil input text field.
+        /// The name in the anvil text field, empty when the client sent none: `NeoForge` gives
+        /// `null` for no name, this field cannot tell no name from an empty name. The server cannot
+        /// change it, so the anvil ignores a change.
         rename-text: string,
-        /// The repair cost in experience levels.
+        /// The level cost of the operation (`AnvilUpdateEvent#getXpCost`), the vanilla cost by default.
         repair-cost: u32
     }
 
     /// An event that occurs when items are placed into a grindstone.
+    ///
+    /// `NeoForge`: `net.neoforged.neoforge.event.GrindstoneEvent.OnPlaceItem`, fired by
+    /// `CommonHooks.onGrindstoneChange` from `GrindstoneMenu.createResult` when an input changes,
+    /// after the player released the lock of its screen handler. A cancelled event leaves the
+    /// grindstone with no output. Otherwise an empty `output` keeps the vanilla result and
+    /// experience, and a set `output` replaces the vanilla result, with `xp` as its experience when
+    /// it is 0 or more. When the inputs or the result changed while the event fired, the grindstone
+    /// keeps its state.
     record prepare-grindstone-event {
         /// The player using the grindstone.
         player: player,
-        /// The resulting item ID prepared in the output slot.
+        /// The id of the vanilla result for the inputs, `None` when vanilla gives no result.
         result-item: option<string>
     }
 
@@ -6671,6 +6719,9 @@ interface event {
     }
 
     /// An event triggered when an item is prepared for enchanting in an enchanting table.
+    ///
+    /// It fires once for the three rows, after the clues are chosen, so a changed level keeps the
+    /// clue of the vanilla level.
     record prepare-item-enchant-event {
         /// The player preparing the enchantment.
         player: player,
@@ -6822,9 +6873,13 @@ interface event {
     }
 
     /// An event that occurs when multiple blocks are placed at once (e.g. bed, door).
+    ///
+    /// `NeoForge`: `BlockEvent.EntityMultiPlaceEvent` placed by a player, fired in
+    /// `BlockRegistry::place_block` after `BlockPlaceEvent` and before the blocks change.
     record block-multi-place-event {
         player: player,
         target-world: %world,
+        /// The blocks that the placement sets, the placed block first.
         placed-blocks: list<tuple<block-pos, u16>>,
         cancelled: bool
     }
@@ -7826,13 +7881,13 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a player's statistic is incremented.
+    /// An event that occurs when a player's statistic is incremented or set.
     record player-statistic-increment-event {
         /// The player whose statistic changed.
         player: player,
-        /// The statistic identifier name.
+        /// The statistic identifier name, `{category:?}:{stat}` of the statistic at fire time.
         statistic-id: string,
-        /// The amount incremented.
+        /// The change of the statistic: the new total minus the total before the event.
         amount: s32,
         cancelled: bool
     }
@@ -7971,6 +8026,10 @@ interface event {
     }
 
     /// An event that occurs when determining player spawn position.
+    ///
+    /// `NeoForge` `PlayerRespawnPositionEvent`: `spawn_pos`, `yaw`, `pitch`, `dimension` and
+    /// `copy_original_spawn_position` are read back. A cancel keeps the vanilla position and the
+    /// respawn point (`NeoForge` has no cancel).
     record player-spawn-location-event {
         /// The player.
         player: player,
@@ -10891,6 +10950,10 @@ interface java-packets {
   record config-c-code-of-conduct {
     code-of-conduct: string,
   }
+  /// Forces the client to disconnect from the server while in the "Configuration" state.
+  ///
+  /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
+  /// reason is a text component and a translatable reason keeps its key and arguments.
   record config-c-config-disconnect {
     reason: string,
   }
@@ -11808,7 +11871,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in milliseconds) it will take to reach `new_diameter`.
+    /// The time (in game ticks) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -11974,9 +12037,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
     ///
-    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
+    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
@@ -12820,6 +12883,10 @@ interface java-packets {
     config-c-config-add-resource-pack(config-c-config-add-resource-pack),
     config-c-config-clear-dialog,
     config-c-code-of-conduct(config-c-code-of-conduct),
+    /// Forces the client to disconnect from the server while in the "Configuration" state.
+    ///
+    /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
+    /// reason is a text component and a translatable reason keeps its key and arguments.
     config-c-config-disconnect(config-c-config-disconnect),
     /// Requests a cookie that was previously stored.
     config-c-cookie-request(config-c-cookie-request),
@@ -13308,6 +13375,1762 @@ interface metadata {
     ///
     /// This callback must not call host imports or perform I/O
     get-metadata: func() -> plugin-metadata;
+}
+
+// neoforge-events.wit
+/// The events that IronPumpkin fires with the names, fields, cancel and result rules of
+/// NeoForge, at fire sites where Pumpkin has no event, and more data of some Pumpkin events.
+///
+/// A handler registers by name, and `handle-event` receives the event. The host compares each
+/// type of this interface with the one of the guest, so a published record or enum never changes,
+/// also not at its end: new data gets a new record and a new function.
+///
+/// A block state is a block state id. A blocking handler writes back only the fields that its
+/// record names as settable; the host keeps the other fields.
+interface neoforge-events {
+    use context.{context};
+    use event.{event, event-priority};
+    use common.{block-pos, hand, position};
+    use item-stack.{item-stack, enchantment-value, item-attribute-modifier};
+    use enchantments.{enchantment};
+    use player.{player};
+    use text.{text-component};
+    use %world.{%world, chunk, entity, block-direction, equipment-slot};
+    use game-rules.{game-rule, game-rule-value};
+    use damage-types.{damage-type};
+    use permission.{permission-level};
+    use sounds.{sound-category};
+    use uuid.{uuid};
+
+    /// Registers a handler for the event with this name. The function that reads the data of an
+    /// event gives its name. These events have no data:
+    /// `TagsUpdatedEventServerDataLoad` and `GameShuttingDownEvent`.
+    ///
+    /// * `handler-id`: The ID that `handle-event` receives.
+    /// * `event-priority`: When this handler runs relative to others.
+    /// * `blocking`: If true, the handler can change the event.
+    ///
+    /// Returns an error for a name that the server does not know.
+    register-event: func(context: borrow<context>, handler-id: u32, name: string, event-priority: event-priority, blocking: bool) -> result<_, string>;
+
+    /// NeoForge `TriState`: allow, let vanilla decide, or refuse.
+    enum tri-state {
+        %true,
+        default,
+        %false,
+    }
+
+    /// Vanilla `InteractionResult`.
+    enum interaction-result {
+        /// The action ran, and the other players see the arm swing.
+        success,
+        /// The action ran, and every player sees the arm swing.
+        success-server,
+        /// The action ran, without a swing.
+        consume,
+        fail,
+        pass,
+        /// The block use goes on as with an empty hand.
+        try-with-empty-hand,
+    }
+
+    /// NeoForge `PlayerInteractEvent.LeftClickBlock.Action`: the dig action of a left click.
+    enum left-click-block-action {
+        start,
+        stop,
+        abort,
+    }
+
+    /// NeoForge `UseItemOnBlockEvent.UsePhase`.
+    enum use-phase {
+        /// The item use before the block use. Pumpkin items have none.
+        item-before-block,
+        block,
+        /// The item use on the block, which also places a block item.
+        item-after-block,
+    }
+
+    /// NeoForge `PistonEvent.PistonMoveType`.
+    enum piston-move-type {
+        extend,
+        retract,
+    }
+
+    /// Vanilla `MobCategory`.
+    enum mob-category {
+        monster,
+        creature,
+        ambient,
+        axolotls,
+        underground-water-creature,
+        water-creature,
+        water-ambient,
+        misc,
+    }
+
+    /// A mob that the natural spawner may spawn. The biome lists of Pumpkin have no weights.
+    record spawner-data {
+        /// The namespaced entity type, such as `minecraft:zombie`.
+        entity-type: string,
+        min-count: s32,
+        max-count: s32,
+        /// The weight of the entry in the weighted pick of a spawn; at least 1.
+        weight: s32,
+    }
+
+    /// NeoForge `UseItemOnBlockEvent`: one phase of a right click on a block, after the
+    /// player interact event with the action right click block. Settable: `cancellation-result`.
+    /// A cancel skips the phase and gives `cancellation-result` in place of its result.
+    record use-item-on-block-event-data {
+        player: player,
+        hand: hand,
+        /// A copy of the stack in `hand` at the start of the phase.
+        item: item-stack,
+        block-pos: block-pos,
+        face: block-direction,
+        /// The clicked point, in world coordinates.
+        hit-vector: position,
+        phase: use-phase,
+        cancellation-result: interaction-result,
+        cancelled: bool,
+    }
+
+    /// NeoForge `BlockEvent.EntityPlaceEvent` for an entity that is not a player, before the
+    /// block changes. A cancel keeps the block.
+    record block-event-entity-place-event-data {
+        entity: entity,
+        target-world: %world,
+        block-pos: block-pos,
+        placed-state-id: u16,
+        replaced-state-id: u16,
+        /// The state of the block below `block-pos`.
+        placed-against-state-id: u16,
+        cancelled: bool,
+    }
+
+    /// NeoForge `BlockEvent.BlockToolModificationEvent`: a fire starter or shears change a
+    /// block. Settable: `final-state-id`, where `none` is no change and `state-id` keeps the
+    /// vanilla change. A cancel is no change.
+    record block-event-block-tool-modification-event-data {
+        target-world: %world,
+        block-pos: block-pos,
+        /// `none` for a dispenser.
+        player: option<player>,
+        held-item: item-stack,
+        /// The NeoForge `ItemAbility`, such as `firestarter_light` or `shears_trim`.
+        item-ability: string,
+        simulated: bool,
+        state-id: u16,
+        final-state-id: option<u16>,
+        cancelled: bool,
+    }
+
+    /// NeoForge `CropGrowEvent.Post`: a crop grew one age in its random tick.
+    record crop-grow-event-post-data {
+        target-world: %world,
+        block-pos: block-pos,
+        original-state-id: u16,
+        state-id: u16,
+    }
+
+    /// NeoForge `CreateFluidSourceEvent`: a fluid source counts toward a new source next to it.
+    /// Settable: `can-convert`.
+    record create-fluid-source-event-data {
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        vanilla-result: bool,
+        can-convert: bool,
+    }
+
+    /// NeoForge `NoteBlockEvent.Change`: a player tunes a note block. Settable: `note`, the note
+    /// id from 0 to 24; a value above 24 keeps the vanilla note. A cancel keeps the note.
+    record note-block-event-change-data {
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        old-note: u8,
+        note: u8,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PistonEvent.Post`: a piston moved its blocks.
+    record piston-event-post-data {
+        target-world: %world,
+        /// The position of the piston base.
+        block-pos: block-pos,
+        /// The state of the piston base after the move.
+        state-id: u16,
+        direction: block-direction,
+        move-type: piston-move-type,
+    }
+
+    /// NeoForge `ExplosionEvent.Detonate`: an explosion has its blocks and entities and has
+    /// changed nothing yet. Settable: `affected-blocks` and `affected-entities`; the explosion
+    /// changes and damages only what the last handler left.
+    record explosion-event-detonate-data {
+        target-world: %world,
+        center: position,
+        power: f32,
+        affected-blocks: list<block-pos>,
+        affected-entities: list<entity>,
+    }
+
+    /// NeoForge `ExplosionKnockbackEvent`: an explosion pushes an entity. Settable: `knockback`.
+    record explosion-knockback-event-data {
+        target-world: %world,
+        center: position,
+        power: f32,
+        entity: entity,
+        knockback: position,
+        affected-blocks: list<block-pos>,
+    }
+
+    /// NeoForge `ChunkWatchEvent.UnWatch`: a player stops watching a chunk.
+    record chunk-watch-event-un-watch-data {
+        player: player,
+        target-world: %world,
+        chunk-x: s32,
+        chunk-z: s32,
+    }
+
+    /// NeoForge `GameRuleChangedEvent`: a game rule changed. `target-world` is the world whose
+    /// rule changed; it is none for a rule of the server (the `/gamerule` command).
+    record game-rule-changed-event-data {
+        rule: game-rule,
+        value: game-rule-value,
+        target-world: option<%world>,
+    }
+
+    /// NeoForge `LevelEvent.PotentialSpawns`: the natural spawner reads the mobs that may spawn at
+    /// a position. Settable: `spawns`; an entry with an unknown entity type is dropped. A cancel
+    /// spawns nothing.
+    record level-event-potential-spawns-data {
+        target-world: %world,
+        category: mob-category,
+        block-pos: block-pos,
+        spawns: list<spawner-data>,
+        cancelled: bool,
+    }
+
+    /// Why a mob spawns: vanilla `EntitySpawnReason`.
+    enum entity-spawn-reason {
+        natural,
+        chunk-generation,
+        spawner,
+        structure,
+        breeding,
+        mob-summoned,
+        jockey,
+        event,
+        conversion,
+        reinforcement,
+        triggered,
+        bucket,
+        spawn-item-use,
+        command,
+        dispenser,
+        patrol,
+        trial-spawner,
+        load,
+        dimension-travel,
+    }
+
+    /// The result of a spawn check: pass, let the server decide, or fail.
+    enum mob-spawn-result {
+        succeed,
+        default,
+        fail,
+    }
+
+    /// NeoForge `MobDespawnEvent.Result`: despawn now, let the server decide, or stay.
+    enum mob-despawn-result {
+        allow,
+        default,
+        deny,
+    }
+
+    /// A block that a projectile hit.
+    record projectile-block-hit {
+        block-pos: block-pos,
+        face: block-direction,
+        /// The point of the hit.
+        location: position,
+    }
+
+    /// An entity that a projectile hit.
+    record projectile-entity-hit {
+        entity: entity,
+        /// The point of the hit.
+        location: position,
+    }
+
+    /// What a projectile hit (vanilla `HitResult`).
+    variant projectile-hit {
+        block(projectile-block-hit),
+        entity(projectile-entity-hit),
+    }
+
+    /// NeoForge `EntityLeaveLevelEvent`: an entity left its world.
+    record entity-leave-level-event-data {
+        entity: entity,
+        target-world: %world,
+    }
+
+    /// NeoForge `EntityMobGriefingEvent`: an entity checks the `mobGriefing` game rule.
+    /// Settable: `can-grief`.
+    record entity-mob-griefing-event-data {
+        entity: entity,
+        mob-griefing-enabled: bool,
+        can-grief: bool,
+    }
+
+    /// NeoForge `EntityStruckByLightningEvent`: a bolt is about to strike an entity. A cancel
+    /// spares the entity.
+    record entity-struck-by-lightning-event-data {
+        entity: entity,
+        lightning: entity,
+        cancelled: bool,
+    }
+
+    /// NeoForge `EntityTeleportEvent.SpreadPlayersCommand`: `/spreadplayers` is about to move an
+    /// entity. Settable: `target`. A cancel leaves the entity where it is.
+    record entity-teleport-event-spread-players-command-data {
+        entity: entity,
+        target-world: %world,
+        target: position,
+        cancelled: bool,
+    }
+
+    /// NeoForge `ProjectileImpactEvent`: a projectile hits a block or an entity. A cancel skips
+    /// the hit, and the projectile flies on.
+    record projectile-impact-event-data {
+        projectile: entity,
+        ray: projectile-hit,
+        cancelled: bool,
+    }
+
+    /// NeoForge `EndermanAngerEvent`: a player stares at an enderman. A cancel makes the stare
+    /// not count.
+    record enderman-anger-event-data {
+        entity: entity,
+        player: player,
+        cancelled: bool,
+    }
+
+    /// NeoForge `MobDespawnEvent`: a mob checks whether it despawns. Settable: `result`.
+    record mob-despawn-event-data {
+        entity: entity,
+        target-world: %world,
+        position: position,
+        %result: mob-despawn-result,
+    }
+
+    /// NeoForge `MobSpawnEvent.PositionCheck`: the spawner checks the position of a created mob.
+    /// Settable: `result`.
+    record mob-spawn-event-position-check-data {
+        entity: entity,
+        target-world: %world,
+        position: position,
+        spawn-type: entity-spawn-reason,
+        /// The position of the mob spawner block, for a mob spawner.
+        spawner: option<block-pos>,
+        %result: mob-spawn-result,
+    }
+
+    /// NeoForge `MobSpawnEvent.SpawnPlacementCheck`: the spawn rules of an entity type decide
+    /// whether it may spawn at a position. Settable: `result`.
+    record mob-spawn-event-spawn-placement-check-data {
+        /// The namespaced entity type, such as `minecraft:zombie`.
+        entity-type: string,
+        target-world: %world,
+        spawn-type: entity-spawn-reason,
+        block-pos: block-pos,
+        /// The result of the spawn rules.
+        default-result: bool,
+        %result: mob-spawn-result,
+    }
+
+    /// NeoForge `MobSplitEvent`: a dead slime or magma cube splits. Settable: `children`, where
+    /// the host keeps only the children of the event, in the order of the list. A cancel spawns
+    /// no child.
+    record mob-split-event-data {
+        parent: entity,
+        children: list<entity>,
+        cancelled: bool,
+    }
+
+    /// NeoForge `SpawnClusterSizeEvent`: the natural spawner reads how many mobs of one pack may
+    /// spawn in a chunk. Settable: `size`.
+    record spawn-cluster-size-event-data {
+        entity: entity,
+        size: s32,
+    }
+
+    /// NeoForge `EntityInvulnerabilityCheckEvent`: an entity checks whether a damage can hurt it.
+    /// Settable: `invulnerable`.
+    record entity-invulnerability-check-event-data {
+        entity: entity,
+        damage-type: damage-type,
+        /// The entity that caused the damage.
+        attacker: option<entity>,
+        original-invulnerable: bool,
+        invulnerable: bool,
+    }
+
+    /// NeoForge `EntityTickEvent.Pre`: an entity that is not a player is about to tick. A cancel
+    /// skips the tick and the post event.
+    record entity-tick-event-pre-data {
+        entity: entity,
+        cancelled: bool,
+    }
+
+    /// NeoForge `EntityTickEvent.Post`: an entity that is not a player ticked.
+    record entity-tick-event-post-data {
+        entity: entity,
+    }
+
+    /// NeoForge `PlayerTickEvent.Pre`: the start of the tick of a player.
+    record player-tick-event-pre-data {
+        player: player,
+    }
+
+    /// NeoForge `PlayerTickEvent.Post`: the end of the tick of a player.
+    record player-tick-event-post-data {
+        player: player,
+    }
+
+    // The living entity events (`event.entity.living`). The entity of a record is the living
+    // entity, a player included.
+
+    /// NeoForge `DamageSource`.
+    record damage-source {
+        damage-type: damage-type,
+        /// The entity that dealt the damage, such as an arrow.
+        direct-entity: option<entity>,
+        /// The entity responsible for the damage, such as the shooter of the arrow.
+        causing-entity: option<entity>,
+        /// The position that the damage comes from, for a damage without an entity.
+        source-position: option<position>,
+    }
+
+    /// NeoForge `DamageContainer.Reduction`. `magic` holds the enchantments and the mob effects,
+    /// which Pumpkin computes in one step.
+    record damage-reductions {
+        invulnerability: f32,
+        armor: f32,
+        magic: f32,
+        absorption: f32,
+        /// The damage that the entity resists by its own kind, such as a witch.
+        innate-resistance: f32,
+    }
+
+    /// An effect of a living entity, by its namespaced id such as `minecraft:speed`.
+    record mob-effect-data {
+        effect-id: string,
+        duration: s32,
+        amplifier: u8,
+        ambient: bool,
+        show-particles: bool,
+        show-icon: bool,
+    }
+
+    /// NeoForge `MobEffectEvent.Applicable.Result`.
+    enum mob-effect-event-applicable-result {
+        apply,
+        default,
+        do-not-apply,
+    }
+
+    /// NeoForge `LivingDamageEvent.Pre`: a damage is about to change the health, after the
+    /// armor, the effects and the hurt cooldown. Settable: `new-damage`.
+    record living-damage-event-pre-data {
+        entity: entity,
+        source: damage-source,
+        original-damage: f32,
+        new-damage: f32,
+    }
+
+    /// NeoForge `LivingDamageEvent.Post`: a damage changed the health.
+    record living-damage-event-post-data {
+        entity: entity,
+        source: damage-source,
+        original-damage: f32,
+        inflicted-damage: f32,
+        health-damage: f32,
+        blocked-damage: f32,
+        shield-damage: f32,
+        post-attack-invulnerability-ticks: s32,
+        should-cause-side-effects: bool,
+        reductions: damage-reductions,
+    }
+
+    /// NeoForge `LivingEntityUseItemEvent.Start`: an item use starts. Settable: `duration`. A
+    /// cancel or a negative duration starts no use.
+    record living-entity-use-item-event-start-data {
+        entity: entity,
+        item: item-stack,
+        hand: hand,
+        duration: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingEntityUseItemEvent.Tick`: a tick of an item use. Settable: `duration`, the
+    /// remaining ticks. A cancel sets them to -1; with no remaining tick the use finishes.
+    record living-entity-use-item-event-tick-data {
+        entity: entity,
+        item: item-stack,
+        hand: hand,
+        duration: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingEntityUseItemEvent.Stop`: a player releases the item it uses. A cancel
+    /// skips the release of the item.
+    record living-entity-use-item-event-stop-data {
+        entity: entity,
+        item: item-stack,
+        hand: hand,
+        duration: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingKnockBackEvent`: a knockback before the knockback resistance. Settable:
+    /// `strength`, `ratio-x` and `ratio-z`. A cancel gives no knockback.
+    record living-knock-back-event-data {
+        entity: entity,
+        strength: f32,
+        ratio-x: f64,
+        ratio-z: f64,
+        original-strength: f32,
+        original-ratio-x: f64,
+        original-ratio-z: f64,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingFallEvent`: a fall that may deal damage. Settable: `distance` and
+    /// `damage-multiplier`. A cancel deals no fall damage.
+    record living-fall-event-data {
+        entity: entity,
+        distance: f64,
+        damage-multiplier: f32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingDrownEvent`: a player out of air under water. Settable: `drowning`,
+    /// `damage-amount` and `bubble-count`. A cancel deals no damage.
+    record living-drown-event-data {
+        entity: entity,
+        drowning: bool,
+        damage-amount: f32,
+        bubble-count: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingExperienceDropEvent`: a killed entity drops experience. Settable:
+    /// `dropped-experience`. A cancel drops none.
+    record living-experience-drop-event-data {
+        entity: entity,
+        attacking-player: option<player>,
+        original-experience: s32,
+        dropped-experience: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingShieldBlockEvent`: a damage to an entity that uses a shield. Settable:
+    /// `blocked-damage`, `shield-damage` (-1 keeps the vanilla durability loss) and `blocked`.
+    record living-shield-block-event-data {
+        entity: entity,
+        source: damage-source,
+        damage: f32,
+        original-blocked-damage: f32,
+        blocked-damage: f32,
+        shield-damage: s32,
+        original-blocked: bool,
+        blocked: bool,
+    }
+
+    /// NeoForge `LivingGetProjectileEvent`: the ammunition of a bow or a crossbow. Settable:
+    /// `projectile`; the server takes nothing from the inventory for a changed projectile.
+    record living-get-projectile-event-data {
+        entity: entity,
+        projectile-weapon: item-stack,
+        projectile: item-stack,
+    }
+
+    /// NeoForge `LivingEvent.LivingJumpEvent`: an entity jumped from the ground.
+    record living-event-living-jump-event-data {
+        entity: entity,
+    }
+
+    /// NeoForge `LivingEvent.LivingVisibilityEvent`: a mob reads the visibility of an entity.
+    /// Settable: `visibility-modifier`.
+    record living-event-living-visibility-event-data {
+        entity: entity,
+        looking-entity: option<entity>,
+        visibility-modifier: f64,
+    }
+
+    /// NeoForge `LivingDestroyBlockEvent`: an entity is about to destroy a block. A cancel keeps
+    /// the block.
+    record living-destroy-block-event-data {
+        entity: entity,
+        block-pos: block-pos,
+        state-id: u16,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LivingConversionEvent.Post`: a mob converted to `outcome`.
+    record living-conversion-event-post-data {
+        entity: entity,
+        outcome: entity,
+    }
+
+    /// NeoForge `EffectParticleModificationEvent`: the particle of an effect. Settable:
+    /// `particle-color`, the ARGB colour of `minecraft:entity_effect`, and `visible`.
+    record effect-particle-modification-event-data {
+        entity: entity,
+        effect: mob-effect-data,
+        original-particle-color: s32,
+        particle-color: s32,
+        visible: bool,
+    }
+
+    /// NeoForge `MobEffectEvent.Applicable`: an effect is about to apply. Settable: `result`.
+    record mob-effect-event-applicable-data {
+        entity: entity,
+        effect: mob-effect-data,
+        effect-source: option<entity>,
+        %result: mob-effect-event-applicable-result,
+    }
+
+    // The player events (`event.entity.player`) and the container and level events that only
+    // native mods saw before.
+
+    /// NeoForge `AnvilCraftEvent.Pre`: a player takes the result of an anvil, before the cost is
+    /// paid. Settable: `new-left` and `new-right`. The inputs and the output are in no slot while
+    /// the handlers run, and the player gets the output after them. A cancel skips the end of the
+    /// take: no levels, no damage of the anvil and no Post. The inputs are used up then, unless a
+    /// handler puts stacks back with `new-left` and `new-right`. In NeoForge the inputs stay in the
+    /// anvil after a cancel. The original inputs together with the output are a copy. When the
+    /// player leaves the server during the event and no handler cancels, the take is undone: the
+    /// inputs fall to the ground, with no output, no levels and no Post.
+    record anvil-craft-event-pre-data {
+        player: player,
+        left: item-stack,
+        right: item-stack,
+        output: item-stack,
+        /// The stack that goes into the left slot after a cancel, empty by default.
+        new-left: item-stack,
+        /// The stack that goes into the right slot after a cancel, empty by default.
+        new-right: item-stack,
+        cancelled: bool,
+    }
+
+    /// NeoForge `AnvilCraftEvent.Post`: a player took the result of an anvil. `left` and `right`
+    /// are the inputs before the take.
+    record anvil-craft-event-post-data {
+        player: player,
+        left: item-stack,
+        right: item-stack,
+        output: item-stack,
+    }
+
+    /// NeoForge `ArrowNockEvent`: a player starts to draw a bow. Settable: `action`. A cancel, or
+    /// a set `action`, stops the draw.
+    record arrow-nock-event-data {
+        player: player,
+        bow: item-stack,
+        hand: hand,
+        target-world: %world,
+        /// Whether the player has an arrow, or needs none.
+        has-ammo: bool,
+        action: option<interaction-result>,
+        cancelled: bool,
+    }
+
+    /// NeoForge `ArrowLooseEvent`: a player releases a drawn bow. Settable: `charge`, the ticks
+    /// the bow was drawn. A cancel shoots nothing.
+    record arrow-loose-event-data {
+        player: player,
+        bow: item-stack,
+        target-world: %world,
+        has-ammo: bool,
+        charge: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `CriticalHitEvent`: decides whether a player attack is a critical hit. Settable:
+    /// `damage-multiplier` (a negative value counts as 0), `critical-hit` and `disable-sweep`.
+    record critical-hit-event-data {
+        player: player,
+        target: entity,
+        /// 1.5 for a vanilla critical hit, 1.0 otherwise.
+        vanilla-multiplier: f32,
+        vanilla-critical: bool,
+        damage-multiplier: f32,
+        critical-hit: bool,
+        /// Whether a critical hit stops the sweep.
+        disable-sweep: bool,
+    }
+
+    /// NeoForge `SweepAttackEvent`: decides whether a player attack sweeps. Settable: `sweeping`,
+    /// also on a cancel.
+    record sweep-attack-event-data {
+        player: player,
+        target: entity,
+        vanilla-sweep: bool,
+        sweeping: bool,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PlayerEvent.BreakSpeed`: the mining speed of a player on a block, on every mining
+    /// step. Settable: `new-speed`. A cancel makes the block unbreakable for this step.
+    record player-event-break-speed-data {
+        player: player,
+        state-id: u16,
+        original-speed: f32,
+        new-speed: f32,
+        block-pos: option<block-pos>,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PlayerEvent.HarvestCheck`: whether a player gets the drops of a block. Settable:
+    /// `can-harvest`.
+    record player-event-harvest-check-data {
+        player: player,
+        state-id: u16,
+        block-pos: block-pos,
+        can-harvest: bool,
+    }
+
+    /// NeoForge `PlayerEvent.NameFormat`: the display name of a player. Settable: `display-name`.
+    record player-event-name-format-data {
+        player: player,
+        username: text-component,
+        display-name: text-component,
+    }
+
+    /// NeoForge `PlayerEvent.TabListNameFormat`: the name of a player in the tab list. Settable:
+    /// `display-name`, where `none` shows the player name.
+    record player-event-tab-list-name-format-data {
+        player: player,
+        display-name: option<text-component>,
+    }
+
+    /// NeoForge `PlayerEvent.StartTracking`: an entity became visible to a player.
+    record player-event-start-tracking-data {
+        player: player,
+        target: entity,
+    }
+
+    /// NeoForge `PlayerEvent.StopTracking`: an entity is no longer visible to a player.
+    record player-event-stop-tracking-data {
+        player: player,
+        target: entity,
+    }
+
+    /// NeoForge `PlayerEvent.LoadFromFile`: the server loaded the data of a joining player.
+    record player-event-load-from-file-data {
+        player: player,
+        /// The directory of the player data files.
+        player-directory: string,
+        player-uuid: string,
+    }
+
+    /// NeoForge `PlayerEvent.SaveToFile`: the server saves the data of a player.
+    record player-event-save-to-file-data {
+        player: player,
+        /// The directory of the player data files.
+        player-directory: string,
+        player-uuid: string,
+    }
+
+    /// NeoForge `PlayerFlyableFallEvent`: a player that may fly lands and takes no fall damage.
+    record player-flyable-fall-event-data {
+        player: player,
+        distance: f32,
+        multiplier: f32,
+    }
+
+    /// NeoForge `PlayerXpEvent.PickupXp`: a player picks up an experience orb. A cancel leaves the
+    /// orb.
+    record player-xp-event-pickup-xp-data {
+        player: player,
+        orb: entity,
+        /// The experience of the orb.
+        amount: u32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `ItemEntityPickupEvent.Pre`: a player touches an item entity. Settable:
+    /// `can-pickup`: `false` stops the pickup, `true` ignores the pickup delay, `default` lets
+    /// the server decide.
+    record item-entity-pickup-event-pre-data {
+        player: player,
+        item-entity: entity,
+        can-pickup: tri-state,
+    }
+
+    /// NeoForge `ItemEntityPickupEvent.Post`: a player picked up some or all of an item entity.
+    record item-entity-pickup-event-post-data {
+        player: player,
+        item-entity: entity,
+        /// The stack of the item entity before the pickup.
+        original-stack: item-stack,
+        /// The stack left in the item entity, empty when the player took all of it.
+        current-stack: item-stack,
+    }
+
+    /// NeoForge `PlayerSwitchHotbarSlotEvent.Post`: a player selected another hotbar slot.
+    record player-switch-hotbar-slot-event-post-data {
+        player: player,
+        old-slot-index: u8,
+        new-slot-index: u8,
+    }
+
+    /// A trade of a villager or a wandering trader (vanilla `MerchantOffer`).
+    record merchant-offer {
+        base-cost-a: item-stack,
+        cost-b: option<item-stack>,
+        output: item-stack,
+        reward-exp: bool,
+        uses: s32,
+        max-uses: s32,
+        xp: s32,
+        special-price: s32,
+        price-multiplier: f32,
+        demand: s32,
+    }
+
+    /// NeoForge `TradeWithVillagerEvent`: a player completed a trade with a villager or a
+    /// wandering trader. `offer` is a copy made when the merchant counted the use.
+    record trade-with-villager-event-data {
+        player: player,
+        offer: merchant-offer,
+        villager: entity,
+    }
+
+    /// Vanilla `ChatVisiblity`.
+    enum chat-mode {
+        enabled,
+        commands-only,
+        hidden,
+    }
+
+    /// Vanilla `ParticleStatus`.
+    enum particle-status {
+        all,
+        decreased,
+        minimal,
+    }
+
+    /// The client settings of a player (vanilla `ClientInformation`).
+    record client-information {
+        locale: string,
+        view-distance: u8,
+        chat-mode: chat-mode,
+        chat-colors: bool,
+        /// The shown skin parts, one bit per part.
+        skin-parts: u8,
+        main-hand: hand,
+        text-filtering: bool,
+        server-listing: bool,
+        particle-status: particle-status,
+    }
+
+    /// NeoForge `ClientInformationUpdatedEvent`: a player in play sent its client settings, also
+    /// when nothing changed.
+    record client-information-updated-event-data {
+        player: player,
+        old-information: client-information,
+        updated-information: client-information,
+    }
+
+    /// NeoForge `PotionBrewEvent.Post`: a brewing stand brewed. Settable: `stacks`, the three
+    /// bottles, the ingredient and the fuel; the host takes back the stack at each index and keeps
+    /// its own stack for a missing entry. The stand takes changed stacks only when its inventory
+    /// did not change while the event fired.
+    record potion-brew-event-post-data {
+        block-pos: block-pos,
+        stacks: list<item-stack>,
+    }
+
+    /// NeoForge `PlayerEnchantItemEvent`: an enchanting table applied enchantments to an item.
+    /// The host takes back `enchanted-item`; the table takes it only when its slot did not change
+    /// while the event fired. The levels and the lapis lazuli are paid before the event.
+    record player-enchant-item-event-data {
+        player: player,
+        enchanted-item: item-stack,
+        enchantments: list<enchantment-value>,
+    }
+
+    /// NeoForge `GrindstoneEvent.OnTakeItem`: a player takes the result of a grindstone.
+    /// Settable: `xp`, `new-top` and `new-bottom`. The inputs and the result are in no slot while
+    /// the handlers run, and the player gets the result after them. A cancel gives no experience.
+    /// The inputs are used up with or without a cancel, unless a handler puts stacks back with
+    /// `new-top` and `new-bottom`. In NeoForge the inputs stay in the grindstone after a cancel.
+    /// The original inputs together with the result are a copy.
+    record grindstone-event-on-take-item-data {
+        player: player,
+        /// The zero position when the player has no open container.
+        block-pos: block-pos,
+        top: item-stack,
+        bottom: item-stack,
+        xp: s32,
+        /// The item of the top input slot after the take.
+        new-top: item-stack,
+        /// The item of the bottom input slot after the take.
+        new-bottom: item-stack,
+        cancelled: bool,
+    }
+
+    /// NeoForge `LevelTickEvent.Pre`: a world is about to tick, once per world and tick.
+    record level-tick-event-pre-data {
+        target-world: %world,
+        /// Whether the tick has time left before its deadline.
+        has-time: bool,
+    }
+
+    /// NeoForge `LevelTickEvent.Post`: a world ticked.
+    record level-tick-event-post-data {
+        target-world: %world,
+        has-time: bool,
+    }
+
+    /// NeoForge `CommandEvent`: a command is about to run, after the leading slash is removed
+    /// and before the parse. Settable: `command`, which replaces the parse result with the parse
+    /// of the new command, and `exception`. A cancel stops the command. With an `exception`, a
+    /// cancel also sends the message to the sender as a failure.
+    record command-event-data {
+        /// The player who sends the command, or none for the console, a command block and the
+        /// other senders.
+        player: option<player>,
+        /// The name of the sender.
+        sender-name: string,
+        command: string,
+        exception: option<string>,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PermissionsChangedEvent`: an online player is opped or deopped, before the op
+    /// list changes. A cancel keeps the old level.
+    record permissions-changed-event-data {
+        player: player,
+        new-level: permission-level,
+        /// The level in the op list before the change. For the permission level call of a plugin
+        /// (`set-permission-level`), which leaves the op list alone, it is the level that the
+        /// player has now.
+        old-level: permission-level,
+        cancelled: bool,
+    }
+
+    /// NeoForge `OnDatapackSyncEvent`: the server sends data pack content to one player (a join)
+    /// or to all players (a reload), before it sends the tags and the data maps.
+    record on-datapack-sync-event-data {
+        /// The joining player, or none when the event syncs all players.
+        player: option<player>,
+    }
+
+    /// NeoForge `LootTableLoadEvent`: a loot table of a data pack loaded. Settable: `cancelled`,
+    /// which loads an empty table. A Wasm plugin cannot replace the table.
+    record loot-table-load-event-data {
+        /// The id of the table, such as `mymod:blocks/ruby_ore`.
+        name: string,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PlayLevelSoundEvent.AtPosition`: a world plays a sound at a position, before it
+    /// sends the packet. Settable: `sound`, `source`, `new-volume`, `new-pitch` and `cancelled`.
+    /// A cancel, or a `sound` of none, sends nothing.
+    record play-level-sound-event-at-position-data {
+        target-world: %world,
+        position: position,
+        /// The name of the sound event, such as `minecraft:entity.arrow.shoot` or
+        /// `mymod:zap`, or none for no sound. A name that no registry knows plays as a direct
+        /// event with the default range.
+        sound: option<string>,
+        source: sound-category,
+        original-volume: f32,
+        original-pitch: f32,
+        new-volume: f32,
+        new-pitch: f32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `PlayLevelSoundEvent.AtEntity`: a world plays a sound that follows an entity,
+    /// before it sends the packet. The settable fields are those of
+    /// `play-level-sound-event-at-position-data`.
+    record play-level-sound-event-at-entity-data {
+        entity: entity,
+        target-world: %world,
+        sound: option<string>,
+        source: sound-category,
+        original-volume: f32,
+        original-pitch: f32,
+        new-volume: f32,
+        new-pitch: f32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `ClickAction`: the primary click is a left click and the secondary click is a
+    /// right click with the default key mapping.
+    enum click-action {
+        primary,
+        secondary,
+    }
+
+    /// NeoForge `ItemAttributeModifierEvent`: the server reads the attribute modifiers of an item
+    /// stack. Settable: `modifiers`, the list that the reader sees. The host matches an entry to
+    /// a default modifier by attribute and id and keeps the display of the default modifier; a new
+    /// entry has the default display.
+    record item-attribute-modifier-event-data {
+        item: item-stack,
+        default-modifiers: list<item-attribute-modifier>,
+        modifiers: list<item-attribute-modifier>,
+    }
+
+    /// NeoForge `ItemStackedOnOtherEvent`: a player clicks a slot with a carried item, before the
+    /// item overrides of the click. Settable: `carried-item`, `stacked-on-item`, `cancelled` and
+    /// `cancellation-result`. A cancel with the result `true` ends the click; with `false`, the
+    /// click runs without the item overrides. The click takes a changed stack only when the
+    /// cursor and the slot still hold the stacks that the event got.
+    record item-stacked-on-other-event-data {
+        player: player,
+        carried-item: item-stack,
+        stacked-on-item: item-stack,
+        /// The index of the clicked slot in the screen handler of the player.
+        slot: u32,
+        click-action: click-action,
+        cancelled: bool,
+        cancellation-result: bool,
+    }
+
+    /// NeoForge `GetEnchantmentLevelEvent`: the server asks for the gameplay enchantment levels
+    /// of an item stack. Settable: `enchantments`, the levels that the caller sees; a level of 0
+    /// removes the enchantment and a level above 255 becomes 255. For a lookup of one enchantment
+    /// (`target-enchant` is set), `enchantments` holds that enchantment at its level, or nothing.
+    record get-enchantment-level-event-data {
+        item: item-stack,
+        enchantments: list<enchantment-value>,
+        /// The enchantment that the lookup asks for, or none for all of them.
+        target-enchant: option<enchantment>,
+    }
+
+    /// NeoForge `EnchantedBlockLootEvent`: the loot of a block asks for an enchantment level of
+    /// the tool. Settable: `enchantment-level`; a negative level is ignored.
+    record enchanted-block-loot-event-data {
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        tool: item-stack,
+        enchantment: enchantment,
+        enchantment-level: s32,
+    }
+
+    /// NeoForge `EnchantedEntityLootEvent`: the loot of a killed entity asks for an enchantment
+    /// level. Settable: `enchantment-level`; a negative level is ignored.
+    record enchanted-entity-loot-event-data {
+        entity: entity,
+        damage-source: damage-source,
+        enchantment: enchantment,
+        enchantment-level: s32,
+    }
+
+    /// NeoForge `PlayerBrewedPotionEvent`: a player took a potion out of a brewing stand. It has
+    /// no settable field: `stack` is a copy.
+    record player-brewed-potion-event-data {
+        player: player,
+        stack: item-stack,
+    }
+
+    /// NeoForge `LivingEquipmentChangeEvent`: a slot of the equipment of a living entity changed
+    /// at the equipment diff of its tick. It has no settable field: `%from` and `to` are copies.
+    record living-equipment-change-event-data {
+        entity: entity,
+        slot: equipment-slot,
+        /// The stack of the slot at the last diff.
+        %from: item-stack,
+        /// The stack that the slot holds now.
+        to: item-stack,
+    }
+
+    /// NeoForge `Player.BedSleepingProblem`: why a sleeper cannot sleep.
+    record bed-sleeping-problem {
+        message: option<text-component>,
+    }
+
+    /// NeoForge `CanContinueSleepingEvent`: the game checks whether a sleeping entity may go on
+    /// sleeping. `problem` is `other-problem` (no message) when the bed is gone or the bed rule
+    /// of the level no longer allows sleep, and none otherwise. Settable: `may-continue-sleeping`,
+    /// which starts as true when there is no problem. The entity wakes up when it is false.
+    record can-continue-sleeping-event-data {
+        entity: entity,
+        problem: option<bed-sleeping-problem>,
+        may-continue-sleeping: bool,
+    }
+
+    /// The decision of a handler of `xp-orb-targeting-event-data`.
+    variant xp-orb-target {
+        /// No decision: the orb follows the nearest player that is no spectator within
+        /// `scan-distance`.
+        vanilla,
+        /// The orb follows nobody.
+        nobody,
+        /// The orb follows this player, also one farther than `scan-distance`.
+        follow(player),
+    }
+
+    /// NeoForge `XpOrbTargetingEvent`: an experience orb looks for a player to follow. It fires in
+    /// each tick in which the orb follows nobody, follows a spectator or follows a player more
+    /// than 8 blocks away. Settable: `target`. The orb never follows a spectator or a dying player.
+    record xp-orb-targeting-event-data {
+        xp-orb: entity,
+        /// The maximum distance of the default search: 8 for a vanilla orb.
+        scan-distance: f64,
+        target: xp-orb-target,
+    }
+
+    /// NeoForge `PlayerEvent.Clone`: the server made a player from the player that died or left the
+    /// End. Pumpkin keeps the one player across a respawn, so `original` is the same player as
+    /// `player`. It has no settable field.
+    record player-event-clone-data {
+        player: player,
+        original: player,
+        was-death: bool,
+    }
+
+    /// A stack of the inventory of the old player, with its slot of the player inventory.
+    record clone-inventory-slot {
+        slot: u32,
+        item: item-stack,
+    }
+
+    /// The experience and the inventory of the old player at the start of the respawn, before
+    /// the respawn reset took them. `PlayerEvent.Clone` fires after the reset, so a handler
+    /// cannot read them from `original`. Read it with `player-event-clone-original-state` of the
+    /// event. `inventory` lists the non-empty slots.
+    record player-clone-snapshot {
+        experience-level: s32,
+        /// The progress to the next level, `0.0` to `1.0`.
+        experience-progress: f32,
+        /// The points inside the current level, as `player.get-experience-points` returns them
+        /// for a live player. It is not the `totalExperience` of vanilla, the points of all
+        /// levels together.
+        total-experience: s32,
+        inventory: list<clone-inventory-slot>,
+    }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent.ProgressType`.
+    enum advancement-progress-type {
+        grant,
+        revoke,
+    }
+
+    /// The progress of an advancement right after a criterion changed: a copy of the NeoForge
+    /// `AdvancementProgress`.
+    record advancement-progress-snapshot {
+        done: bool,
+        completed-criteria: list<string>,
+        remaining-criteria: list<string>,
+    }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent`: the progress of a player on an
+    /// advancement criterion was granted or revoked. It fires after the advancement lock of the
+    /// player dropped, with the progress after the change. It has no settable field.
+    record advancement-event-advancement-progress-event-data {
+        player: player,
+        advancement-id: string,
+        advancement-progress: advancement-progress-snapshot,
+        criterion-name: string,
+        progress-type: advancement-progress-type,
+    }
+
+    /// NeoForge `PlayerNegotiationEvent`: a Java connection started the configuration phase and
+    /// the login waits for the work that handlers enqueue. A Wasm handler cannot enqueue work, so
+    /// the record only tells that the connection negotiates. It has no settable field.
+    record player-negotiation-event-data {
+        player-name: string,
+        /// The UUID of the profile in its string form.
+        player-uuid: string,
+    }
+
+    /// NeoForge `ExplosionEvent.Start`: an explosion is about to start, before it finds its
+    /// blocks and entities. `source-entity-id` is 0 without a source entity. A cancel stops the
+    /// explosion.
+    record explosion-event-start-data {
+        target-world: %world,
+        center: position,
+        power: f32,
+        source-entity-id: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `BlockEvent.FarmlandTrampleEvent`: an entity falls on farmland and the vanilla
+    /// rules allow the trample. A cancel keeps the farmland.
+    record block-event-farmland-trample-event-data {
+        entity: entity,
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        fall-distance: f64,
+        cancelled: bool,
+    }
+
+    /// NeoForge `EntityEvent.EnteringSection`: an entity moved into another chunk section. The
+    /// positions are in the vanilla `SectionPos.asLong` format.
+    record entity-event-entering-section-data {
+        entity: entity,
+        packed-old-pos: s64,
+        packed-new-pos: s64,
+    }
+
+    /// NeoForge `EntityEvent.EntityConstructing`: an entity is constructed. The entity is not in
+    /// a world yet, so the record has its id, its UUID and its namespaced type, such as
+    /// `minecraft:zombie`, and no `entity` resource. It has no settable field.
+    record entity-event-entity-constructing-data {
+        entity-id: s32,
+        entity-uuid: uuid,
+        entity-type: string,
+    }
+
+    /// NeoForge `LevelEvent.CreateSpawnPosition`: a new world picks its spawn. A handler sets the
+    /// spawn through the world; a cancel skips the vanilla spawn search and keeps that spawn.
+    /// On a real server no Wasm plugin gets it: the event fires while the worlds load, and the
+    /// Wasm plugins load after the worlds. Only a native mod sees it.
+    record level-event-create-spawn-position-data {
+        target-world: %world,
+        cancelled: bool,
+    }
+
+    /// NeoForge `CropGrowEvent.Pre.Result`: grow without the roll, keep the vanilla roll, or do
+    /// not grow.
+    enum crop-grow-result {
+        grow,
+        default,
+        do-not-grow,
+    }
+
+    /// NeoForge `CropGrowEvent.Pre`: a plant is about to roll its growth in a random tick.
+    /// Settable: `result`.
+    record crop-grow-event-pre-data {
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        %result: crop-grow-result,
+    }
+
+    /// An item that a death drops: the stack with the position and the velocity of its item
+    /// entity. The host builds the item entity from it after the handlers ran.
+    record living-drop {
+        stack: item-stack,
+        position: position,
+        velocity: position,
+    }
+
+    /// NeoForge `LivingDropsEvent`: a death drops items, before they join the level. `drops`
+    /// holds every item that the death would spawn (the loot table, the equipment, the custom
+    /// death loot and, for a player, every inventory slot). Settable: `drops`, in which a handler
+    /// removes entries and adds new ones, and `cancelled`, which spawns nothing. The host spawns
+    /// the stack, the position and the velocity of each entry that the handler returns.
+    record living-drops-event-data {
+        entity: entity,
+        source: damage-source,
+        drops: list<living-drop>,
+        recently-hit: bool,
+        cancelled: bool,
+    }
+
+    /// What is on the other side of a connection, as `NeoForge`'s `ConnectionType` sees it.
+    enum connection-type {
+        neoforge,
+        /// Vanilla or a platform other than `NeoForge`.
+        other,
+    }
+
+    /// Vanilla's `ConnectionProtocol`.
+    enum connection-protocol {
+        handshaking,
+        play,
+        status,
+        login,
+        configuration,
+    }
+
+    /// Vanilla's `PacketFlow`.
+    enum packet-flow {
+        serverbound,
+        clientbound,
+    }
+
+    /// One channel of a `neoforge:register` reply (`ModdedNetworkQueryComponent`).
+    record modded-channel {
+        protocol: connection-protocol,
+        id: string,
+        version: string,
+        /// None for a channel that flows both ways.
+        flow: option<packet-flow>,
+        optional: bool
+    }
+
+    /// A custom payload that the server sends to a client.
+    record outgoing-payload {
+        channel: string,
+        data: list<u8>
+    }
+
+    /// A custom payload that a Java client sent during the configuration phase, before a player
+    /// exists. It fires after the server handled the payload itself. A blocking handler can
+    /// answer by appending to `responses`; the server sends them in order.
+    record config-custom-payload-event-data {
+        connection-id: u64,
+        player-name: string,
+        player-uuid: uuid,
+        protocol-version: s32,
+        connection-type: connection-type,
+        /// The channels of the client's `neoforge:register` reply.
+        modded-channels: list<modded-channel>,
+        /// The channels of `minecraft:register` minus those of `minecraft:unregister`.
+        ad-hoc-channels: list<string>,
+        channel: string,
+        data: list<u8>,
+        responses: list<outgoing-payload>
+    }
+
+    /// More data of the Pumpkin event `block-break`.
+    record block-break-details {
+        /// The state of the block that breaks.
+        state-id: u16,
+    }
+
+    /// More data of the Pumpkin event `block-place`.
+    record block-place-details {
+        placed-state-id: u16,
+        replaced-state-id: u16,
+    }
+
+    /// More data of the Pumpkin event `block-multi-place`.
+    record block-multi-place-details {
+        /// The states that the placement replaces, in the order of `placed-blocks`.
+        replaced-blocks: list<tuple<block-pos, u16>>,
+    }
+
+    /// More data of the Pumpkin event `chunk-load`.
+    record chunk-load-details {
+        chunk: chunk,
+    }
+
+    /// More data of the Pumpkin event `player-interact`.
+    record player-interact-details {
+        /// The clicked point of a right click on a block, in world coordinates.
+        hit-vector: option<position>,
+        /// The dig action of a left click on a block.
+        left-click-action: option<left-click-block-action>,
+        /// Settable. Whether the block reacts: `false` skips the block use or the block attack.
+        use-block: tri-state,
+        /// Settable. Whether the item reacts to a right click on a block.
+        use-item: tri-state,
+        /// Settable. The result of a cancelled right click.
+        cancellation-result: interaction-result,
+    }
+
+    // The data of an event. A function fails for an event of another type.
+
+    get-block-break-details: func(event: borrow<event>) -> result<block-break-details>;
+    get-block-place-details: func(event: borrow<event>) -> result<block-place-details>;
+    get-block-multi-place-details: func(event: borrow<event>) -> result<block-multi-place-details>;
+    get-chunk-load-details: func(event: borrow<event>) -> result<chunk-load-details>;
+    get-player-interact-details: func(event: borrow<event>) -> result<player-interact-details>;
+    set-player-interact-details: func(event: borrow<event>, data: player-interact-details) -> result;
+
+    /// `ConfigCustomPayloadEvent`
+    get-config-custom-payload: func(event: borrow<event>) -> result<config-custom-payload-event-data>;
+    set-config-custom-payload: func(event: borrow<event>, data: config-custom-payload-event-data) -> result;
+
+    /// `EntityLeaveLevelEvent`
+    get-entity-leave-level: func(event: borrow<event>) -> result<entity-leave-level-event-data>;
+    set-entity-leave-level: func(event: borrow<event>, data: entity-leave-level-event-data) -> result;
+
+    /// `EntityMobGriefingEvent`
+    get-entity-mob-griefing: func(event: borrow<event>) -> result<entity-mob-griefing-event-data>;
+    set-entity-mob-griefing: func(event: borrow<event>, data: entity-mob-griefing-event-data) -> result;
+
+    /// `EntityStruckByLightningEvent`
+    get-entity-struck-by-lightning: func(event: borrow<event>) -> result<entity-struck-by-lightning-event-data>;
+    set-entity-struck-by-lightning: func(event: borrow<event>, data: entity-struck-by-lightning-event-data) -> result;
+
+    /// `EntityTeleportEventSpreadPlayersCommand`
+    get-entity-teleport-event-spread-players-command: func(event: borrow<event>) -> result<entity-teleport-event-spread-players-command-data>;
+    set-entity-teleport-event-spread-players-command: func(event: borrow<event>, data: entity-teleport-event-spread-players-command-data) -> result;
+
+    /// `ProjectileImpactEvent`
+    get-projectile-impact: func(event: borrow<event>) -> result<projectile-impact-event-data>;
+    set-projectile-impact: func(event: borrow<event>, data: projectile-impact-event-data) -> result;
+
+    /// `EndermanAngerEvent`
+    get-enderman-anger: func(event: borrow<event>) -> result<enderman-anger-event-data>;
+    set-enderman-anger: func(event: borrow<event>, data: enderman-anger-event-data) -> result;
+
+    /// `MobDespawnEvent`
+    get-mob-despawn: func(event: borrow<event>) -> result<mob-despawn-event-data>;
+    set-mob-despawn: func(event: borrow<event>, data: mob-despawn-event-data) -> result;
+
+    /// `MobSpawnEventPositionCheck`
+    get-mob-spawn-event-position-check: func(event: borrow<event>) -> result<mob-spawn-event-position-check-data>;
+    set-mob-spawn-event-position-check: func(event: borrow<event>, data: mob-spawn-event-position-check-data) -> result;
+
+    /// `MobSpawnEventSpawnPlacementCheck`
+    get-mob-spawn-event-spawn-placement-check: func(event: borrow<event>) -> result<mob-spawn-event-spawn-placement-check-data>;
+    set-mob-spawn-event-spawn-placement-check: func(event: borrow<event>, data: mob-spawn-event-spawn-placement-check-data) -> result;
+
+    /// `MobSplitEvent`
+    get-mob-split: func(event: borrow<event>) -> result<mob-split-event-data>;
+    set-mob-split: func(event: borrow<event>, data: mob-split-event-data) -> result;
+
+    /// `SpawnClusterSizeEvent`
+    get-spawn-cluster-size: func(event: borrow<event>) -> result<spawn-cluster-size-event-data>;
+    set-spawn-cluster-size: func(event: borrow<event>, data: spawn-cluster-size-event-data) -> result;
+
+    /// `EntityInvulnerabilityCheckEvent`
+    get-entity-invulnerability-check: func(event: borrow<event>) -> result<entity-invulnerability-check-event-data>;
+    set-entity-invulnerability-check: func(event: borrow<event>, data: entity-invulnerability-check-event-data) -> result;
+
+    /// `UseItemOnBlockEvent`
+    get-use-item-on-block: func(event: borrow<event>) -> result<use-item-on-block-event-data>;
+    set-use-item-on-block: func(event: borrow<event>, data: use-item-on-block-event-data) -> result;
+
+    /// `BlockEventEntityPlaceEvent`
+    get-block-event-entity-place: func(event: borrow<event>) -> result<block-event-entity-place-event-data>;
+    set-block-event-entity-place: func(event: borrow<event>, data: block-event-entity-place-event-data) -> result;
+
+    /// `BlockEventBlockToolModificationEvent`
+    get-block-event-block-tool-modification: func(event: borrow<event>) -> result<block-event-block-tool-modification-event-data>;
+    set-block-event-block-tool-modification: func(event: borrow<event>, data: block-event-block-tool-modification-event-data) -> result;
+
+    /// `CropGrowEventPost`
+    get-crop-grow-event-post: func(event: borrow<event>) -> result<crop-grow-event-post-data>;
+    set-crop-grow-event-post: func(event: borrow<event>, data: crop-grow-event-post-data) -> result;
+
+    /// `CreateFluidSourceEvent`
+    get-create-fluid-source: func(event: borrow<event>) -> result<create-fluid-source-event-data>;
+    set-create-fluid-source: func(event: borrow<event>, data: create-fluid-source-event-data) -> result;
+
+    /// `NoteBlockEventChange`
+    get-note-block-event-change: func(event: borrow<event>) -> result<note-block-event-change-data>;
+    set-note-block-event-change: func(event: borrow<event>, data: note-block-event-change-data) -> result;
+
+    /// `PistonEventPost`
+    get-piston-event-post: func(event: borrow<event>) -> result<piston-event-post-data>;
+    set-piston-event-post: func(event: borrow<event>, data: piston-event-post-data) -> result;
+
+    /// `ExplosionEventDetonate`
+    get-explosion-event-detonate: func(event: borrow<event>) -> result<explosion-event-detonate-data>;
+    set-explosion-event-detonate: func(event: borrow<event>, data: explosion-event-detonate-data) -> result;
+
+    /// `ExplosionKnockbackEvent`
+    get-explosion-knockback: func(event: borrow<event>) -> result<explosion-knockback-event-data>;
+    set-explosion-knockback: func(event: borrow<event>, data: explosion-knockback-event-data) -> result;
+
+    /// `ChunkWatchEventUnWatch`
+    get-chunk-watch-event-un-watch: func(event: borrow<event>) -> result<chunk-watch-event-un-watch-data>;
+    set-chunk-watch-event-un-watch: func(event: borrow<event>, data: chunk-watch-event-un-watch-data) -> result;
+
+    /// `GameRuleChangedEvent`
+    get-game-rule-changed: func(event: borrow<event>) -> result<game-rule-changed-event-data>;
+    set-game-rule-changed: func(event: borrow<event>, data: game-rule-changed-event-data) -> result;
+
+    /// `LevelEventPotentialSpawns`
+    get-level-event-potential-spawns: func(event: borrow<event>) -> result<level-event-potential-spawns-data>;
+    set-level-event-potential-spawns: func(event: borrow<event>, data: level-event-potential-spawns-data) -> result;
+
+    /// `EntityTickEventPre`
+    get-entity-tick-event-pre: func(event: borrow<event>) -> result<entity-tick-event-pre-data>;
+    set-entity-tick-event-pre: func(event: borrow<event>, data: entity-tick-event-pre-data) -> result;
+
+    /// `EntityTickEventPost`
+    get-entity-tick-event-post: func(event: borrow<event>) -> result<entity-tick-event-post-data>;
+    set-entity-tick-event-post: func(event: borrow<event>, data: entity-tick-event-post-data) -> result;
+
+    /// `PlayerTickEventPre`
+    get-player-tick-event-pre: func(event: borrow<event>) -> result<player-tick-event-pre-data>;
+    set-player-tick-event-pre: func(event: borrow<event>, data: player-tick-event-pre-data) -> result;
+
+    /// `PlayerTickEventPost`
+    get-player-tick-event-post: func(event: borrow<event>) -> result<player-tick-event-post-data>;
+    set-player-tick-event-post: func(event: borrow<event>, data: player-tick-event-post-data) -> result;
+
+    /// `LivingDamageEventPre`
+    get-living-damage-event-pre: func(event: borrow<event>) -> result<living-damage-event-pre-data>;
+    set-living-damage-event-pre: func(event: borrow<event>, data: living-damage-event-pre-data) -> result;
+
+    /// `LivingDamageEventPost`
+    get-living-damage-event-post: func(event: borrow<event>) -> result<living-damage-event-post-data>;
+    set-living-damage-event-post: func(event: borrow<event>, data: living-damage-event-post-data) -> result;
+
+    /// `LivingEntityUseItemEventStart`
+    get-living-entity-use-item-event-start: func(event: borrow<event>) -> result<living-entity-use-item-event-start-data>;
+    set-living-entity-use-item-event-start: func(event: borrow<event>, data: living-entity-use-item-event-start-data) -> result;
+
+    /// `LivingEntityUseItemEventTick`
+    get-living-entity-use-item-event-tick: func(event: borrow<event>) -> result<living-entity-use-item-event-tick-data>;
+    set-living-entity-use-item-event-tick: func(event: borrow<event>, data: living-entity-use-item-event-tick-data) -> result;
+
+    /// `LivingEntityUseItemEventStop`
+    get-living-entity-use-item-event-stop: func(event: borrow<event>) -> result<living-entity-use-item-event-stop-data>;
+    set-living-entity-use-item-event-stop: func(event: borrow<event>, data: living-entity-use-item-event-stop-data) -> result;
+
+    /// `LivingKnockBackEvent`
+    get-living-knock-back: func(event: borrow<event>) -> result<living-knock-back-event-data>;
+    set-living-knock-back: func(event: borrow<event>, data: living-knock-back-event-data) -> result;
+
+    /// `LivingFallEvent`
+    get-living-fall: func(event: borrow<event>) -> result<living-fall-event-data>;
+    set-living-fall: func(event: borrow<event>, data: living-fall-event-data) -> result;
+
+    /// `LivingDrownEvent`
+    get-living-drown: func(event: borrow<event>) -> result<living-drown-event-data>;
+    set-living-drown: func(event: borrow<event>, data: living-drown-event-data) -> result;
+
+    /// `LivingExperienceDropEvent`
+    get-living-experience-drop: func(event: borrow<event>) -> result<living-experience-drop-event-data>;
+    set-living-experience-drop: func(event: borrow<event>, data: living-experience-drop-event-data) -> result;
+
+    /// `LivingShieldBlockEvent`
+    get-living-shield-block: func(event: borrow<event>) -> result<living-shield-block-event-data>;
+    set-living-shield-block: func(event: borrow<event>, data: living-shield-block-event-data) -> result;
+
+    /// `LivingGetProjectileEvent`
+    get-living-get-projectile: func(event: borrow<event>) -> result<living-get-projectile-event-data>;
+    set-living-get-projectile: func(event: borrow<event>, data: living-get-projectile-event-data) -> result;
+
+    /// `LivingEventLivingJumpEvent`
+    get-living-event-living-jump: func(event: borrow<event>) -> result<living-event-living-jump-event-data>;
+    set-living-event-living-jump: func(event: borrow<event>, data: living-event-living-jump-event-data) -> result;
+
+    /// `LivingEventLivingVisibilityEvent`
+    get-living-event-living-visibility: func(event: borrow<event>) -> result<living-event-living-visibility-event-data>;
+    set-living-event-living-visibility: func(event: borrow<event>, data: living-event-living-visibility-event-data) -> result;
+
+    /// `LivingDestroyBlockEvent`
+    get-living-destroy-block: func(event: borrow<event>) -> result<living-destroy-block-event-data>;
+    set-living-destroy-block: func(event: borrow<event>, data: living-destroy-block-event-data) -> result;
+
+    /// `LivingConversionEventPost`
+    get-living-conversion-event-post: func(event: borrow<event>) -> result<living-conversion-event-post-data>;
+    set-living-conversion-event-post: func(event: borrow<event>, data: living-conversion-event-post-data) -> result;
+
+    /// `EffectParticleModificationEvent`
+    get-effect-particle-modification: func(event: borrow<event>) -> result<effect-particle-modification-event-data>;
+    set-effect-particle-modification: func(event: borrow<event>, data: effect-particle-modification-event-data) -> result;
+
+    /// `MobEffectEventApplicable`
+    get-mob-effect-event-applicable: func(event: borrow<event>) -> result<mob-effect-event-applicable-data>;
+    set-mob-effect-event-applicable: func(event: borrow<event>, data: mob-effect-event-applicable-data) -> result;
+
+    /// `AnvilCraftEventPre`
+    get-anvil-craft-event-pre: func(event: borrow<event>) -> result<anvil-craft-event-pre-data>;
+    set-anvil-craft-event-pre: func(event: borrow<event>, data: anvil-craft-event-pre-data) -> result;
+
+    /// `AnvilCraftEventPost`
+    get-anvil-craft-event-post: func(event: borrow<event>) -> result<anvil-craft-event-post-data>;
+    set-anvil-craft-event-post: func(event: borrow<event>, data: anvil-craft-event-post-data) -> result;
+
+    /// `ArrowNockEvent`
+    get-arrow-nock: func(event: borrow<event>) -> result<arrow-nock-event-data>;
+    set-arrow-nock: func(event: borrow<event>, data: arrow-nock-event-data) -> result;
+
+    /// `ArrowLooseEvent`
+    get-arrow-loose: func(event: borrow<event>) -> result<arrow-loose-event-data>;
+    set-arrow-loose: func(event: borrow<event>, data: arrow-loose-event-data) -> result;
+
+    /// `CriticalHitEvent`
+    get-critical-hit: func(event: borrow<event>) -> result<critical-hit-event-data>;
+    set-critical-hit: func(event: borrow<event>, data: critical-hit-event-data) -> result;
+
+    /// `SweepAttackEvent`
+    get-sweep-attack: func(event: borrow<event>) -> result<sweep-attack-event-data>;
+    set-sweep-attack: func(event: borrow<event>, data: sweep-attack-event-data) -> result;
+
+    /// `PlayerEventBreakSpeed`
+    get-player-event-break-speed: func(event: borrow<event>) -> result<player-event-break-speed-data>;
+    set-player-event-break-speed: func(event: borrow<event>, data: player-event-break-speed-data) -> result;
+
+    /// `PlayerEventHarvestCheck`
+    get-player-event-harvest-check: func(event: borrow<event>) -> result<player-event-harvest-check-data>;
+    set-player-event-harvest-check: func(event: borrow<event>, data: player-event-harvest-check-data) -> result;
+
+    /// `PlayerEventNameFormat`
+    get-player-event-name-format: func(event: borrow<event>) -> result<player-event-name-format-data>;
+    set-player-event-name-format: func(event: borrow<event>, data: player-event-name-format-data) -> result;
+
+    /// `PlayerEventTabListNameFormat`
+    get-player-event-tab-list-name-format: func(event: borrow<event>) -> result<player-event-tab-list-name-format-data>;
+    set-player-event-tab-list-name-format: func(event: borrow<event>, data: player-event-tab-list-name-format-data) -> result;
+
+    /// `PlayerEventStartTracking`
+    get-player-event-start-tracking: func(event: borrow<event>) -> result<player-event-start-tracking-data>;
+    set-player-event-start-tracking: func(event: borrow<event>, data: player-event-start-tracking-data) -> result;
+
+    /// `PlayerEventStopTracking`
+    get-player-event-stop-tracking: func(event: borrow<event>) -> result<player-event-stop-tracking-data>;
+    set-player-event-stop-tracking: func(event: borrow<event>, data: player-event-stop-tracking-data) -> result;
+
+    /// `PlayerEventLoadFromFile`
+    get-player-event-load-from-file: func(event: borrow<event>) -> result<player-event-load-from-file-data>;
+    set-player-event-load-from-file: func(event: borrow<event>, data: player-event-load-from-file-data) -> result;
+
+    /// `PlayerEventSaveToFile`
+    get-player-event-save-to-file: func(event: borrow<event>) -> result<player-event-save-to-file-data>;
+    set-player-event-save-to-file: func(event: borrow<event>, data: player-event-save-to-file-data) -> result;
+
+    /// `PlayerFlyableFallEvent`
+    get-player-flyable-fall: func(event: borrow<event>) -> result<player-flyable-fall-event-data>;
+    set-player-flyable-fall: func(event: borrow<event>, data: player-flyable-fall-event-data) -> result;
+
+    /// `PlayerXpEventPickupXp`
+    get-player-xp-event-pickup-xp: func(event: borrow<event>) -> result<player-xp-event-pickup-xp-data>;
+    set-player-xp-event-pickup-xp: func(event: borrow<event>, data: player-xp-event-pickup-xp-data) -> result;
+
+    /// `ItemEntityPickupEventPre`
+    get-item-entity-pickup-event-pre: func(event: borrow<event>) -> result<item-entity-pickup-event-pre-data>;
+    set-item-entity-pickup-event-pre: func(event: borrow<event>, data: item-entity-pickup-event-pre-data) -> result;
+
+    /// `ItemEntityPickupEventPost`
+    get-item-entity-pickup-event-post: func(event: borrow<event>) -> result<item-entity-pickup-event-post-data>;
+    set-item-entity-pickup-event-post: func(event: borrow<event>, data: item-entity-pickup-event-post-data) -> result;
+
+    /// `PlayerSwitchHotbarSlotEventPost`
+    get-player-switch-hotbar-slot-event-post: func(event: borrow<event>) -> result<player-switch-hotbar-slot-event-post-data>;
+    set-player-switch-hotbar-slot-event-post: func(event: borrow<event>, data: player-switch-hotbar-slot-event-post-data) -> result;
+
+    /// `TradeWithVillagerEvent`
+    get-trade-with-villager: func(event: borrow<event>) -> result<trade-with-villager-event-data>;
+    set-trade-with-villager: func(event: borrow<event>, data: trade-with-villager-event-data) -> result;
+
+    /// `ClientInformationUpdatedEvent`
+    get-client-information-updated: func(event: borrow<event>) -> result<client-information-updated-event-data>;
+    set-client-information-updated: func(event: borrow<event>, data: client-information-updated-event-data) -> result;
+
+    /// `PotionBrewEventPost`
+    get-potion-brew-event-post: func(event: borrow<event>) -> result<potion-brew-event-post-data>;
+    set-potion-brew-event-post: func(event: borrow<event>, data: potion-brew-event-post-data) -> result;
+
+    /// `PlayerEnchantItemEvent`
+    get-player-enchant-item: func(event: borrow<event>) -> result<player-enchant-item-event-data>;
+    set-player-enchant-item: func(event: borrow<event>, data: player-enchant-item-event-data) -> result;
+
+    /// `GrindstoneEventOnTakeItem`
+    get-grindstone-event-on-take-item: func(event: borrow<event>) -> result<grindstone-event-on-take-item-data>;
+    set-grindstone-event-on-take-item: func(event: borrow<event>, data: grindstone-event-on-take-item-data) -> result;
+
+    /// `LevelTickEventPre`
+    get-level-tick-event-pre: func(event: borrow<event>) -> result<level-tick-event-pre-data>;
+    set-level-tick-event-pre: func(event: borrow<event>, data: level-tick-event-pre-data) -> result;
+
+    /// `LevelTickEventPost`
+    get-level-tick-event-post: func(event: borrow<event>) -> result<level-tick-event-post-data>;
+    set-level-tick-event-post: func(event: borrow<event>, data: level-tick-event-post-data) -> result;
+
+    /// `CommandEvent`
+    get-command: func(event: borrow<event>) -> result<command-event-data>;
+    set-command: func(event: borrow<event>, data: command-event-data) -> result;
+
+    /// `PermissionsChangedEvent`
+    get-permissions-changed: func(event: borrow<event>) -> result<permissions-changed-event-data>;
+    set-permissions-changed: func(event: borrow<event>, data: permissions-changed-event-data) -> result;
+
+    /// `OnDatapackSyncEvent`
+    get-on-datapack-sync: func(event: borrow<event>) -> result<on-datapack-sync-event-data>;
+    set-on-datapack-sync: func(event: borrow<event>, data: on-datapack-sync-event-data) -> result;
+
+    /// `LootTableLoadEvent`
+    get-loot-table-load: func(event: borrow<event>) -> result<loot-table-load-event-data>;
+    set-loot-table-load: func(event: borrow<event>, data: loot-table-load-event-data) -> result;
+
+    /// `PlayLevelSoundEventAtPosition`
+    get-play-level-sound-event-at-position: func(event: borrow<event>) -> result<play-level-sound-event-at-position-data>;
+    set-play-level-sound-event-at-position: func(event: borrow<event>, data: play-level-sound-event-at-position-data) -> result;
+
+    /// `PlayLevelSoundEventAtEntity`
+    get-play-level-sound-event-at-entity: func(event: borrow<event>) -> result<play-level-sound-event-at-entity-data>;
+    set-play-level-sound-event-at-entity: func(event: borrow<event>, data: play-level-sound-event-at-entity-data) -> result;
+
+    /// `ItemAttributeModifierEvent`
+    get-item-attribute-modifier: func(event: borrow<event>) -> result<item-attribute-modifier-event-data>;
+    set-item-attribute-modifier: func(event: borrow<event>, data: item-attribute-modifier-event-data) -> result;
+
+    /// `ItemStackedOnOtherEvent`
+    get-item-stacked-on-other: func(event: borrow<event>) -> result<item-stacked-on-other-event-data>;
+    set-item-stacked-on-other: func(event: borrow<event>, data: item-stacked-on-other-event-data) -> result;
+
+    /// `GetEnchantmentLevelEvent`
+    get-get-enchantment-level: func(event: borrow<event>) -> result<get-enchantment-level-event-data>;
+    set-get-enchantment-level: func(event: borrow<event>, data: get-enchantment-level-event-data) -> result;
+
+    /// `EnchantedBlockLootEvent`
+    get-enchanted-block-loot: func(event: borrow<event>) -> result<enchanted-block-loot-event-data>;
+    set-enchanted-block-loot: func(event: borrow<event>, data: enchanted-block-loot-event-data) -> result;
+
+    /// `EnchantedEntityLootEvent`
+    get-enchanted-entity-loot: func(event: borrow<event>) -> result<enchanted-entity-loot-event-data>;
+    set-enchanted-entity-loot: func(event: borrow<event>, data: enchanted-entity-loot-event-data) -> result;
+
+    /// `PlayerBrewedPotionEvent`
+    get-player-brewed-potion: func(event: borrow<event>) -> result<player-brewed-potion-event-data>;
+    set-player-brewed-potion: func(event: borrow<event>, data: player-brewed-potion-event-data) -> result;
+
+    /// `ExplosionEventStart`
+    get-explosion-event-start: func(event: borrow<event>) -> result<explosion-event-start-data>;
+    set-explosion-event-start: func(event: borrow<event>, data: explosion-event-start-data) -> result;
+
+    /// `BlockEventFarmlandTrampleEvent`
+    get-block-event-farmland-trample: func(event: borrow<event>) -> result<block-event-farmland-trample-event-data>;
+    set-block-event-farmland-trample: func(event: borrow<event>, data: block-event-farmland-trample-event-data) -> result;
+
+    /// `EntityEventEnteringSection`
+    get-entity-event-entering-section: func(event: borrow<event>) -> result<entity-event-entering-section-data>;
+    set-entity-event-entering-section: func(event: borrow<event>, data: entity-event-entering-section-data) -> result;
+
+    /// `EntityEventEntityConstructing`
+    get-entity-event-entity-constructing: func(event: borrow<event>) -> result<entity-event-entity-constructing-data>;
+    set-entity-event-entity-constructing: func(event: borrow<event>, data: entity-event-entity-constructing-data) -> result;
+
+    /// `LevelEventCreateSpawnPosition`
+    get-level-event-create-spawn-position: func(event: borrow<event>) -> result<level-event-create-spawn-position-data>;
+    set-level-event-create-spawn-position: func(event: borrow<event>, data: level-event-create-spawn-position-data) -> result;
+
+    /// `CropGrowEventPre`
+    get-crop-grow-event-pre: func(event: borrow<event>) -> result<crop-grow-event-pre-data>;
+    set-crop-grow-event-pre: func(event: borrow<event>, data: crop-grow-event-pre-data) -> result;
+
+    /// `LivingEquipmentChangeEvent`
+    get-living-equipment-change: func(event: borrow<event>) -> result<living-equipment-change-event-data>;
+    set-living-equipment-change: func(event: borrow<event>, data: living-equipment-change-event-data) -> result;
+
+    /// `CanContinueSleepingEvent`
+    get-can-continue-sleeping: func(event: borrow<event>) -> result<can-continue-sleeping-event-data>;
+    set-can-continue-sleeping: func(event: borrow<event>, data: can-continue-sleeping-event-data) -> result;
+
+    /// `XpOrbTargetingEvent`
+    get-xp-orb-targeting: func(event: borrow<event>) -> result<xp-orb-targeting-event-data>;
+    set-xp-orb-targeting: func(event: borrow<event>, data: xp-orb-targeting-event-data) -> result;
+
+    /// `PlayerEventClone`
+    get-player-event-clone: func(event: borrow<event>) -> result<player-event-clone-data>;
+    set-player-event-clone: func(event: borrow<event>, data: player-event-clone-data) -> result;
+    player-event-clone-original-state: func(event: borrow<event>) -> result<player-clone-snapshot>;
+
+    /// `AdvancementEventAdvancementProgressEvent`
+    get-advancement-event-advancement-progress: func(event: borrow<event>) -> result<advancement-event-advancement-progress-event-data>;
+    set-advancement-event-advancement-progress: func(event: borrow<event>, data: advancement-event-advancement-progress-event-data) -> result;
+
+    /// `PlayerNegotiationEvent`
+    get-player-negotiation: func(event: borrow<event>) -> result<player-negotiation-event-data>;
+    set-player-negotiation: func(event: borrow<event>, data: player-negotiation-event-data) -> result;
+
+    /// `LivingDropsEvent`
+    get-living-drops: func(event: borrow<event>) -> result<living-drops-event-data>;
+    set-living-drops: func(event: borrow<event>, data: living-drops-event-data) -> result;
 }
 
 // particles.wit
@@ -15018,6 +16841,8 @@ world plugin {
     import entity-statuses;
     /// Provides gametest framework for automated testing.
     import gametest;
+    /// The NeoForge-shaped events of IronPumpkin.
+    import neoforge-events;
 
     // --- Plugin-provided exports ---
 

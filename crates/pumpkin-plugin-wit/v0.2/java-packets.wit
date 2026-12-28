@@ -591,6 +591,10 @@ interface java-packets {
   record config-c-code-of-conduct {
     code-of-conduct: string,
   }
+  /// Forces the client to disconnect from the server while in the "Configuration" state.
+  /// 
+  /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
+  /// reason is a text component and a translatable reason keeps its key and arguments.
   record config-c-config-disconnect {
     reason: string,
   }
@@ -1508,7 +1512,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in milliseconds) it will take to reach `new_diameter`.
+    /// The time (in game ticks) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -1674,9 +1678,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
     /// 
-    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
+    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
@@ -2520,6 +2524,10 @@ interface java-packets {
     config-c-config-add-resource-pack(config-c-config-add-resource-pack),
     config-c-config-clear-dialog,
     config-c-code-of-conduct(config-c-code-of-conduct),
+    /// Forces the client to disconnect from the server while in the "Configuration" state.
+    /// 
+    /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
+    /// reason is a text component and a translatable reason keeps its key and arguments.
     config-c-config-disconnect(config-c-config-disconnect),
     /// Requests a cookie that was previously stored.
     config-c-cookie-request(config-c-cookie-request),

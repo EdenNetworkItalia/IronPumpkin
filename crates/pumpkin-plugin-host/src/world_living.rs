@@ -25,7 +25,7 @@ pub type TextComponent = pumpkin_util::text::TextComponent;
 
 #[api(import = "attributes")]
 pub type Attribute = crate::item_stack::Attribute;
-#[api(import = "attributes")]
+#[api(structural, import = "attributes")]
 pub type AttributeModifier = pumpkin_core::entity::attributes::Modifier;
 #[api(import = "damage-types")]
 pub type DamageType = pumpkin_data::damage::DamageType;

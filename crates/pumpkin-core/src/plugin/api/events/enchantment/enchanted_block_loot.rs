@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{BlockState, Enchantment};
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::world::World;
@@ -14,7 +14,7 @@ use crate::world::World;
 /// when the loot context has a block state and an origin. `enchantment_level` is settable: the
 /// loot function or condition reads it after the event. A negative level is ignored, as
 /// `setEnchantmentLevel` throws for it.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct EnchantedBlockLootEvent {
     pub world: Arc<World>,
     /// The block position of the loot origin.

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_macros::Event;
+use pumpkin_macros::NeoForgeEvent;
 
 use super::PlayerEvent;
 use crate::entity::player::Player;
@@ -32,7 +32,7 @@ pub struct AdvancementProgressSnapshot {
 /// (`PlayerAdvancement::finish_award` for a grant, `finish_progress` for a revoke), before the
 /// completion event and the rewards of a grant. A handler can use the advancement API of the
 /// player. It has no cancel and no result.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct AdvancementEventAdvancementProgressEvent {
     pub player: Arc<Player>,
     /// The identifier of the advancement (`getAdvancement`).

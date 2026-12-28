@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::BlockState;
-use pumpkin_macros::{Event, cancellable};
+use pumpkin_macros::{NeoForgeEvent, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
 use super::PlayerEvent;
@@ -12,7 +12,7 @@ use crate::entity::player::Player;
 /// Fires in `block::calc_block_breaking` on every mining step, also each tick while the player
 /// mines. `new_speed` is read back. A cancel makes the block unbreakable for this step.
 #[cancellable]
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventBreakSpeed {
     pub player: Arc<Player>,
     pub state: &'static BlockState,
@@ -53,7 +53,7 @@ impl PlayerEvent for PlayerEventBreakSpeed {
 ///
 /// Fires in `Player::can_harvest`, for the mining speed and for the drops of a broken block.
 /// `can_harvest` is read back.
-#[derive(Event, Clone)]
+#[derive(NeoForgeEvent, Clone)]
 pub struct PlayerEventHarvestCheck {
     pub player: Arc<Player>,
     pub state: &'static BlockState,
