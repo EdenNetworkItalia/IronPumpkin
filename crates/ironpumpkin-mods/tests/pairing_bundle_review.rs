@@ -31,10 +31,8 @@ use ironpumpkin_mods::{
         },
         net::java::neoforge::{ConnectionType, NegotiatedState},
         plugin::{
-            BoxFuture, EventHandler, EventPriority,
-            network_events::send_to_player,
-            player::player_teleport::TeleportCause,
-            server::packet::PacketSentEvent,
+            BoxFuture, EventHandler, EventPriority, network_events::send_to_player,
+            player::player_teleport::TeleportCause, server::packet::PacketSentEvent,
             startup::STARTUP_HOOK,
         },
         server::Server,
@@ -214,7 +212,7 @@ fn packets(viewer: &Player, peer: tokio::net::TcpStream) -> Vec<Packet> {
                 .unwrap()
                 .unwrap();
             if packet.id == CCustomPayload::to_id(CURRENT_MC_VERSION)
-                && (&packet.payload[..]).get_str().unwrap() == *"minecraft:brand"
+                && *(&packet.payload[..]).get_str().unwrap() == *"minecraft:brand"
             {
                 return found;
             }
@@ -309,10 +307,7 @@ fn spawn_data_client() -> NegotiatedState {
     NegotiatedState {
         connection_type: ConnectionType::NeoForge,
         payload_setup: NetworkPayloadSetup {
-            channels: BTreeMap::from([(
-                ConnectionProtocol::Play,
-                BTreeMap::from([(id, channel)]),
-            )]),
+            channels: BTreeMap::from([(ConnectionProtocol::Play, BTreeMap::from([(id, channel)]))]),
         },
         ..NegotiatedState::default()
     }
@@ -686,9 +681,10 @@ fn the_cost_of_a_pairing() {
     let viewers: Vec<_> = (0..VIEWERS)
         .map(|index| {
             let (viewer, mut peer) = viewer(&format!("Cost{index}"), NegotiatedState::default());
-            drains.push(support::RUNTIME.spawn(async move {
-                tokio::io::copy(&mut peer, &mut tokio::io::sink()).await
-            }));
+            drains
+                .push(support::RUNTIME.spawn(async move {
+                    tokio::io::copy(&mut peer, &mut tokio::io::sink()).await
+                }));
             viewer
         })
         .collect();

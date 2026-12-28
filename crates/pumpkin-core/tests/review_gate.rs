@@ -428,10 +428,7 @@ fn a_save_of_the_server_does_not_see_half_of_a_handler() {
             })
         }
     };
-    let save = || async {
-        let server = support::server();
-        server.player_data_storage.save_all_players(server).await
-    };
+    let save = || support::server().save_all();
     assert!(support::RUNTIME.block_on(save()).is_ok());
     assert_eq!(in_files(), [1, 0], "the files before the move");
     let (sender, result) = mpsc::channel();
@@ -602,7 +599,7 @@ fn a_call_of_a_plugin_is_not_lost_behind_slow_work() {
     let left = armed.clone();
     on::<PlayerTickEventPost, _>(move |_| {
         if left
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(1)
             })
             .is_ok()
