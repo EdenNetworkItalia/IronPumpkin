@@ -11,6 +11,7 @@ use crate::{entity::player::Player, world::World};
 /// `BlockRegistry::place_block` after `BlockPlaceEvent` and before the blocks change.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct BlockMultiPlaceEvent {
     pub player: Arc<Player>,
     pub world: Arc<World>,

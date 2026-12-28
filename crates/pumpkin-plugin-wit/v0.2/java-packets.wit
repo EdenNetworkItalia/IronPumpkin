@@ -22,8 +22,6 @@ interface java-packets {
     text-filtering: bool,
     /// Whether the player should appear in the server's online player list
     server-listing: bool,
-    /// Particle level the client renders (0: All, 1: Decreased, 2: Minimal)
-    particle-status: s32,
   }
   /// Response to a `CCookieRequest` from the server during the configuration phase
   /// 
@@ -204,8 +202,6 @@ interface java-packets {
     main-hand: s32,
     text-filtering: bool,
     server-listing: bool,
-    /// Particle level the client renders (0: All, 1: Decreased, 2: Minimal)
-    particle-status: s32,
   }
   record s-close-container {
     window-id: s32,
@@ -464,8 +460,7 @@ interface java-packets {
     clicked-item: inexpressible-host-type,
   }
   record game-rule-entry {
-    /// WARNING: Could not fully translate type `GameRule` to WIT
-    game-rule: inexpressible-host-type,
+    game-rule-key: string,
     value: string,
   }
   record s-set-game-rule {
@@ -596,10 +591,6 @@ interface java-packets {
   record config-c-code-of-conduct {
     code-of-conduct: string,
   }
-  /// Forces the client to disconnect from the server while in the "Configuration" state.
-  /// 
-  /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
-  /// reason is a text component and a translatable reason keeps its key and arguments.
   record config-c-config-disconnect {
     reason: string,
   }
@@ -923,8 +914,7 @@ interface java-packets {
     heightmaps: chunk-heightmaps,
     data: list<u8>,
     block-entities: list<chunk-block-entity>,
-    /// WARNING: Could not fully translate type `LightData` to WIT
-    light-data: inexpressible-host-type,
+    light-data: light-data,
   }
   record chunk-biome-entry {
     chunk-x: s32,
@@ -1518,7 +1508,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in game ticks) it will take to reach `new_diameter`.
+    /// The time (in milliseconds) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -1570,8 +1560,16 @@ interface java-packets {
   record c-light-update {
     chunk-x: s32,
     chunk-z: s32,
-    /// WARNING: Could not fully translate type `LightData` to WIT
-    light-data: inexpressible-host-type,
+    light-data: light-data,
+  }
+  record light-data {
+    trust-edges: bool,
+    sky-light-mask: list<s64>,
+    block-light-mask: list<s64>,
+    empty-sky-light-mask: list<s64>,
+    empty-block-light-mask: list<s64>,
+    sky-light-arrays: list<list<u8>>,
+    block-light-arrays: list<list<u8>>,
   }
   /// The "Join Game" packet that transitions the client from the Configuration state
   /// to the Play state.
@@ -1676,9 +1674,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
+    /// Array of block updates: (`BlockPos`, `BlockStateId`)
     /// 
-    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
+    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
@@ -2522,10 +2520,6 @@ interface java-packets {
     config-c-config-add-resource-pack(config-c-config-add-resource-pack),
     config-c-config-clear-dialog,
     config-c-code-of-conduct(config-c-code-of-conduct),
-    /// Forces the client to disconnect from the server while in the "Configuration" state.
-    /// 
-    /// Vanilla registers the same `ClientboundDisconnectPacket` in configuration and play, so the
-    /// reason is a text component and a translatable reason keeps its key and arguments.
     config-c-config-disconnect(config-c-config-disconnect),
     /// Requests a cookie that was previously stored.
     config-c-cookie-request(config-c-cookie-request),

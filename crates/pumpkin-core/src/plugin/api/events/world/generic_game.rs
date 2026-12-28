@@ -15,6 +15,7 @@ use crate::{entity::EntityBase, world::World};
 /// the getters for the key and the position.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(cancel_only)]
 pub struct GenericGameEvent {
     /// The world of the game event (`getLevel`).
     pub world: Arc<World>,

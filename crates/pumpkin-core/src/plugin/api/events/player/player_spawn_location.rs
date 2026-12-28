@@ -12,10 +12,12 @@ use std::sync::Arc;
 /// respawn point (`NeoForge` has no cancel).
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerSpawnLocationEvent {
     /// The player.
     pub player: Arc<Player>,
     /// Spawn position.
+    #[event(writable)]
     pub spawn_pos: Vector3<f64>,
     pub yaw: f32,
     pub pitch: f32,

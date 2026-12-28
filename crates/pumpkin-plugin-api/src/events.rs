@@ -84,26 +84,6 @@ pub struct EventRef<'a, E> {
     _kind: PhantomData<fn() -> E>,
 }
 
-impl EventRef<'_, PlayerTeleportEvent> {
-    /// Reads the requested rotation and cause of this teleport.
-    ///
-    /// # Errors
-    /// Returns [`EventAccessError`] if the host rejects the read.
-    pub fn teleport_details(&self) -> Result<TeleportDetails, EventAccessError> {
-        self.event.teleport_details().map_err(|()| EventAccessError)
-    }
-
-    /// Updates the rotation and cause without replacing the destination.
-    ///
-    /// # Errors
-    /// Returns [`EventAccessError`] for a read-only notification.
-    pub fn set_teleport_details(&self, details: TeleportDetails) -> Result<(), EventAccessError> {
-        self.event
-            .set_teleport_details(details)
-            .map_err(|()| EventAccessError)
-    }
-}
-
 impl<'a, E: EventKind> EventRef<'a, E> {
     fn new(event: &'a Event) -> Self {
         Self {
@@ -276,6 +256,7 @@ macro_rules! event_kinds {
     (
         by_value { $($vrecord:ident => $vvariant:ident, $vget:ident, $vset:ident;)* }
         by_ref { $($rrecord:ident => $rvariant:ident, $rget:ident, $rset:ident;)* }
+        extensions { $($erecord:ident => $eget:ident, $eset:ident, $etype:ident;)* }
     ) => {
         $(
             pub use crate::host::event::$vrecord;
@@ -309,6 +290,26 @@ macro_rules! event_kinds {
             }
         )*
 
+        $(
+            impl EventRef<'_, $erecord> {
+                #[doc = concat!("Reads the [`", stringify!($etype), "`] added to this event after it was published.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] if the host rejects the read.
+                pub fn $eget(&self) -> Result<crate::host::event::$etype, EventAccessError> {
+                    self.event.$eget().map_err(|()| EventAccessError)
+                }
+
+                #[doc = concat!("Updates the [`", stringify!($etype), "`] without replacing the rest of the event.")]
+                ///
+                /// # Errors
+                /// Returns [`EventAccessError`] for a read-only notification.
+                pub fn $eset(&self, data: crate::host::event::$etype) -> Result<(), EventAccessError> {
+                    self.event.$eset(data).map_err(|()| EventAccessError)
+                }
+            }
+        )*
+
         #[cfg(test)]
         pub(super) const KIND_GETTERS: &[&str] =
             &[$(stringify!($vget),)* $(stringify!($rget),)*];
@@ -317,22 +318,6 @@ macro_rules! event_kinds {
 
 mod kinds;
 pub use kinds::*;
-
-pub use crate::host::event::PlayerCloneSnapshot;
-
-impl EventRef<'_, PlayerEventCloneData> {
-    /// The experience of the old player before the respawn reset took it. `PlayerEventClone`
-    /// fires after the reset, so the new player has none of it
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EventAccessError`] when the host dispatched a different kind of event
-    pub fn original_state(&self) -> Result<PlayerCloneSnapshot, EventAccessError> {
-        self.event
-            .player_event_clone_original_state()
-            .map_err(|()| EventAccessError)
-    }
-}
 
 #[cfg(test)]
 mod tests {

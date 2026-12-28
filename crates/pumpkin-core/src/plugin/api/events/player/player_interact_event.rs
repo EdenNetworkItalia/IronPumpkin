@@ -158,7 +158,7 @@ pub enum LeftClickBlockAction {
 }
 
 /// Enum representing possible player interaction actions.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InteractAction {
     /// Left-clicking a block
     LeftClickBlock,
