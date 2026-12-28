@@ -675,8 +675,15 @@ impl HostEntity for PluginHostState {
 
     fn remove(&mut self, entity: Resource<Entity>) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?.clone();
-        // The removal fires `EntityLeaveLevelEvent`.
-        self.defer("entity remove", move || entity.get_entity().remove())
+        // Removed at once: until the end of the guest call, a player or a hopper could take an item
+        // that the guest has read. Only `EntityLeaveLevelEvent` waits.
+        let world = entity.get_entity().world.load_full();
+        if !world.claim_discard(entity.as_ref()) {
+            return Ok(());
+        }
+        self.defer("entity remove", move || {
+            world.finish_discard(entity.as_ref())
+        })
     }
 
     fn raycast(

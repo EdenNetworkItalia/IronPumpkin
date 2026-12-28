@@ -1,4 +1,5 @@
-use super::{AccessorExt, DeferHost};
+use super::AccessorExt;
+use crate::block_entity::store_in_jukebox;
 use crate::pumpkin::plugin::inventory::{HostInventoryWithStore, HostPlayerInventoryWithStore};
 
 use std::sync::Arc;
@@ -447,13 +448,10 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         };
 
         let provider = accessor.get_res(&res)?;
-        // A jukebox fires the game event of the record here: it returns nothing, so it defers.
         if let InventoryProvider::Jukebox(inv) = provider {
-            return accessor.with(|mut host| {
-                host.get().defer("inventory set-item", move || {
-                    inv.set_stack(slot as usize, stack);
-                })
-            });
+            return accessor
+                .with(|mut host| store_in_jukebox(host.get(), inv, stack))
+                .map(drop);
         }
         crate::run_blocking(accessor, move || {
             provider_set_slot(&provider, slot as usize, stack);
@@ -483,10 +481,11 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         res: Resource<WitInventory>,
     ) -> wasmtime::Result<()> {
         let provider = accessor.get_res(&res)?;
-        // A jukebox fires the game event of the stop here: it returns nothing, so it defers.
         if let InventoryProvider::Jukebox(inv) = provider {
+            let empty = pumpkin_data::item_stack::ItemStack::EMPTY.clone();
             return accessor
-                .with(|mut host| host.get().defer("inventory clear", move || inv.clear()));
+                .with(|mut host| store_in_jukebox(host.get(), inv, empty))
+                .map(drop);
         }
         crate::run_blocking(accessor, move || provider_clear(&provider)).await
     }

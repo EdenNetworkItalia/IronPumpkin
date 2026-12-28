@@ -1772,9 +1772,12 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world_res = self.get(&world)?.clone();
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        // The close of the open screens fires `InventoryCloseEvent` after the guest call.
-        self.defer("world remove-block-entity", move || {
+        // Removed at once: until the end of the guest call, a hopper could take an item that the
+        // guest has read. Only the close of the open screens fires an event, so it waits.
+        pumpkin_core::plugin::guest_call::native_handlers_only(|| {
             world_res.remove_block_entity(&internal_pos);
+        });
+        self.defer("world remove-block-entity", move || {
             world_res.close_container_screens_at(&internal_pos);
         })
     }

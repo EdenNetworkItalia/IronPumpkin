@@ -7827,6 +7827,29 @@ impl World {
         true
     }
 
+    /// The part of [`Self::remove_entity`] that fires no event: from now on nothing takes an item of
+    /// `entity`, and no save has it. Returns whether this call claimed the removal. Call
+    /// [`Self::finish_discard`] then, on a thread that can wait for event handlers.
+    pub fn claim_discard(&self, entity: &dyn EntityBase) -> bool {
+        let entity = entity.get_entity();
+        let is_claimed = entity
+            .removal_reason
+            .compare_exchange(None, Some(RemovalReason::Discarded))
+            .is_ok();
+        if is_claimed {
+            entity.removed.store(true, Ordering::Release);
+        }
+        is_claimed
+    }
+
+    pub fn finish_discard(&self, entity: &dyn EntityBase) {
+        let registered = self.get_entity_by_id(entity.get_entity().entity_id);
+        self.finish_entity_removal(
+            registered.as_deref().unwrap_or(entity),
+            RemovalReason::Discarded,
+        );
+    }
+
     /// Takes an entity whose `removal_reason` the caller claimed out of the world.
     fn finish_entity_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
         let base_entity = entity.get_entity();

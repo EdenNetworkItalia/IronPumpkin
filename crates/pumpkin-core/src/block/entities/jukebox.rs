@@ -80,6 +80,14 @@ struct ItemChange {
     song: Option<JukeboxSong>,
 }
 
+enum Effect {
+    Item(ItemChange),
+    /// [`JukeboxBlockEntity::start_playing`]
+    Start(u64),
+    /// [`JukeboxBlockEntity::stop_playing`]
+    Stop,
+}
+
 pub struct JukeboxBlockEntity {
     position: BlockPos,
     world: OnceLock<Weak<World>>,
@@ -91,7 +99,7 @@ pub struct JukeboxBlockEntity {
     /// The effects of the item changes, in storage order. One drainer applies them with no lock
     /// held, so a mod handler can touch the jukebox, and two threads cannot apply them out of
     /// order.
-    effects: Mutex<VecDeque<ItemChange>>,
+    effects: Mutex<VecDeque<Effect>>,
     /// Whether a thread drains `effects`.
     draining: AtomicBool,
     dirty: AtomicBool,
@@ -347,31 +355,65 @@ impl JukeboxBlockEntity {
         stack: ItemStack,
         accepts: impl FnOnce(&ItemStack) -> bool,
     ) -> Option<ItemStack> {
-        let change = ItemChange {
-            inserted: !stack.is_empty(),
-            song: song_from_stack(&stack),
-        };
-        let previous = {
-            let mut item = self
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !accepts(&item) {
-                return None;
-            }
-            // Queued under the item lock, so the queue order is the storage order.
-            self.queue_change(change);
-            std::mem::replace(&mut *item, stack)
-        };
+        let previous = self.store_the_item(stack, accepts)?;
         self.drain_changes(world);
         Some(previous)
     }
 
+    fn store_the_item(
+        &self,
+        stack: ItemStack,
+        accepts: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
+        let change = ItemChange {
+            inserted: !stack.is_empty(),
+            song: song_from_stack(&stack),
+        };
+        let mut item = self
+            .item
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !accepts(&item) {
+            return None;
+        }
+        // Queued under the item lock, so the queue order is the storage order.
+        self.queue_change(change);
+        Some(std::mem::replace(&mut *item, stack))
+    }
+
+    /// [`Inventory::set_stack`] without its effects, which fire events and wait for
+    /// [`Self::run_effects`]. Returns the item that `stack` replaces.
+    pub fn store_stack(&self, stack: ItemStack) -> ItemStack {
+        let previous = self.store_the_item(stack, |_| true);
+        self.mark_dirty();
+        previous.unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
+    /// [`Self::start_playing`] in order with the effects of [`Self::store_stack`].
+    pub fn queue_start(&self, length_in_ticks: u64) {
+        self.queue_effect(Effect::Start(length_in_ticks));
+    }
+
+    /// [`Self::stop_playing`] in order with the effects of [`Self::store_stack`].
+    pub fn queue_stop(&self) {
+        self.queue_effect(Effect::Stop);
+    }
+
+    pub fn run_effects(&self) {
+        if let Some(world) = self.world() {
+            self.drain_changes(&world);
+        }
+    }
+
     fn queue_change(&self, change: ItemChange) {
+        self.queue_effect(Effect::Item(change));
+    }
+
+    fn queue_effect(&self, effect: Effect) {
         self.effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(change);
+            .push_back(effect);
     }
 
     /// Applies the queued changes in order, with no lock held. When another thread drains, it
@@ -394,11 +436,17 @@ impl JukeboxBlockEntity {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .pop_front();
-                let Some(change) = next else { break };
-                self.notify_item_changed_in_jukebox(world, change.inserted);
-                match change.song {
-                    Some(song) if change.inserted => self.play(world, song),
-                    _ => self.stop(world),
+                match next {
+                    None => break,
+                    Some(Effect::Start(length_in_ticks)) => self.start_playing(length_in_ticks),
+                    Some(Effect::Stop) => self.stop(world),
+                    Some(Effect::Item(change)) => {
+                        self.notify_item_changed_in_jukebox(world, change.inserted);
+                        match change.song {
+                            Some(song) if change.inserted => self.play(world, song),
+                            _ => self.stop(world),
+                        }
+                    }
                 }
             }
             self.draining.store(false, Ordering::Release);

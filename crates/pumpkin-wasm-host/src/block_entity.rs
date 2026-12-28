@@ -53,7 +53,10 @@ use crate::state::PluginHostState;
 use crate::state::{self, FromResource};
 use pumpkin_core::block::entities::BlockEntity as InternalBlockEntity;
 use pumpkin_core::block::entities::furnace_like_block_entity::CookingBlockEntityBase;
+use pumpkin_core::block::entities::jukebox::JukeboxBlockEntity as Jukebox;
 use pumpkin_core::block::entities::sign::{DyeColor as InternalDyeColor, Text as InternalText};
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::Inventory;
 
 impl pumpkin::plugin::block_entity::Host for PluginHostState {}
 
@@ -250,10 +253,28 @@ impl HostBlockEntity for PluginHostState {
 }
 
 fn is_jukebox(container: &state::ContainerBlockEntity) -> bool {
-    container
-        .provider
+    container.provider.as_any().is::<Jukebox>()
+}
+
+/// Puts `stack` in the jukebox `inventory` and returns the record that was there. The item changes
+/// at once: until the end of the guest call, a hopper could take a record that the guest has read.
+/// The game events defer, in call order with those of `start-playing` and `stop-playing`.
+pub(crate) fn store_in_jukebox(
+    host: &PluginHostState,
+    inventory: Arc<dyn Inventory>,
+    stack: ItemStack,
+) -> wasmtime::Result<ItemStack> {
+    let previous = inventory
         .as_any()
-        .is::<pumpkin_core::block::entities::jukebox::JukeboxBlockEntity>()
+        .downcast_ref::<Jukebox>()
+        .ok_or_else(|| wasmtime::Error::msg("The inventory is no jukebox"))?
+        .store_stack(stack);
+    host.defer("jukebox item", move || {
+        if let Some(jukebox) = inventory.as_any().downcast_ref::<Jukebox>() {
+            jukebox.run_effects();
+        }
+    })?;
+    Ok(previous)
 }
 
 fn get_container_from_be(
@@ -322,11 +343,15 @@ impl HostContainerBlockEntity for PluginHostState {
         res: Resource<ContainerBlockEntity>,
         slot: u32,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
-        let inventory = self.get(&res)?.inventory.clone();
-        // A jukebox fires the game event of the stop here.
-        let removed = pumpkin_core::plugin::guest_call::native_handlers_only(|| {
-            inventory.remove_stack(slot as usize)
-        });
+        let container = self.get(&res)?.clone();
+        let removed = if is_jukebox(&container) {
+            store_in_jukebox(self, container.inventory, ItemStack::EMPTY.clone())?
+        } else {
+            // A chiseled bookshelf fires a game event here.
+            pumpkin_core::plugin::guest_call::native_handlers_only(|| {
+                container.inventory.remove_stack(slot as usize)
+            })
+        };
         if removed.is_empty() {
             Ok(None)
         } else {
@@ -336,13 +361,11 @@ impl HostContainerBlockEntity for PluginHostState {
 
     fn clear(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<()> {
         let container = self.get(&res)?.clone();
-        // A jukebox fires the game event of the stop here, so its clear defers, in order with the
-        // other deferred jukebox calls. The clear of another container fires nothing and runs now,
-        // in order with `set-stack` and `remove-stack`.
         if is_jukebox(&container) {
-            return self.defer("container clear", move || container.inventory.clear());
+            store_in_jukebox(self, container.inventory, ItemStack::EMPTY.clone())?;
+        } else {
+            container.inventory.clear();
         }
-        container.inventory.clear();
         Ok(())
     }
 
@@ -365,14 +388,10 @@ impl HostContainerBlockEntityWithStore<PluginHostState> for HasSelf<PluginHostSt
         };
         let inventory = container.inventory.clone();
 
-        // A jukebox fires the game event of the record here. It returns nothing, so it defers, in
-        // call order with the deferred `clear`, `start-playing` and `stop-playing`.
         if is_jukebox(&container) {
-            return accessor.with(|mut host| {
-                host.get().defer("container set-stack", move || {
-                    inventory.set_stack(slot as usize, stack);
-                })
-            });
+            return accessor
+                .with(|mut host| store_in_jukebox(host.get(), inventory, stack))
+                .map(drop);
         }
         crate::run_blocking(accessor, move || inventory.set_stack(slot as usize, stack)).await
     }
@@ -508,7 +527,8 @@ impl HostJukeboxBlockEntity for PluginHostState {
 
     fn stop_playing(&mut self, res: Resource<JukeboxBlockEntity>) -> wasmtime::Result<()> {
         let jukebox = self.get(&res)?.clone();
-        self.defer("jukebox stop-playing", move || jukebox.stop_playing())
+        jukebox.queue_stop();
+        self.defer("jukebox stop-playing", move || jukebox.run_effects())
     }
 
     fn start_playing(
@@ -517,10 +537,8 @@ impl HostJukeboxBlockEntity for PluginHostState {
         length_in_ticks: u64,
     ) -> wasmtime::Result<()> {
         let jukebox = self.get(&res)?.clone();
-        // In order with a deferred `stop-playing`.
-        self.defer("jukebox start-playing", move || {
-            jukebox.start_playing(length_in_ticks);
-        })
+        jukebox.queue_start(length_in_ticks);
+        self.defer("jukebox start-playing", move || jukebox.run_effects())
     }
 
     fn drop(&mut self, rep: Resource<JukeboxBlockEntity>) -> wasmtime::Result<()> {
