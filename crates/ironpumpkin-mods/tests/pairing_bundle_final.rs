@@ -388,7 +388,7 @@ fn an_equipment_change_after_many_busy_tries_reaches_the_viewer() {
     let (count, syncs) = (0..50)
         .map(|round| change_behind_held_riders(&format!("LateTry{round}"), 18))
         .find(|(_, syncs)| *syncs >= 18)
-        .expect("a pairing with 18 tries");
+        .unwrap();
     println!("syncs: {syncs}");
     assert_eq!(count, Some(2), "the client keeps the old stack");
 }

@@ -682,7 +682,7 @@ impl HostEntity for PluginHostState {
             return Ok(());
         }
         self.defer("entity remove", move || {
-            world.finish_discard(entity.as_ref())
+            world.finish_discard(entity.as_ref());
         })
     }
 
