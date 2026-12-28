@@ -856,6 +856,46 @@ async fn a_leave_of_another_plugin_waits_while_the_tick_waits_for_a_handler() ->
     Ok(())
 }
 
+/// A tick that is later than the wait of a leave. A save never runs beside it: it waits in the queue,
+/// and the end of the tick takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_waits_for_a_late_tick() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let cow = entity(&world, &EntityType::COW);
+    assert!(world.spawn_entity(cow.clone()));
+    let (late, is_late) = tokio::sync::oneshot::channel();
+    let ticker = {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            let serves = server.saves.start_serving(server.simulation_pool.clone());
+            std::thread::sleep(Duration::from_millis(3500));
+            late.send(()).unwrap();
+            let start = Instant::now();
+            while !server.saves.has_waiting_job() && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(PAUSE);
+            let before = (server.saves.has_waiting_job(), server.saves.queued_writes());
+            server.saves.serve();
+            drop(serves);
+            before
+        })
+    };
+    is_late.await?;
+    let saved = server.save_all().await;
+    let before = ticker.join().unwrap();
+    let copies = copies_after_a_crash(&folder, Uuid::nil(), cow.get_entity().entity_uuid).await?;
+    server.shutdown().await;
+    assert_eq!(
+        before,
+        (true, 0),
+        "(waits, writes) before the end of the tick"
+    );
+    saved?;
+    assert_eq!(copies, (0, 1), "(file, chunk)");
+    Ok(())
+}
+
 /// A plugin handler that saves the server is part of the tick, so it cannot wait for its end: it gets
 /// an error, and the save runs after the tick. What waits when the ticker stops runs then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
