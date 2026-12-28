@@ -37,10 +37,9 @@ pub fn take_n_ingredient(
     let mut taken = 0u8;
     let mut result: Option<ItemStack> = None;
 
-    let mut main_inventory = inventory
-        .main_inventory
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(mut main_inventory) = inventory.main_to_change() else {
+        return ItemStack::EMPTY.clone();
+    };
     for stack in main_inventory.iter_mut() {
         if is_usable_for_crafting(stack) && ingredient.match_item(stack.item) {
             if let Some(existing) = &result

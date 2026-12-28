@@ -1,6 +1,9 @@
 //! Leaves and unloads, and the paths on which an item reaches a player without a use of its chunk.
 
 use super::*;
+use crate::plugin::api::events::entity::entity_death::PlayerDeathEvent;
+use pumpkin_inventory::Clearable;
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 
 /// The unloads of one tick are one pass, because a pass reads all entities. Each unload gets its own
 /// entities.
@@ -129,5 +132,131 @@ async fn an_unloaded_stack_waits_for_the_save_with_its_player() -> TestResult {
     server.shutdown().await;
     assert_eq!((unloaded, in_memory), (1, 5));
     assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
+    Ok(())
+}
+
+/// Holds the death until the leave keeps the state of the player, at most for the time.
+struct HoldsDeath(Duration, Mutex<Option<oneshot::Sender<()>>>);
+
+impl EventRwHandler<PlayerDeathEvent> for HoldsDeath {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        _event: &'a mut PlayerDeathEvent,
+    ) -> BoxFuture<'a, ()> {
+        if let Some(started) = self.1.lock().unwrap().take() {
+            let _ = started.send(());
+        }
+        Box::pin(async move {
+            let start = Instant::now();
+            while start.elapsed() < self.0
+                && server
+                    .player_data_storage
+                    .players_of_save(server)
+                    .1
+                    .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    }
+}
+
+/// `/kill` of another player while the killed one leaves. Returns the diamonds of the file and of
+/// the ground, and the health in the file.
+async fn killed_beside_its_leave(hold: Duration) -> Counted<([(i32, i32); 2], f32)> {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Killed")?;
+    player.get_entity().set_pos(POS);
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    let (started, has_started) = oneshot::channel();
+    server
+        .plugin_manager
+        .register_blocking::<PlayerDeathEvent, _>(
+            Arc::new(HoldsDeath(hold, Mutex::new(Some(started)))),
+            EventPriority::Normal,
+            None,
+        );
+    let kill = tokio::task::spawn_blocking({
+        let (server, player) = (server.clone(), player.clone());
+        move || {
+            let _runtime = server.runtime.enter();
+            server.run_alone_blocking(|| player.kill());
+        }
+    });
+    has_started.await?;
+    leave(&server, &player).await;
+    kill.await?;
+    let copies = file_and_ground(&folder, &server, &player).await?;
+    let data = server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?;
+    let health = data.and_then(|data| data.get_float("Health"));
+    server.shutdown().await;
+    Ok((copies, health.ok_or("no health")?))
+}
+
+/// In vanilla the server thread runs the command first and then the disconnect. A crash before the
+/// next save finds the items of the save before the hit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_ends_before_the_leave() -> TestResult {
+    let (copies, health) = killed_beside_its_leave(Duration::from_secs(1)).await?;
+    assert_eq!(copies, [(5, 0), (0, 5)], "(player file, chunk)");
+    assert!(health <= 0.0, "{health}");
+    Ok(())
+}
+
+/// A handler holds the death longer than a leave waits. A respawn clears the inventory of a dead
+/// player, so the player that kept its items is not dead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_death_that_does_not_end_before_the_leave_takes_nothing() -> TestResult {
+    let (copies, health) = killed_beside_its_leave(DEADLINE).await?;
+    assert_eq!(copies, [(5, 0); 2], "(player file, chunk)");
+    assert!(health > 0.0, "{health}");
+    Ok(())
+}
+
+/// A command can hold a player that left. The save has its items already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_inventory_of_a_player_that_left_does_not_change() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Left")?;
+    let inventory = player.inventory();
+    let off_hand = PlayerInventory::OFF_HAND_SLOT;
+    inventory.set_stack(0, diamonds(5));
+    inventory.set_stack(off_hand, diamonds(5));
+    let ender_chest = player.ender_chest_inventory();
+    ender_chest.set_stack(0, diamonds(5));
+    leave(&server, &player).await;
+    let taken = [
+        ender_chest.remove_stack(0),
+        ender_chest.remove_stack_specific(0, 1),
+        inventory.remove_stack(0),
+        inventory.remove_stack(off_hand),
+        inventory.remove_stack_specific(0, 1),
+        inventory.remove_stack_specific(off_hand, 1),
+    ];
+    let updated = [0, off_hand].map(|slot| {
+        inventory.update_stack(slot, &mut |stack| {
+            stack.decrement(1);
+            true
+        })
+    });
+    inventory.set_stack(1, diamonds(1));
+    inventory.swap_item();
+    inventory.clear();
+    let mut given = diamonds(3);
+    let is_given = inventory.insert_stack_anywhere(&mut given);
+    ender_chest.set_stack(1, diamonds(1));
+    ender_chest.clear();
+    let live = in_inventory(&**inventory) + in_inventory(&**ender_chest);
+    let copies = file_and_ground(&folder, &server, &player).await?;
+    server.shutdown().await;
+    assert_eq!(taken.map(|stack| stack.item_count), [0; 6]);
+    assert_eq!(updated, [false; 2]);
+    assert_eq!((is_given, given.item_count, live), (false, 3, 15));
+    // The file has the off hand in two places, `equipment` and slot -106.
+    assert_eq!(copies, [(0, 0), (20, 0)], "(player file, chunk)");
     Ok(())
 }

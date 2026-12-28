@@ -503,6 +503,8 @@ impl Saves {
     /// and a join before it takes the state from here.
     pub(crate) fn park(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
         self.between_passes(|| {
+            player.inventory().freeze();
+            player.ender_chest_inventory().freeze();
             let storage = server_storage(server);
             let PlayerPart {
                 data,
@@ -516,6 +518,10 @@ impl Saves {
             let mut data = data.ok_or(UNWRITABLE_PLAYER)?;
             if let Some(root_vehicle) = root_vehicle {
                 data.put_compound("RootVehicle", root_vehicle);
+            }
+            if player.dies_with_items() {
+                // The respawn of a dead player clears its inventory.
+                data.put("Health", NbtTag::Float(1.0));
             }
             let left = LeftPlayer::new(player.clone(), data, ride, copy_advancements(player));
             server.player_data_storage.park(left);

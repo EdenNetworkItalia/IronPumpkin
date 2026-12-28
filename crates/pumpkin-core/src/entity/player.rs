@@ -6955,6 +6955,10 @@ impl Player {
         if invulnerable {
             return false;
         }
+        // The hit can release a parrot.
+        let Some(_action) = self.start_action() else {
+            return false;
+        };
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
@@ -7413,11 +7417,26 @@ impl Player {
 
     /// Runs the death of the player after `PlayerDeathEvent`. `source` builds the damage source
     /// of `LivingDropsEvent`, which fires once here with every stack that the player drops.
+    ///
+    /// Returns `false` when the player left during the events of the death. Its saved data has the
+    /// items then, so nothing drops.
     pub fn handle_killed(
         &self,
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
-    ) {
+    ) -> bool {
+        // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
+        // for the main slots and every equipment slot.
+        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
+        let inventory = self.inventory();
+        let stacks = if keep_inventory {
+            inventory.main_to_change().map(|_| Vec::new())
+        } else {
+            inventory.take_all()
+        };
+        let Some(stacks) = stacks else {
+            return false;
+        };
         // The experience of the player goes to the ground.
         self.release_shoulders();
         self.trigger_advancement(
@@ -7435,32 +7454,11 @@ impl Player {
             BlockPos::floored_v(self.position()),
         ));
 
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
-
         // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
         // for the death, also when `keepInventory` leaves nothing to drop.
         let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
         let mut held_drops = Vec::new();
         if !keep_inventory {
-            // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
-            // for the main slots and every equipment slot.
-            let mut stacks: Vec<ItemStack> = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter_mut()
-                .map(|item| std::mem::replace(item, ItemStack::EMPTY.clone()))
-                .collect();
-            stacks.extend(
-                self.inventory()
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .drain()
-                    .map(|(_, stack)| stack),
-            );
             crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
                 for stack in stacks {
                     if stack.is_empty() || prevents_equipment_drop(&stack) {
@@ -7502,6 +7500,7 @@ impl Player {
         self.send_combat_death(death_msg);
         self.send_health();
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
+        true
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -7762,6 +7761,19 @@ impl Player {
     /// The client swings by itself (`Prediction.PREDICTED`).
     pub fn throw_item(&self, item_stack: ItemStack) {
         self.spawn_dropped_item(item_stack, true);
+    }
+
+    /// Starts an action that the leave waits for. `None` when the player leaves.
+    pub(crate) fn start_action(&self) -> Option<action_gate::RunningAction<'_>> {
+        let action = self.action_gate.enter();
+        (!self.is_leaving()).then_some(action)
+    }
+
+    /// Whether the leave goes on beside a death that has not dropped the items.
+    pub(crate) fn dies_with_items(&self) -> bool {
+        self.action_gate.is_running()
+            && self.living_entity.health.load() <= 0.0
+            && !self.inventory.is_empty()
     }
 
     /// Whether the player is on its way out of the server, so its save can already be done.
