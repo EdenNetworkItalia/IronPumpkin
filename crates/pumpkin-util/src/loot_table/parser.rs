@@ -138,10 +138,6 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                 .and_then(|id| crate::identifier::Identifier::parse(id).ok()),
             pools,
             functions: self.functions(value),
-            random_sequence: value
-                .get("random_sequence")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
         })
     }
 

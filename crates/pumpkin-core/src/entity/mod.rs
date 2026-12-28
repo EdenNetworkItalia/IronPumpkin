@@ -2015,7 +2015,7 @@ pub struct Entity {
     unread_passengers: std::sync::Mutex<pumpkin_nbt::unread::Unread<Vec<NbtTag>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
     /// The vehicle that entity is in. Write it through `set_vehicle`, which keeps `riding` in step.
-    vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    pub(crate) vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     /// Whether `vehicle` is set. Sits with the other flags each tick reads, so an entity without
     /// a vehicle never loads the cache line of the mutex.
     riding: AtomicBool,
@@ -6984,7 +6984,7 @@ impl Entity {
     }
 
     /// Replaces the vehicle and returns the previous one.
-    pub(crate) fn set_vehicle(
+    pub fn set_vehicle(
         &self,
         vehicle: Option<Weak<dyn EntityBase>>,
     ) -> Option<Weak<dyn EntityBase>> {

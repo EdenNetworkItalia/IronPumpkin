@@ -28,7 +28,7 @@ fn path(level: &Level) -> PathBuf {
 }
 
 fn encode(data: NbtCompound) -> io::Result<Vec<u8>> {
-    let bytes = Nbt::from(data).write().map_err(io::Error::other)?;
+    let bytes = Nbt::from(data).try_write().map_err(io::Error::other)?;
     Ok(bytes.to_vec())
 }
 

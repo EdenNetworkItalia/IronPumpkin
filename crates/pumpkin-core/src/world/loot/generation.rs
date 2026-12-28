@@ -4,13 +4,13 @@ use super::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, Item, ItemStack, LootCondition, LootContextParameters,
     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
-    LootTable, LootTableHandle, LootTableRef, RandomGenerator, RandomImpl, Taggable,
-    add_stew_effect, apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table,
-    smelt,
+    LootTable, LootTableHandle, LootTableRef, RandomImpl, Taggable, add_stew_effect,
+    apply_bonus_formula, check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_util::math::position::BlockPos;
 
 #[derive(Clone, Copy)]
 pub(super) enum Table<'a> {

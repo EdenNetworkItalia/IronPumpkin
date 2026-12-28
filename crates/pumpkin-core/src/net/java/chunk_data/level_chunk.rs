@@ -393,7 +393,7 @@ mod tests {
 
     fn tag_bytes(tag: &NbtCompound) -> Vec<u8> {
         pumpkin_nbt::Nbt::from(tag.clone())
-            .write_unnamed()
+            .try_write_unnamed()
             .unwrap()
             .to_vec()
     }

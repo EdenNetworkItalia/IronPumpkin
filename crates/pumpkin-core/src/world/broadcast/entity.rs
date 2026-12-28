@@ -2,6 +2,7 @@
 
 use crate::entity::{Entity, player::Player};
 use crate::world::World;
+use pumpkin_data::dynamic_registries;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};

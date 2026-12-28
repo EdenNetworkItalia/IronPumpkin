@@ -491,12 +491,11 @@ impl From<LootPool> for DynamicLootPool {
 
 #[derive(Clone, Debug, Default)]
 pub struct DynamicLootTable {
+    /// The `random_sequence` of the table file: the id of the server random sequence that a roll
+    /// without a seed draws from.
     pub random_sequence: Option<crate::identifier::Identifier>,
     pub pools: Vec<DynamicLootPool>,
     pub functions: Vec<DynamicLootFunction>,
-    /// The `random_sequence` of the table file: the id of the server random sequence that a roll
-    /// without a seed draws from.
-    pub random_sequence: Option<String>,
 }
 
 impl From<&LootTable> for DynamicLootTable {
@@ -515,7 +514,6 @@ impl From<&LootTable> for DynamicLootTable {
                 .cloned()
                 .map(DynamicLootFunction::from)
                 .collect(),
-            random_sequence: None,
         }
     }
 }

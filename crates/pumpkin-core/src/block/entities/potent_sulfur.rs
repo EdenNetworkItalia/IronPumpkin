@@ -274,7 +274,7 @@ impl PotentSulfurBlockEntity {
         for entity in world.get_all_at_box(&area) {
             let base = entity.get_entity();
             if entity.is_spectator()
-                || !base.is_alive()
+                || base.is_removed()
                 || entity
                     .get_living_entity()
                     .is_some_and(|living| !living.is_alive())

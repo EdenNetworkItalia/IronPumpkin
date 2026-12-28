@@ -1465,7 +1465,7 @@ mod test {
         let mut root = pumpkin_nbt::compound::NbtCompound::new();
         root.put_compound("Data", data_comp);
 
-        let bytes = pumpkin_nbt::Nbt::from(root).write().unwrap();
+        let bytes = pumpkin_nbt::Nbt::from(root).try_write().unwrap();
         assert!(!bytes.is_empty());
     }
 

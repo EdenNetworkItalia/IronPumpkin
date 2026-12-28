@@ -76,7 +76,7 @@ mod tests {
         ] {
             let mut bytes = Vec::new();
             CChangeDifficulty::new(2, true)
-                .write_packet_data(&mut bytes, &version)
+                .write_packet_data(&mut bytes, &version.into())
                 .unwrap();
             assert_eq!(bytes, expected);
             let mut input = bytes.as_slice();

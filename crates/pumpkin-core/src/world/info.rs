@@ -1,7 +1,7 @@
 //! World settings and metadata: generator type, name, spawn, difficulty and game rules.
 
 use crate::entity::player::Player;
-use crate::world::World;
+use crate::world::{World, chunker};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};

@@ -87,6 +87,7 @@ impl ShelfBlock {
         }
 
         let inventory = args.player.inventory();
+        let selected_slot = inventory.get_selected_slot() as usize;
         let mut any_swapped = false;
         let mut selected_swapped = false;
 

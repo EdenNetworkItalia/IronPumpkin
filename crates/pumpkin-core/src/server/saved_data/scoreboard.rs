@@ -317,7 +317,8 @@ impl ScoreboardFile {
             let entry = tag.extract_compound();
             match entry.and_then(parse_objective) {
                 Some(Parsed::Objective(objective))
-                    if scoreboard.get_objective(&objective.name).is_none() => {
+                    if scoreboard.get_objective(&objective.name).is_none() =>
+                {
                     let name = objective.name.clone();
                     if let Some(entry) = entry {
                         self.objectives

@@ -43,6 +43,7 @@ use pumpkin_core::{
         player::Player,
         r#type::from_type,
     },
+    item::{ItemBehaviour, items::brush::BrushItem},
     net::java::{JavaClient, neoforge::NegotiatedState},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
@@ -72,8 +73,8 @@ use pumpkin_data::{
     block_properties::{
         BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
         ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
-        RespawnAnchorLikeProperties, StickyPistonLikeProperties, SuspiciousSandLikeProperties,
-        TallSeagrassLikeProperties, VaultLikeProperties, VaultState, WhiteBedLikeProperties,
+        RespawnAnchorLikeProperties, StickyPistonLikeProperties, TallSeagrassLikeProperties,
+        VaultLikeProperties, VaultState, WhiteBedLikeProperties,
     },
     damage::DamageType,
     data_component_impl::{
@@ -295,6 +296,15 @@ fn use_block_face(
         sequence: VarInt(1),
     };
     let _ = java(player).handle_use_item_on(player, &packet, support::server());
+}
+
+/// The use tick of a brush in the main hand that strokes the block in view.
+fn brush_stroke(player: &Arc<Player>) {
+    let brush = player.inventory().get_stack(0);
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, brush.clone(), BrushItem::USE_DURATION);
+    BrushItem.on_use_tick(&brush, player.as_ref(), BrushItem::USE_DURATION - 4);
 }
 
 fn interact(player: &Arc<Player>, entity_id: i32) {
@@ -2499,22 +2509,22 @@ fn two_players_brush_one_item_out_of_a_block() {
     set(pos.down(), Block::STONE.default_state.id);
     let world = support::world();
     let players = two_players(pos);
-    let mut props = SuspiciousSandLikeProperties::default(&Block::SUSPICIOUS_SAND);
-    props.dusted = 3;
-    let sand = props.to_state_id(&Block::SUSPICIOUS_SAND);
+    for player in &players {
+        let entity = player.get_entity();
+        entity.set_pos(pos.to_f64() + Vector3::new(0.5, 1.0, 0.5));
+        entity.set_rotation(0.0, 90.0);
+    }
+    let sand = Block::SUSPICIOUS_SAND.default_state.id;
     let mut wrong = Vec::new();
     for has_item in [true, false] {
         for _ in 0..ROUNDS {
             clear_ground();
             set(pos, Block::AIR.default_state.id);
             set(pos, sand);
-            let entity = world.get_block_entity(&pos).unwrap();
-            let brushable = entity
-                .as_any()
-                .downcast_ref::<BrushableBlockBlockEntity>()
-                .unwrap();
             if has_item {
-                *brushable.item.lock().unwrap() = Some(ItemStack::new(1, &Item::DIAMOND));
+                let mut nbt = NbtCompound::new();
+                nbt.put_compound("item", ItemStack::new(1, &Item::DIAMOND).to_nbt().unwrap());
+                world.add_block_entity(Arc::new(BrushableBlockBlockEntity::from_nbt(&nbt, pos)));
             }
             for player in &players {
                 player.inventory().clear();
@@ -2523,7 +2533,12 @@ fn two_players_brush_one_item_out_of_a_block() {
                     .inventory()
                     .set_stack(0, ItemStack::new(1, &Item::BRUSH));
             }
-            race(&players, |player| use_block(player, pos));
+            // Ten strokes, with the cooldown of the block between them.
+            for _ in 0..10 {
+                assert_eq!(world.get_block(&pos), &Block::SUSPICIOUS_SAND);
+                race(&players, |player| brush_stroke(player));
+                world.level_time.lock().unwrap().world_age += 10;
+            }
             assert_eq!(world.get_block(&pos), &Block::SAND);
             let items = live_entities(&EntityType::ITEM);
             let diamonds = on_ground(&Item::DIAMOND);

@@ -6,6 +6,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::CookingRecipeKind;
 use pumpkin_data::tag::Taggable;
+use pumpkin_util::identifier::Identifier;
 pub use pumpkin_util::loot_table::{
     DynamicLootCondition, DynamicLootEntry, DynamicLootEntryKind, DynamicLootFunction,
     DynamicLootPool, DynamicLootTable, LootBonusFormula, LootCondition, LootEntityTarget,
@@ -553,10 +554,10 @@ impl LootTableHandle {
     /// The `random_sequence` of the table: the id of the server random sequence that a roll
     /// without a seed draws from. The tables of the vanilla data name their own id.
     #[must_use]
-    pub fn random_sequence(&self) -> Option<&str> {
+    pub fn random_sequence(&self) -> Option<Identifier> {
         match &self.table {
-            LootTableRef::Static(_) => self.id.as_deref(),
-            LootTableRef::Dynamic(table) => table.random_sequence.as_deref(),
+            LootTableRef::Static(_) => self.id.as_deref().and_then(|id| Identifier::parse(id).ok()),
+            LootTableRef::Dynamic(table) => table.random_sequence.clone(),
         }
     }
 
@@ -781,7 +782,6 @@ impl RollRandom {
         }
         let link = table
             .random_sequence()
-            .and_then(|id| pumpkin_util::identifier::Identifier::parse(id).ok())
             .zip(params.world.and_then(|world| world.server.upgrade()));
         let Some((id, server)) = link else {
             return Self::seeded(rand::random());

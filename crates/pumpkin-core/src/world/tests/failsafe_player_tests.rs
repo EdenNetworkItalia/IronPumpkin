@@ -940,7 +940,7 @@ fn shared_file(folder: &tempfile::TempDir, value: i32) -> TestResult {
     plugin.put_int("value", value);
     let mut data = NbtCompound::new();
     data.put_compound("plugin", plugin);
-    let bytes = pumpkin_nbt::Nbt::from(data).write()?;
+    let bytes = pumpkin_nbt::Nbt::from(data).try_write()?;
     std::fs::write(folder.path().join("pumpkin_custom_data.nbt"), bytes)?;
     Ok(())
 }

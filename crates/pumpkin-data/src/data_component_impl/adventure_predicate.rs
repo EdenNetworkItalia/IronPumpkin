@@ -17,7 +17,6 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 
-use crate::{Block, BlockStateId};
 use crate::data_component_impl::component_predicate::{
     Coded, DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey, Registry,
     decode_any_value, decode_partial, exact_components, holder_set, predicate_key,
@@ -25,6 +24,7 @@ use crate::data_component_impl::component_predicate::{
 use crate::data_component_impl::{IDSet, hash_ops};
 use crate::item_stack::nesting::NestingGuard;
 use crate::item_stack::partial::{self, left_out};
+use crate::{Block, BlockStateId};
 
 /// The most block predicates of one adventure mode predicate, and the most property matchers of
 /// one block predicate. Vanilla has no such bounds: its stream codecs use an unbounded
@@ -221,9 +221,11 @@ impl AdventureModePredicate {
                 .blocks
                 .as_ref()
                 .is_none_or(|blocks| blocks.contains(block))
-                && predicate.state.iter().flatten().all(|(name, matcher)| {
-                    matcher.matches(state, name)
-                })
+                && predicate
+                    .state
+                    .iter()
+                    .flatten()
+                    .all(|(name, matcher)| matcher.matches(state, name))
                 && predicate.nbt.as_ref().is_none_or(|expected| {
                     nbt.get_or_init(&block_entity)
                         .as_ref()

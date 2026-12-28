@@ -173,7 +173,7 @@ pub fn to_registry_nbt_bytes(def: &DamageTypeDefinition) -> Option<Box<[u8]>> {
     }
 
     Nbt::from(nbt)
-        .write_unnamed()
+        .try_write_unnamed()
         .inspect_err(|error| tracing::error!("Failed to encode a damage type: {error}"))
         .ok()
         .map(|bytes| bytes.to_vec().into_boxed_slice())

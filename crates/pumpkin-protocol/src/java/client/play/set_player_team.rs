@@ -178,7 +178,7 @@ mod tests {
             players: vec![name.clone()].into(),
         };
         let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)?;
+        packet.write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4.into())?;
         let mut data = bytes.as_slice();
         assert_eq!(data.get_str()?.as_ref(), "red");
         assert_eq!(data.get_u8()?, 3);

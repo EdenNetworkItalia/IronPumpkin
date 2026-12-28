@@ -454,7 +454,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         root.put_list("carvers", Vec::new());
         root.put_list("features", Vec::new());
 
-        let nbt_bytes = match pumpkin_nbt::Nbt::from(root).write_unnamed() {
+        let nbt_bytes = match pumpkin_nbt::Nbt::from(root).try_write_unnamed() {
             Ok(bytes) => bytes.to_vec().into_boxed_slice(),
             Err(error) => return Ok(Err(format!("custom biome does not encode: {error}"))),
         };

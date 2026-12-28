@@ -281,7 +281,7 @@ fn signs_of_a_chunk_older_than_5002_keep_their_click_commands() {
         })
         .collect();
     root.put_list("block_entities", block_entities);
-    let chunk = load(&pumpkin_nbt::Nbt::from(root).write().unwrap());
+    let chunk = load(&pumpkin_nbt::Nbt::from(root).try_write().unwrap());
 
     let pending = chunk.pending_block_entities.lock().unwrap();
     for (x, z) in [(3, 1), (4, 1), (5, 1)] {

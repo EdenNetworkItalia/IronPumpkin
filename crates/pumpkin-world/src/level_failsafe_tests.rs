@@ -326,7 +326,7 @@ async fn a_refused_spawn_chunk_does_not_block_the_start() {
     let (folder, region) = saved_world(Some(NEIGHBOUR)).await;
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", i32::MAX);
-    let newer = pumpkin_nbt::Nbt::new(String::new(), root).write();
+    let newer = pumpkin_nbt::Nbt::new(String::new(), root).try_write();
     let mut file = AnvilRegion::open(&region, Vector2::new(0, 0)).unwrap();
     let newer = AnvilRegion::encode_chunk(newer.unwrap(), &AnvilChunkConfig::default()).unwrap();
     file.stage_chunk(0, newer);

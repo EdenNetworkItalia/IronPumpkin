@@ -1180,7 +1180,6 @@ impl JavaClient {
         self.close_token.cancelled().await;
     }
 
-
     /// Disconnect packet for the current state. `None` in handshake/status.
     fn serialize_disconnect(&self, reason: &TextComponent) -> Option<Bytes> {
         match self.connection_state.load() {

@@ -36,7 +36,7 @@ impl JavaClient {
 
     fn answer_tag_query(&self, transaction_id: VarInt, mut compound: NbtCompound) {
         strip_for_client(&mut compound);
-        match Nbt::new(String::new(), compound).write_unnamed() {
+        match Nbt::new(String::new(), compound).try_write_unnamed() {
             Ok(bytes) => {
                 self.try_send_packet(&CTagQueryResponse::new(transaction_id, &bytes));
             }

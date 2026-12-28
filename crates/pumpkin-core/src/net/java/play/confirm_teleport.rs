@@ -445,7 +445,7 @@ mod view_tests {
     /// The bed can still stand in a chunk that does not load.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_chunk_does_not_cost_the_respawn_point() -> TestResult<()> {
-        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::OVERWORLD).await?;
+        let (_server, world, player, _peer) = java_player_in(&Dimension::OVERWORLD)?;
         let bed = BlockPos::new(2000 * 16 + 8, 64, 8);
         let regions = &world.level.level_folder.region_folder;
         for extension in ["mca", "linear", "pump"] {
@@ -987,7 +987,7 @@ mod view_tests {
         use pumpkin_util::math::position::BlockPos;
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
-        let (_directory, _server, world, player, peer) = java_player_with_peer().await?;
+        let (_server, world, player, peer) = java_player_with_peer()?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let pos = BlockPos::new(4, 64, 4);
         world

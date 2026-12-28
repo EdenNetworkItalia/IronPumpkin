@@ -257,7 +257,7 @@ pub fn json_to_nbt_tag(v: &Value) -> NbtTag {
 pub fn json_to_registry_nbt_bytes(val: &Value) -> Option<Box<[u8]>> {
     let written = match json_to_nbt_tag(val) {
         NbtTag::Compound(compound) => Nbt::from(compound)
-            .write_unnamed()
+            .try_write_unnamed()
             .map(|bytes| bytes.to_vec()),
         other => {
             let mut bytes = Vec::new();

@@ -816,11 +816,6 @@ impl CommandExecutor for TeamModifyNametagVisibilityExecutor {
     }
 }
 
-const DEATH_MESSAGE_VISIBILITY_UNCHANGED_ERROR: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::COMMANDS_TEAM_OPTION_DEATHMESSAGEVISIBILITY_UNCHANGED,
-    translation::java::COMMANDS_TEAM_OPTION_DEATHMESSAGEVISIBILITY_UNCHANGED,
-);
-
 struct TeamModifyDeathMessageVisibilityExecutor {
     value: NameTagVisibility,
 }

@@ -501,7 +501,10 @@ mod tests {
         world::BlockFlags,
     };
     use pumpkin_data::{
-        Block, data_component_impl::CanBreakImpl, dimension::Dimension, entity::EntityType,
+        Block,
+        data_component_impl::{AdventureModePredicate, CanBreakImpl},
+        dimension::Dimension,
+        entity::EntityType,
         item::Item,
     };
     use pumpkin_world::chunk::ChunkData;
@@ -938,7 +941,7 @@ mod tests {
         );
         let mut stack = ItemStack::new(1, &Item::ARROW);
         stack.set_data_component(CanBreakImpl {
-            predicate: NbtTag::Compound(predicate),
+            predicate: AdventureModePredicate::read(&NbtTag::Compound(predicate))?,
         });
         let hit = POS.to_centered_f64();
         let arrow = ArrowEntity::new_with_item(

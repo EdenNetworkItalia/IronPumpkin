@@ -200,7 +200,7 @@ fn attachments_survive_without_types_on_a_chunk() {
     for value in saved_values() {
         let mut root = nbt_root(&ChunkData::empty(3, 3).internal_to_bytes().unwrap());
         root.put(ATTACHMENTS_NBT_KEY, value.clone());
-        let bytes = Nbt::new(String::new(), root).write().unwrap();
+        let bytes = Nbt::new(String::new(), root).try_write().unwrap();
         let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(3, 3)).unwrap();
         let saved = nbt_root(&loaded.internal_to_bytes().unwrap());
         assert_eq!(saved.get(ATTACHMENTS_NBT_KEY), Some(&value));
