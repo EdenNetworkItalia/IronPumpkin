@@ -15,7 +15,7 @@ use pumpkin_data::{
     tag::{self, Taggable},
 };
 use pumpkin_inventory::{
-    Clearable, Inventory, UnreadSlots, sync_read_items_from_nbt, sync_write_items_to_nbt,
+    Clearable, Closed, Inventory, UnreadSlots, sync_read_items_from_nbt, sync_write_items_to_nbt,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
