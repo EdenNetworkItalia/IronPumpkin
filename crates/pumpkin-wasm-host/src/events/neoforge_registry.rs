@@ -1,6 +1,8 @@
 //! Host side of the interface `neoforge-events`: registration by name, and the data of an event as
 //! free functions on the published `event` resource.
 
+use std::sync::Arc;
+
 use pumpkin_core::plugin::{
     Payload,
     api::events::network::PlayerNegotiationEvent,
