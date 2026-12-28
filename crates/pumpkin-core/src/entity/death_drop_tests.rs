@@ -449,3 +449,30 @@ async fn an_enderman_drops_its_block_only_with_its_death_loot() -> TestResult {
     }
     Ok(())
 }
+
+/// Vanilla `CopperGolem.dropEquipment` drops the preserved equipment at every death.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copper_golem_drops_its_preserved_item_once() -> TestResult {
+    for mob_drops in [false, true] {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.mob_drops = mob_drops);
+        let golem = scene.spawn(&EntityType::COPPER_GOLEM);
+        let Some(mob) = golem.get_mob() else {
+            panic!("not a mob");
+        };
+        let mob = mob.get_mob_entity();
+        mob.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(3, &Item::DIAMOND));
+        mob.set_guaranteed_drop(&EquipmentSlot::MAIN_HAND);
+
+        kill_mob(&golem);
+
+        let diamonds: Vec<_> = scene
+            .item_counts()
+            .into_iter()
+            .filter(|(item, _)| *item == Item::DIAMOND.id)
+            .collect();
+        assert_eq!(diamonds, [(Item::DIAMOND.id, 3)], "mob_drops: {mob_drops}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}

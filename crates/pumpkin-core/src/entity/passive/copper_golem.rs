@@ -397,6 +397,12 @@ impl Mob for CopperGolemEntity {
         self.close_opened_chest();
     }
 
+    // `CopperGolem.dropEquipment` drops the preserved equipment at every death, with or without
+    // loot.
+    fn drop_inventory(&self) {
+        self.mob_entity.drop_preserved_equipment();
+    }
+
     fn make_brain(&self, packed: &PackedMemories) -> Brain {
         ai::make_brain(self, packed)
     }
