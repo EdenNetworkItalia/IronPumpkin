@@ -15,6 +15,7 @@ use pumpkin_core::{
     },
     plugin::{
         attachments::{ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY},
+        guest_call,
         player::player_teleport::TeleportCause,
     },
     server::Server,
@@ -173,6 +174,17 @@ impl TryFrom<EntityTypeIndex> for &'static InternalEntityType {
             .copied()
             .ok_or_else(|| format!("Invalid entity type index: {index}"))
     }
+}
+
+/// The block entity data that the running guest call has read, kept by the store of the plugin.
+pub trait BlockDataReads: Sync {
+    /// Keeps `data` until the guest call ends.
+    fn remember(&self, world: ::uuid::Uuid, pos: InternalBlockPos, data: pumpkin_nbt::NbtCompound);
+
+    /// What this guest call read last at `pos`.
+    fn get(&self, world: ::uuid::Uuid, pos: InternalBlockPos) -> Option<pumpkin_nbt::NbtCompound>;
+
+    fn forget(&self, world: ::uuid::Uuid, pos: InternalBlockPos);
 }
 
 /// Runtime callbacks for Wasm chunk generators and synchronous worldgen workers.
@@ -846,9 +858,18 @@ impl EntityHandle {
         tags.contains(tag)
     }
 
+    /// Removes this entity from its world at once. The `entity-leave-level-event` follows after the
+    /// guest call returns, so that a Wasm handler can run.
     pub fn remove(&self) {
-        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
-        self.0.get_entity().remove();
+        // Removed at once: until the end of the guest call, a player or a hopper could take an item
+        // that the guest has read. Only `EntityLeaveLevelEvent` waits.
+        let entity = Arc::clone(&self.0);
+        let world = entity.get_entity().world.load_full();
+        if world.claim_discard(entity.as_ref()) {
+            guest::defer("entity remove", move || {
+                world.finish_discard(entity.as_ref());
+            });
+        }
     }
 
     /// Performs a raycast from the entity's eye position in its looking direction.
@@ -1818,12 +1839,23 @@ impl WorldHandle {
     }
 
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
-    pub fn get_block_entity_nbt(&self, pos: BlockPos) -> HostResult<Option<Vec<u8>>, String> {
+    pub fn get_block_entity_nbt(
+        &self,
+        ctx: &HostContext<'_>,
+        pos: BlockPos,
+    ) -> HostResult<Option<Vec<u8>>, String> {
         let internal_pos = InternalBlockPos::from(pos);
+        let reads = ctx.block_data_reads;
+        if let Some(reads) = reads {
+            reads.forget(self.0.uuid, internal_pos);
+        }
 
         let mut nbt = if let Some(entity) = self.0.get_block_entity(&internal_pos) {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_internal(&mut nbt);
+            if let Some(reads) = reads {
+                reads.remember(self.0.uuid, internal_pos, nbt.clone());
+            }
             nbt
         } else {
             let pending = self
@@ -1862,10 +1894,13 @@ impl WorldHandle {
         Ok(Some(bytes.to_vec()))
     }
 
-    /// Restores a block entity from raw NBT bytes at the given position.
+    /// Restores a block entity from raw NBT bytes at the given position, at once.
     /// The NBT must contain a valid "id" field (e.g. "minecraft:chest").
+    /// When this guest call read the data at `pos` with `get-block-entity-nbt` before, and an
+    /// item moved since then, this returns an error and changes nothing: read them again.
     pub fn set_block_entity_nbt(
         &self,
+        ctx: &HostContext<'_>,
         pos: BlockPos,
         nbt_data: &[u8],
     ) -> HostResult<Result<(), String>, String> {
@@ -1910,7 +1945,28 @@ impl WorldHandle {
             )));
         }
 
-        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
+        // The content changes at once: until the end of the guest call, a hopper could move an item
+        // that `nbt` still has. Only what fires events for Wasm handlers waits. After an error the
+        // old read stays known, so a second write without a new read fails too.
+        let reads = ctx.block_data_reads;
+        let read = reads.and_then(|reads| reads.get(self.0.uuid, internal_pos));
+        let swapped = guest_call::native_handlers_only(|| {
+            self.0
+                .swap_block_entity_data(internal_pos, &nbt, read.as_ref())
+        });
+        let screens = Arc::clone(&self.0);
+        let Ok(swap) = swapped else {
+            guest::defer("world set-block-entity-nbt", move || {
+                screens.close_container_screens_at(&internal_pos);
+            });
+            return Ok(Err(
+                "The content of the block entity changed after the read: read it again".to_string(),
+            ));
+        };
+        if swap.is_none() && read.is_some() {
+            return Ok(Err("The block entity is gone since the read".to_string()));
+        }
+
         // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
         if let Some(custom_data) = nbt
             .get_compound("PumpkinCustomData")
@@ -1922,25 +1978,24 @@ impl WorldHandle {
         } else {
             self.0.custom_block_entity_data.remove(&internal_pos);
         }
-
-        // A loaded block entity never reads the pending NBT again, so swap in
-        // a new one like `/clone` does, which also sends it to clients.
-        if current.is_some() {
-            // Open screens hold the old block entity's inventory, and clicks
-            // there would no longer reach the block.
-            self.0.close_container_screens_at(&internal_pos);
-            self.0.add_block_entity_from_nbt(block_entity, &nbt);
-            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
-            self.0
-                .update_neighbour_for_output_signal(&internal_pos, self.0.get_block(&internal_pos));
-            return Ok(Ok(()));
+        if swap.is_none() {
+            guest_call::native_handlers_only(|| {
+                self.0.add_block_entity_from_nbt(block_entity, &nbt);
+            });
+            // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
+            // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
+            self.0.add_block_entity_nbt(internal_pos, &nbt);
         }
-
-        self.0.add_block_entity_from_nbt(block_entity, &nbt);
-        // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
-        // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
-        self.0.add_block_entity_nbt(internal_pos, &nbt);
-        self.0.close_container_screens_at(&internal_pos);
+        if let Some(reads) = reads {
+            reads.remember(self.0.uuid, internal_pos, nbt);
+        }
+        guest::defer("world set-block-entity-nbt", move || {
+            // Open screens hold the inventory of the old block entity.
+            screens.close_container_screens_at(&internal_pos);
+            if let Some(swap) = swap {
+                screens.finish_data_swap(&swap);
+            }
+        });
         Ok(Ok(()))
     }
 
@@ -2215,9 +2270,13 @@ impl WorldHandle {
     /// Removes the block entity at the specified position, if any.
     pub fn remove_block_entity(&self, pos: BlockPos) {
         let internal_pos = InternalBlockPos::from(pos);
-        // The write of this function comes from the compare-and-replace work on `t3/m4-join`.
-        self.0.remove_block_entity(&internal_pos);
-        self.0.close_container_screens_at(&internal_pos);
+        // Removed at once: until the end of the guest call, a hopper could take an item that the
+        // guest has read. Only the close of the open screens fires an event, so it waits.
+        guest_call::native_handlers_only(|| self.0.remove_block_entity(&internal_pos));
+        let world = Arc::clone(&self.0);
+        guest::defer("world remove-block-entity", move || {
+            world.close_container_screens_at(&internal_pos);
+        });
     }
 
     /// Plays a sound with an explicit random seed for audible players in the world (Java Edition only).

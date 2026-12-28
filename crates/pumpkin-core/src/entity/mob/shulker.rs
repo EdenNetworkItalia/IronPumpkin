@@ -226,6 +226,19 @@ impl ShulkerEntity {
     }
 
     pub fn set_raw_peek(&self, amount: u8) {
+        self.update_covered_armor(amount);
+        self.run_peek_effects(amount);
+        self.store_peek(amount);
+    }
+
+    /// The part of [`Self::set_raw_peek`] that fires no event. [`Self::run_peek_effects`] follows
+    /// on a thread that can wait for event handlers.
+    pub fn store_raw_peek(&self, amount: u8) {
+        self.update_covered_armor(amount);
+        self.store_peek(amount);
+    }
+
+    fn update_covered_armor(&self, amount: u8) {
         let living = &self.mob_entity.living_entity;
         living.update_attribute(&Attributes::ARMOR, |attribute| {
             attribute.remove_modifier(COVERED_ARMOR_MODIFIER_ID);
@@ -237,6 +250,9 @@ impl ShulkerEntity {
                 });
             }
         });
+    }
+
+    pub fn run_peek_effects(&self, amount: u8) {
         self.play_entity_sound(
             if amount == 0 {
                 Sound::EntityShulkerClose
@@ -246,7 +262,7 @@ impl ShulkerEntity {
             1.0,
             1.0,
         );
-        let entity = &living.entity;
+        let entity = &self.mob_entity.living_entity.entity;
         entity.world.load().emit_game_event_with_context(
             if amount == 0 {
                 GameEvent::ContainerClose
@@ -257,7 +273,6 @@ impl ShulkerEntity {
             entity.pos.load(),
             &GameEventContext::new(Some(self), None),
         );
-        self.store_peek(amount);
     }
 
     // Vanilla's direct DATA_PEEK_ID writes leave the covered modifier unchanged.

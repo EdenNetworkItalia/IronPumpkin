@@ -1,4 +1,4 @@
-use crate::guest;
+use crate::{block_entity::store_in_jukebox, guest};
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::item_stack::ItemStack as Stack;
 use pumpkin_inventory::{
@@ -23,8 +23,7 @@ pub type Hand = crate::event_types::Hand;
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn Storage>),
-    /// The inventory of a jukebox: its changes fire game events, so the calls that return nothing
-    /// run through the deferred queue, in call order with the jukebox imports.
+    /// The inventory of a jukebox: its changes fire game events, which wait in the deferred queue.
     Jukebox(Arc<dyn Storage>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
@@ -228,10 +227,8 @@ impl Inventory {
 
     /// Sets a slot for an import that returns nothing.
     fn put(&self, slot: usize, stack: Stack) {
-        // A jukebox fires the game event of the record here.
         if let InventoryProvider::Jukebox(inv) = &self.0 {
-            let inv = Arc::clone(inv);
-            guest::defer("inventory set-item", move || inv.set_stack(slot, stack));
+            store_in_jukebox(inv, stack);
         } else {
             self.set_slot(slot, stack);
         }
@@ -331,13 +328,16 @@ impl Inventory {
         snapshot(self.get_slot(slot as usize))
     }
 
-    /// Sets the item in the specified slot index.
+    /// Sets the item in the specified slot index at once. For the inventory of a jukebox, the
+    /// events follow after the guest call returns, as for `set-stack` of its container.
     #[api(blocking)]
     pub fn set_item(&self, slot: u32, item: Option<ItemStack>) {
         self.put(slot as usize, copy_optional(item));
     }
 
-    /// Removes and returns the item in the specified slot index.
+    /// Removes and returns the item in the specified slot index, in one step: no hopper and no
+    /// player takes it too. Outside an event handler or a command, take an item with this
+    /// function: an item from `get-item` can be old when the plugin writes it back.
     #[api(blocking)]
     #[must_use]
     pub fn remove_item(&self, slot: u32) -> Option<ItemStack> {
@@ -364,7 +364,8 @@ impl Inventory {
         snapshot(old_stack)
     }
 
-    /// Clears all items from this inventory.
+    /// Clears all items from this inventory at once. For the inventory of a jukebox, the events
+    /// follow as for `set-item`.
     #[api(blocking)]
     pub fn clear(&self) {
         match &self.0 {
@@ -372,10 +373,8 @@ impl Inventory {
                 inv.clear();
                 inv.mark_dirty();
             }
-            // A jukebox fires the game event of the stop here.
             InventoryProvider::Jukebox(inv) => {
-                let inv = Arc::clone(inv);
-                guest::defer("inventory clear", move || inv.clear());
+                store_in_jukebox(inv, Stack::EMPTY.clone());
             }
             InventoryProvider::PlayerMain(player) => {
                 clear_main_slots(player);

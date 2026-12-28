@@ -39,6 +39,7 @@ use wasmtime::{Engine, Store};
 
 pub mod args;
 mod bindings;
+pub mod block_data_reads;
 pub mod commands;
 pub mod common;
 pub mod concurrent_store;
@@ -672,6 +673,15 @@ pub(crate) async fn run_blocking<R: Send + 'static>(
             > 0
     });
     let guest_call = pumpkin_core::plugin::guest_call::current();
+    // `init_plugin` runs before the instance is attached, outside any chain.
+    if accessor.with(|mut host| host.get().plugin.is_none()) {
+        return tokio::task::spawn_blocking(move || match guest_call {
+            Some(call) => pumpkin_core::plugin::guest_call::enter(&call, operation),
+            None => operation(),
+        })
+        .await
+        .map_err(|error| wasmtime::Error::msg(format!("Host operation failed: {error}")));
+    }
     active_plugin(accessor)?
         .store
         .spawn_blocking_in_active_context(move || {

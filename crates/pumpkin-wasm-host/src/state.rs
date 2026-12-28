@@ -35,6 +35,7 @@ pub struct PluginHostState {
     pub item_hook_handlers: Arc<std::sync::atomic::AtomicU32>,
     /// The host work that a synchronous import defers until the guest call returns.
     pub deferred: crate::deferred::DeferredQueue,
+    pub block_data_reads: std::sync::Mutex<crate::block_data_reads::BlockDataReads>,
     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
     pub native_data_folder: Option<String>,
     /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
@@ -85,6 +86,7 @@ impl PluginHostState {
             marketplace_metadata: None,
             item_hook_handlers: Arc::default(),
             deferred: crate::deferred::DeferredQueue::default(),
+            block_data_reads: std::sync::Mutex::default(),
             native_data_folder: None,
             cache_dir: None,
         }
@@ -159,6 +161,7 @@ impl PluginHostState {
                 .map(|plugin| plugin as Weak<dyn pumpkin_plugin_host::world::GeneratorBackend>),
             cache_dir: self.cache_dir.as_deref(),
             permissions: &self.permissions,
+            block_data_reads: Some(&self.block_data_reads),
         }
     }
 
@@ -213,6 +216,8 @@ impl ApiSnapshot {
             generators: self.generators.clone(),
             cache_dir: self.cache_dir.as_deref(),
             permissions: &self.permissions,
+            // The imports that read or write block entity data are synchronous.
+            block_data_reads: None,
         }
     }
 }

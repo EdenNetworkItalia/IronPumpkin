@@ -52,6 +52,7 @@ pub struct HostContext<'a> {
     pub generators: Option<std::sync::Weak<dyn world::GeneratorBackend>>,
     pub cache_dir: Option<&'a std::path::Path>,
     pub permissions: &'a [String],
+    pub block_data_reads: Option<&'a dyn world::BlockDataReads>,
 }
 
 impl<'a> HostContext<'a> {

@@ -11,19 +11,22 @@
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
 
+mod queued_call;
+
 use std::sync::{Arc, mpsc};
 
 use pumpkin_core::{
     block::entities::{BlockEntity, hopper::HopperBlockEntity},
     entity::{Entity, EntityBase, item::ItemEntity},
+    plugin::guest_call::InGuestCall,
 };
 use pumpkin_data::{Block, entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_inventory::Inventory;
-use pumpkin_plugin_runtime::{
-    LegacySyncReentry, RuntimeSpawner, SpawnError, SpawnFuture, StoreExecutor,
-};
+use pumpkin_plugin_host::block_entity::ContainerBlockEntity;
+use pumpkin_plugin_runtime::{LegacySyncReentry, RuntimeSpawner, SpawnError, SpawnFuture};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_wasm_host::{
+    concurrent_store::start_legacy_store,
     pumpkin::plugin::{
         block_entity::{
             ContainerBlockEntity as WitContainer, HostContainerBlockEntity,
@@ -33,7 +36,7 @@ use pumpkin_wasm_host::{
         inventory::{HostInventoryWithStore, Inventory as WitInventory},
         world::{Entity as WitEntity, HostEntity, HostWorld, World as WitWorld},
     },
-    state::{ContainerBlockEntity, InventoryProvider, PluginHostState},
+    state::{InventoryProvider, PluginHostState},
 };
 use pumpkin_world::world::BlockFlags;
 use wasmtime::{
@@ -60,12 +63,16 @@ fn in_guest_call<R>(
     let (release, held) = mpsc::channel::<()>();
     let queue = state.deferred.clone();
     let runtime = support::RUNTIME.handle();
+    let call = queued_call::of(&state, runtime);
     queue.push(runtime, "the hold of the test", move || {
         let _ = held.recv();
     });
     let mut store = Store::new(&engine(), state);
     runtime
-        .block_on(store.run_concurrent(async |accessor| guest(accessor).await))
+        .block_on(InGuestCall::new(
+            call,
+            Box::pin(store.run_concurrent(async |accessor| guest(accessor).await)),
+        ))
         .unwrap()
         .unwrap();
     let result = after();
@@ -291,10 +298,14 @@ fn old_block_entity_data_are_refused_until_the_next_read() {
 
     let results = support::RUNTIME.block_on(async {
         let store = Store::new(&engine(), state);
-        let store =
-            StoreExecutor::start(store, LegacySyncReentry::default(), Arc::new(TestSpawner))
-                .await
-                .unwrap();
+        let store = start_legacy_store(
+            "test".to_owned(),
+            store,
+            LegacySyncReentry::default(),
+            Arc::new(TestSpawner),
+        )
+        .await
+        .unwrap();
         let old = Arc::new(std::sync::Mutex::new(Vec::new()));
         let read = old.clone();
         let one_call = store.call_guest(move |mut guest| {

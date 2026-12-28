@@ -8,6 +8,8 @@
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
 
+mod queued_call;
+
 use std::{
     sync::{
         Arc, Mutex,
@@ -19,7 +21,9 @@ use std::{
 
 use pumpkin_core::{
     entity::item::ItemEntity,
-    plugin::{BoxFuture, EventHandler, EventPriority, world::level_tick::LevelTickEventPre},
+    plugin::{
+        BoxFuture, EventHandler, EventPriority, guest_call, world::level_tick::LevelTickEventPre,
+    },
     server::Server,
 };
 use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
@@ -113,6 +117,7 @@ impl EventHandler<LevelTickEventPre> for WritesBack {
     ) -> BoxFuture<'a, ()> {
         if self.armed.swap(false, Ordering::AcqRel) {
             let mut state = self.state.lock().unwrap();
+            let call = queued_call::of(&state, support::RUNTIME.handle());
             let owned: Resource<WitWorld> = state.add(support::world()).unwrap();
             for (BlockPos(at), _) in region().filter(|(_, is_barrel)| *is_barrel) {
                 let world = || Resource::new_borrow(owned.rep());
@@ -122,7 +127,9 @@ impl EventHandler<LevelTickEventPre> for WritesBack {
                     z: at.z,
                 };
                 let data = state.get_block_entity_nbt(world(), pos).unwrap().unwrap();
-                let written = state.set_block_entity_nbt(world(), pos, data).unwrap();
+                let written =
+                    guest_call::enter(&call, || state.set_block_entity_nbt(world(), pos, data))
+                        .unwrap();
                 assert_eq!(written, Ok(()));
             }
         }

@@ -3,7 +3,10 @@
 //! A guest reads the data, changes a key and writes them back. Another world ticks beside it, so a
 //! hopper can move an item between the two calls, and the write would copy or delete that item.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+};
 
 use pumpkin_nbt::NbtCompound;
 use pumpkin_plugin_runtime::ReentryContext;
@@ -44,5 +47,26 @@ impl BlockDataReads {
         {
             reads.remove(&(world, pos));
         }
+    }
+}
+
+impl pumpkin_plugin_host::world::BlockDataReads for Mutex<BlockDataReads> {
+    fn remember(&self, world: Uuid, pos: BlockPos, data: NbtCompound) {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remember(world, pos, data);
+    }
+
+    fn get(&self, world: Uuid, pos: BlockPos) -> Option<NbtCompound> {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(world, pos)
+            .cloned()
+    }
+
+    fn forget(&self, world: Uuid, pos: BlockPos) {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget(world, pos);
     }
 }

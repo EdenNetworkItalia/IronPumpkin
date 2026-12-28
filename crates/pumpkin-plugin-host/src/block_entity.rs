@@ -400,13 +400,37 @@ pub struct Container {
 }
 
 impl Container {
-    /// The changes of a jukebox fire game events, so the calls that return nothing defer, in call
-    /// order with each other.
     fn is_jukebox(&self) -> bool {
         self.provider
             .as_any()
             .is::<entities::jukebox::JukeboxBlockEntity>()
     }
+}
+
+/// Puts `stack` in the jukebox `inventory` and returns the record that was there. The item changes
+/// at once: until the end of the guest call, a hopper could take a record that the guest has read.
+/// The game events defer, in call order with those of `start-playing` and `stop-playing`.
+pub(crate) fn store_in_jukebox(
+    inventory: &Arc<dyn pumpkin_inventory::Inventory>,
+    stack: pumpkin_data::item_stack::ItemStack,
+) -> pumpkin_data::item_stack::ItemStack {
+    let Some(jukebox) = inventory
+        .as_any()
+        .downcast_ref::<entities::jukebox::JukeboxBlockEntity>()
+    else {
+        return pumpkin_data::item_stack::ItemStack::EMPTY.clone();
+    };
+    let previous = jukebox.store_stack(stack);
+    let inventory = Arc::clone(inventory);
+    guest::defer("jukebox item", move || {
+        if let Some(jukebox) = inventory
+            .as_any()
+            .downcast_ref::<entities::jukebox::JukeboxBlockEntity>()
+        {
+            jukebox.run_effects();
+        }
+    });
+    previous
 }
 
 #[repr(transparent)]
@@ -453,40 +477,55 @@ impl ContainerBlockEntityView {
         (!stack.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(stack)))
     }
 
+    /// Sets the stack in `slot` at once. The `generic-game-event` of a jukebox and the start or
+    /// stop of its song follow after the guest call returns, in call order with
+    /// `start-playing` and `stop-playing`.
     #[api(blocking)]
     pub fn set_stack(&self, slot: u32, stack: Option<ItemStack>) {
         let stack = stack.map_or_else(
             || pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
             |stack| stack.blocking_lock().clone(),
         );
-        let inventory = self.0.inventory.clone();
         if self.0.is_jukebox() {
-            guest::defer("container set-stack", move || {
-                inventory.set_stack(slot as usize, stack);
-            });
+            store_in_jukebox(&self.0.inventory, stack);
         } else {
-            inventory.set_stack(slot as usize, stack);
+            self.0.inventory.set_stack(slot as usize, stack);
         }
     }
 
+    /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
+    /// an item of it too. Outside an event handler or a command, take an item with this
+    /// function: a stack from `get-stack` can be old when the plugin writes it back. The events
+    /// of a jukebox follow as for `set-stack`. For another container, every event fired during
+    /// this call reaches native handlers only: a Wasm handler does not get it.
     #[must_use]
     pub fn remove_stack(&self, slot: u32) -> Option<ItemStack> {
-        // A jukebox fires the game event of the stop here, and a shelf the one of its change.
+        if self.0.is_jukebox() {
+            let removed = store_in_jukebox(
+                &self.0.inventory,
+                pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            );
+            return (!removed.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(removed)));
+        }
+        // A shelf fires the game event of its change here.
         guest_call::native_handlers_only(|| {
             crate::inventory::remove_stack(self.0.inventory.as_ref(), slot as usize)
         })
     }
 
+    /// Removes every stack at once. The events of a jukebox follow as for `set-stack`.
     pub fn clear(&self) {
-        let inventory = self.0.inventory.clone();
         if self.0.is_jukebox() {
-            guest::defer("container clear", move || inventory.clear());
+            store_in_jukebox(
+                &self.0.inventory,
+                pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            );
             return;
         }
         guest_call::native_handlers_only(|| {
-            inventory.clear();
+            self.0.inventory.clear();
             // A shelf fires its game event here.
-            inventory.mark_dirty();
+            self.0.inventory.mark_dirty();
         });
     }
 }
@@ -1200,17 +1239,20 @@ impl JukeboxBlockEntityView {
         self.0.is_playing()
     }
 
+    /// Stops the record. The sound and the `generic-game-event` follow after the guest call
+    /// returns, in call order with the other calls of the jukebox.
     pub fn stop_playing(&self) {
         let jukebox = self.0.clone();
-        guest::defer("jukebox stop-playing", move || jukebox.stop_playing());
+        jukebox.queue_stop();
+        guest::defer("jukebox stop-playing", move || jukebox.run_effects());
     }
 
+    /// Starts the record. The sound and the `generic-game-event` follow after the guest call
+    /// returns, in call order with the other calls of the jukebox.
     pub fn start_playing(&self, length_in_ticks: u64) {
         let jukebox = self.0.clone();
-        // In order with a deferred `stop-playing`.
-        guest::defer("jukebox start-playing", move || {
-            jukebox.start_playing(length_in_ticks);
-        });
+        jukebox.queue_start(length_in_ticks);
+        guest::defer("jukebox start-playing", move || jukebox.run_effects());
     }
 }
 

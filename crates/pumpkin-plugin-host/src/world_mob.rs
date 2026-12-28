@@ -697,6 +697,8 @@ impl MobHandle {
 
     /// Sets the specialized mob-specific data for this mob.
     /// Returns false if the provided data variant is incompatible with this mob.
+    /// The data change at once. The peek sound and game event of a shulker follow after the guest
+    /// call returns, so that a Wasm handler of them can run.
     #[allow(clippy::too_many_lines)]
     #[must_use]
     pub fn set_mob_data(&self, data: MobData) -> bool {
@@ -789,9 +791,14 @@ impl MobHandle {
             MobData::Shulker(shulker_data) => {
                 if let Some(shulker) = any.downcast_ref::<ShulkerEntity>() {
                     shulker.set_attach_face(shulker_data.attached_face.into());
-                    // The peek plays a sound, which fires an event. See the compare-and-replace work
-                    // on `t3/m4-join` for the write.
-                    shulker.set_raw_peek(shulker_data.peek_amount);
+                    let amount = shulker_data.peek_amount;
+                    shulker.store_raw_peek(amount);
+                    let entity = Arc::clone(&self.0);
+                    crate::guest::defer("mob set-mob-data", move || {
+                        if let Some(shulker) = entity.cast_any().downcast_ref::<ShulkerEntity>() {
+                            shulker.run_peek_effects(amount);
+                        }
+                    });
                     shulker.set_color(shulker_data.color.map(u8::from));
                     return true;
                 }
