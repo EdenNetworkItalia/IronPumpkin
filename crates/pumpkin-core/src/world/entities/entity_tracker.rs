@@ -960,14 +960,23 @@ impl TrackedEntity {
 
     /// The chunk tasks pair viewers during a tick. A viewer that got a move before its spawn
     /// packet would stay beside the entity, so a send at the same time asks for a new one. A
-    /// teleport sends its place outside [`Self::send_changes`], and changes the last sent one.
+    /// teleport sends its place and rotation outside [`Self::send_changes`], and changes the last
+    /// sent ones.
     fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
-        let last_sent_pos = &self.entity.get_entity().last_sent_pos;
-        let (sends, pos) = (self.sends.load(Ordering::SeqCst), last_sent_pos.load());
+        let entity = self.entity.get_entity();
+        let last_sent = || {
+            let rotation = [
+                entity.last_sent_yaw.load(Ordering::SeqCst),
+                entity.last_sent_pitch.load(Ordering::SeqCst),
+                entity.last_sent_head_yaw.load(Ordering::SeqCst),
+            ];
+            (entity.last_sent_pos.load(), rotation)
+        };
+        let (sends, before) = (self.sends.load(Ordering::SeqCst), last_sent());
         self.send_pairing_packets(viewer);
         if !sends.is_multiple_of(2)
             || self.sends.load(Ordering::SeqCst) != sends
-            || last_sent_pos.load() != pos
+            || last_sent() != before
         {
             self.resync.store(true, Ordering::SeqCst);
         }
