@@ -256,15 +256,15 @@ fn is_jukebox(container: &state::ContainerBlockEntity) -> bool {
     container.provider.as_any().is::<Jukebox>()
 }
 
-/// Puts `stack` in the jukebox `inventory` and returns the record that was there. The item changes
-/// at once: until the end of the guest call, a hopper could take a record that the guest has read.
-/// The game events defer, in call order with those of `start-playing` and `stop-playing`.
+/// Puts `stack` in the jukebox `inventory`. The item changes at once: until the end of the guest
+/// call, a hopper could take a record that the guest has read. The game events defer, in call order
+/// with those of `start-playing` and `stop-playing`.
 pub(crate) fn store_in_jukebox(
     host: &PluginHostState,
     inventory: Arc<dyn Inventory>,
     stack: ItemStack,
-) -> wasmtime::Result<ItemStack> {
-    let previous = inventory
+) -> wasmtime::Result<()> {
+    inventory
         .as_any()
         .downcast_ref::<Jukebox>()
         .ok_or_else(|| wasmtime::Error::msg("The inventory is no jukebox"))?
@@ -273,8 +273,7 @@ pub(crate) fn store_in_jukebox(
         if let Some(jukebox) = inventory.as_any().downcast_ref::<Jukebox>() {
             jukebox.run_effects();
         }
-    })?;
-    Ok(previous)
+    })
 }
 
 fn get_container_from_be(
@@ -343,15 +342,11 @@ impl HostContainerBlockEntity for PluginHostState {
         res: Resource<ContainerBlockEntity>,
         slot: u32,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
-        let container = self.get(&res)?.clone();
-        let removed = if is_jukebox(&container) {
-            store_in_jukebox(self, container.inventory, ItemStack::EMPTY.clone())?
-        } else {
-            // A chiseled bookshelf fires a game event here.
-            pumpkin_core::plugin::guest_call::native_handlers_only(|| {
-                container.inventory.remove_stack(slot as usize)
-            })
-        };
+        let inventory = self.get(&res)?.inventory.clone();
+        // A jukebox fires the game event of the stop here, and those of the earlier calls.
+        let removed = pumpkin_core::plugin::guest_call::native_handlers_only(|| {
+            inventory.remove_stack(slot as usize)
+        });
         if removed.is_empty() {
             Ok(None)
         } else {
@@ -362,10 +357,9 @@ impl HostContainerBlockEntity for PluginHostState {
     fn clear(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<()> {
         let container = self.get(&res)?.clone();
         if is_jukebox(&container) {
-            store_in_jukebox(self, container.inventory, ItemStack::EMPTY.clone())?;
-        } else {
-            container.inventory.clear();
+            return store_in_jukebox(self, container.inventory, ItemStack::EMPTY.clone());
         }
+        container.inventory.clear();
         Ok(())
     }
 
@@ -389,9 +383,7 @@ impl HostContainerBlockEntityWithStore<PluginHostState> for HasSelf<PluginHostSt
         let inventory = container.inventory.clone();
 
         if is_jukebox(&container) {
-            return accessor
-                .with(|mut host| store_in_jukebox(host.get(), inventory, stack))
-                .map(drop);
+            return accessor.with(|mut host| store_in_jukebox(host.get(), inventory, stack));
         }
         crate::run_blocking(accessor, move || inventory.set_stack(slot as usize, stack)).await
     }

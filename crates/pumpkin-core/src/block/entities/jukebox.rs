@@ -382,11 +382,10 @@ impl JukeboxBlockEntity {
     }
 
     /// [`Inventory::set_stack`] without its effects, which fire events and wait for
-    /// [`Self::run_effects`]. Returns the item that `stack` replaces.
-    pub fn store_stack(&self, stack: ItemStack) -> ItemStack {
-        let previous = self.store_the_item(stack, |_| true);
+    /// [`Self::run_effects`].
+    pub fn store_stack(&self, stack: ItemStack) {
+        self.store_the_item(stack, |_| true);
         self.mark_dirty();
-        previous.unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 
     /// [`Self::start_playing`] in order with the effects of [`Self::store_stack`].

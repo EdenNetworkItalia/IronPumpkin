@@ -449,9 +449,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         let provider = accessor.get_res(&res)?;
         if let InventoryProvider::Jukebox(inv) = provider {
-            return accessor
-                .with(|mut host| store_in_jukebox(host.get(), inv, stack))
-                .map(drop);
+            return accessor.with(|mut host| store_in_jukebox(host.get(), inv, stack));
         }
         crate::run_blocking(accessor, move || {
             provider_set_slot(&provider, slot as usize, stack);
@@ -483,9 +481,7 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let provider = accessor.get_res(&res)?;
         if let InventoryProvider::Jukebox(inv) = provider {
             let empty = pumpkin_data::item_stack::ItemStack::EMPTY.clone();
-            return accessor
-                .with(|mut host| store_in_jukebox(host.get(), inv, empty))
-                .map(drop);
+            return accessor.with(|mut host| store_in_jukebox(host.get(), inv, empty));
         }
         crate::run_blocking(accessor, move || provider_clear(&provider)).await
     }
