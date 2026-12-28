@@ -3241,7 +3241,8 @@ mod tests {
         for result in [chunk.to_bytes(), chunk.to_pump_bytes(), entities.to_bytes()] {
             assert!(result.is_ok(), "{result:?}");
         }
-        let entities = ChunkEntityData::from_bytes(&entities.to_bytes().unwrap(), Vector2::new(0, 0));
+        let entities =
+            ChunkEntityData::from_bytes(&entities.to_bytes().unwrap(), Vector2::new(0, 0));
         let entities = entities.expect("the entities parse");
         let entities = entities.data.lock().unwrap();
         assert_eq!(entities[0].get_string("text"), Some(""));
