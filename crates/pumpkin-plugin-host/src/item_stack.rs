@@ -194,6 +194,7 @@ impl ItemStack {
     // unlocked while the damage runs, so a handler can read it. The write-back overwrites a change
     // that a handler made to this stack in the meantime.
     #[api(blocking)]
+    #[must_use]
     pub fn damage_item(&self, amount: i32) -> bool {
         let mut copy = self.0.blocking_lock().clone();
         let result = copy.damage_item(amount);

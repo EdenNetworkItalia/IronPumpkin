@@ -7,7 +7,7 @@ use pumpkin_core::plugin::guest_call;
 /// A synchronous import holds the root permit of its store, so a blocking fire inside it cannot
 /// reach a Wasm handler. Outside a guest call, as for a native plugin, `run` runs at once.
 /// `label` names the work in the log.
-pub(crate) fn defer(label: &str, run: impl FnOnce() + Send + 'static) {
+pub fn defer(label: &str, run: impl FnOnce() + Send + 'static) {
     match guest_call::current() {
         Some(call) => call.defer(label, Box::new(run)),
         None => run(),
