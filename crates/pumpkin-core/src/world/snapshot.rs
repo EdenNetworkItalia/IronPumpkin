@@ -1691,7 +1691,7 @@ impl Forest {
         if let Some(data) = &mut data
             && player.dies_with_items()
         {
-            // The respawn of a dead player clears its inventory.
+            // The respawn of a dead player clears its inventory and its experience.
             data.put("Health", NbtTag::Float(1.0));
         }
         let mut fallback = None;

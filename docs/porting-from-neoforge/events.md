@@ -257,6 +257,12 @@ async fn on_lookup_done(
 
 A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches, a data pack function and a data pack change run between two ticks. When a handler or a command of the plugin makes the call, they run at once, as a part of the tick that waits for it.
 
+A task of a Wasm plugin that still moves an item follows these rules, because a hopper or a player can take the item between two calls:
+
+- Take the item with the function that removes and returns the stack: `remove-stack` of a container or `remove-item` of an inventory. Do not write back a stack that the task read before.
+- `set-block-entity-nbt` returns an error when an item moved since the same guest call read the data with `get-block-entity-nbt`. Read the data again, then repeat the change.
+- An item entity has no function that removes and returns its stack. Take it in an event handler.
+
 A save never runs inside a tick, a handler or a command, because an item can be between two places there. `Server::save_all` from such a place returns an error at once, and the save runs at the end of the tick.
 
 `Server::unload_world` from a tick, a handler or a closure of `run_between_ticks` returns an error at once too, and the world stays open. To close a world from a handler, start a task that calls `unload_world`, and do not wait for this task in the handler. Move the players out of the world first.

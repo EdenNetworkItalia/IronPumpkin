@@ -29,6 +29,7 @@ use crate::{
 pub struct ChiseledBookshelfBlockEntity {
     pub position: BlockPos,
     world: OnceLock<Weak<World>>,
+    closed: Closed,
     items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
     pub last_interacted_slot: AtomicI32,
     dirty: AtomicBool,
@@ -86,6 +87,12 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
         Some(self as Arc<dyn Inventory>)
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            super::move_stacks(&self.items, &to.items);
+        }
     }
 
     fn is_comparator_dirty(&self) -> bool {
@@ -163,6 +170,7 @@ impl ChiseledBookshelfBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
+            closed: Closed::new(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             last_interacted_slot: AtomicI32::new(DEFAULT_LAST_INTERACTED_SLOT),
             dirty: AtomicBool::new(false),
@@ -312,12 +320,16 @@ impl Inventory for ChiseledBookshelfBlockEntity {
         })
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot >= Self::INVENTORY_SIZE {
             error!("Expected bookshelf slot 0-5, got {slot}");
             return false;
         }
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
+        let changed = self.closed.update(&self.items, slot, update);
         if changed {
             self.update_state(slot);
         }

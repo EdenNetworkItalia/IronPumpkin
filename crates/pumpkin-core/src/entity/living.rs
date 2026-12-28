@@ -1000,6 +1000,28 @@ impl LivingEntity {
             .collect()
     }
 
+    /// Whether the equipment diff compares with `stacks`, the slots that hold an item, in each of
+    /// `slots`. A viewer that shows `stacks` then gets each later change from the diff.
+    pub(crate) fn last_diff_saw(
+        &self,
+        caller: &dyn EntityBase,
+        stacks: &[(i8, ItemStack)],
+        slots: &[EquipmentSlot],
+    ) -> bool {
+        let last = self
+            .last_equipment_items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slots.iter().all(|slot| {
+            let previous = &last[slot.get_slot_index() as usize];
+            let current = stack_in(stacks, slot.discriminant());
+            is_same_stack(previous, current)
+                || caller
+                    .get_mob()
+                    .is_some_and(|mob| !mob.equipment_has_changed(previous, current))
+        })
+    }
+
     fn send_bedrock_equipment(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
         let world = self.entity.world.load();
         let mut armor_changed = false;
@@ -6239,8 +6261,22 @@ const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
 
+/// The stack of `slot` in `stacks`, which has only the slots that hold an item.
+pub(crate) fn stack_in(stacks: &[(i8, ItemStack)], slot: i8) -> &ItemStack {
+    stacks
+        .iter()
+        .find(|(other, _)| *other == slot)
+        .map_or(ItemStack::EMPTY, |(_, stack)| stack)
+}
+
+/// [`ItemStack::are_equal`], and also `true` for two stacks with a NaN in a component. Such a stack
+/// does not equal itself, so the equipment diff sends it in each tick.
+pub(crate) fn is_same_stack(first: &ItemStack, second: &ItemStack) -> bool {
+    first.are_equal(second) || !first.are_equal(first) && !second.are_equal(second)
+}
+
 /// Vanilla `EquipmentSlot.VALUES`: the order of the equipment diff.
-static EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
+pub(crate) static EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
     EquipmentSlot::MAIN_HAND,
     EquipmentSlot::OFF_HAND,
     EquipmentSlot::FEET,

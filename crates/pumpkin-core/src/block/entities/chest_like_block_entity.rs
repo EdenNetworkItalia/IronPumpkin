@@ -24,6 +24,7 @@ macro_rules! impl_block_entity_for_chest {
 
                 let mut chest = Self {
                     position,
+                    closed: pumpkin_inventory::Closed::default(),
                     items: std::sync::RwLock::new(std::array::from_fn(|_| {
                         ItemStack::EMPTY.clone()
                     })),
@@ -286,12 +287,16 @@ macro_rules! impl_inventory_for_chest {
                 self.mark_dirty();
             }
 
+            fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+                Some(&self.closed)
+            }
+
             fn update_stack(
                 &self,
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
-                pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+                self.closed.update(&self.items, slot, update)
             }
 
             fn change_viewers(
@@ -409,6 +414,7 @@ macro_rules! impl_chest_helper_methods {
 
                 Self {
                     position,
+                    closed: pumpkin_inventory::Closed::default(),
                     items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),

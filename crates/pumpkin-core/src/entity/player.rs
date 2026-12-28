@@ -8014,12 +8014,12 @@ impl Player {
         }
     }
 
-    /// Whether the leave goes on beside a death that has not dropped the items.
+    /// Whether the leave goes on beside a death that has not dropped the items and the experience.
     pub(crate) fn dies_with_items(&self) -> bool {
         let gate = &self.action_gate;
         (self.keeps_items.load(Ordering::SeqCst) || gate.has_left() && gate.is_running())
             && self.living_entity.health.load() <= 0.0
-            && !self.inventory.is_empty()
+            && !self.inventory.has_dropped()
     }
 
     /// Whether the player is on its way out of the server, so its save can already be done.

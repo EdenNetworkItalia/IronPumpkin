@@ -73,6 +73,20 @@ impl SaveTimer {
     }
 }
 
+/// Ends the closing of a world, also after a panic. A caller of the unload can go away before.
+struct ClosingWorld {
+    server: Arc<Server>,
+    world: Arc<World>,
+}
+
+impl Drop for ClosingWorld {
+    fn drop(&mut self) {
+        self.server
+            .closing_worlds()
+            .retain(|other| !Arc::ptr_eq(other, &self.world));
+    }
+}
+
 impl Server {
     /// Vanilla `MinecraftServer.tickServer` counts the ticks to the autosave, also of a frozen game.
     pub(crate) fn tick_saves(self: &Arc<Self>) {
@@ -241,14 +255,11 @@ impl Server {
         }
         // A task of the server: the stop waits for it, and a caller that goes away does not end it
         // between two files.
-        let closing = world.clone();
-        let task = self.spawn_task(async move { server.close_world(&closing).await });
-        let result = task
-            .await
-            .unwrap_or_else(|err| Err(format!("the unload failed: {err}")));
-        self.closing_worlds()
-            .retain(|other| !Arc::ptr_eq(other, &world));
-        result.map_err(failed)
+        let closing = ClosingWorld { server, world };
+        let task = self.spawn_task(async move { closing.server.close_world(&closing.world).await });
+        task.await
+            .unwrap_or_else(|err| Err(format!("the unload failed: {err}")))
+            .map_err(failed)
     }
 
     async fn close_world(self: &Arc<Self>, world: &Arc<World>) -> Result<(), String> {

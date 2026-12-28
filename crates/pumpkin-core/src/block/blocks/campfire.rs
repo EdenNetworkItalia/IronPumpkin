@@ -77,7 +77,7 @@ impl BlockBehaviour for CampfireBlock {
                 let mut stored = campfire.items[slot]
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !stored.is_empty() {
+                if !stored.is_empty() || campfire.is_closed() {
                     continue;
                 }
 

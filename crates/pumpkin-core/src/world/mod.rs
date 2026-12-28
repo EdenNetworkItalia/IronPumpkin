@@ -386,7 +386,14 @@ impl BlockTicksThisTick {
 
 /// An item left or reached a block entity after its data was read.
 #[derive(Debug)]
-pub(crate) struct ContentMoved;
+pub struct ContentMoved;
+
+/// New data in a block entity, from [`World::swap_block_entity_data`].
+pub struct DataSwap {
+    previous: Arc<dyn BlockEntity>,
+    block_entity: Arc<dyn BlockEntity>,
+    changed: bool,
+}
 
 impl ContentMoved {
     /// How often a change reads the data again.
@@ -4183,6 +4190,7 @@ impl World {
         }
         // After the reset: a save before it has the decision with what it applies to.
         player.death_keeps_inventory.store(None);
+        player.inventory.end_death();
 
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
@@ -5354,6 +5362,29 @@ impl World {
         true
     }
 
+    /// The part of [`Self::remove_entity`] that fires no event: from now on nothing takes an item of
+    /// `entity`, and no save has it. Returns whether this call claimed the removal. Call
+    /// [`Self::finish_discard`] then, on a thread that can wait for event handlers.
+    pub fn claim_discard(&self, entity: &dyn EntityBase) -> bool {
+        let entity = entity.get_entity();
+        let is_claimed = entity
+            .removal_reason
+            .compare_exchange(None, Some(RemovalReason::Discarded))
+            .is_ok();
+        if is_claimed {
+            entity.removed.store(true, Ordering::Release);
+        }
+        is_claimed
+    }
+
+    pub fn finish_discard(&self, entity: &dyn EntityBase) {
+        let registered = self.get_entity_by_id(entity.get_entity().entity_id);
+        self.finish_entity_removal(
+            registered.as_deref().unwrap_or(entity),
+            RemovalReason::Discarded,
+        );
+    }
+
     /// Takes an entity whose `removal_reason` the caller claimed out of the world.
     fn finish_entity_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
         let base_entity = entity.get_entity();
@@ -5835,6 +5866,10 @@ impl World {
                                 }
                                 Some(entity)
                             });
+                            // Before the loot: a hopper that still holds it keeps its item.
+                            if let Some(entity) = &outgoing_entity {
+                                entity.clone().close();
+                            }
                             self.custom_block_entity_data.remove(position);
                         }
                         true
@@ -6961,6 +6996,18 @@ impl World {
         tag: &NbtCompound,
         read: Option<&NbtCompound>,
     ) -> Result<Option<bool>, ContentMoved> {
+        let swap = self.swap_block_entity_data(pos, tag, read)?;
+        Ok(swap.map(|swap| self.finish_data_swap(&swap)))
+    }
+
+    /// The part of [`Self::load_changed_block_entity_nbt`] that moves the content. Call
+    /// [`Self::finish_data_swap`] with the result, on a thread that can wait for event handlers.
+    pub fn swap_block_entity_data(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        tag: &NbtCompound,
+        read: Option<&NbtCompound>,
+    ) -> Result<Option<DataSwap>, ContentMoved> {
         let Some(existing) = self.get_block_entity(&pos) else {
             return Ok(None);
         };
@@ -7024,18 +7071,28 @@ impl World {
         self.add_block_entity_from_nbt(reloaded.clone(), &load_nbt);
         // Vanilla compares `saveWithoutMetadata`, which holds the attachments.
         let changed = before != after || attachments_before != attachments_of(&reloaded);
+        Ok(Some(DataSwap {
+            previous: existing,
+            block_entity: reloaded,
+            changed,
+        }))
+    }
 
-        reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
-        if changed {
-            reloaded.set_changed(self);
+    /// Tells the block, its neighbours and the clients about `swap`. Returns whether the
+    /// serialized fields changed.
+    pub fn finish_data_swap(self: &Arc<Self>, swap: &DataSwap) -> bool {
+        let pos = swap.block_entity.get_position();
+        swap.block_entity
+            .on_nbt_loaded(self, Some(swap.previous.as_ref()));
+        if swap.changed {
+            swap.block_entity.set_changed(self);
         }
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
         }
-
-        Ok(Some(changed))
+        swap.changed
     }
 
     /// Mirrors `BlockInput.place(level, pos, update)`.
@@ -7659,6 +7716,7 @@ impl World {
             crate::plugin::capabilities::invalidate_block(self, block_pos);
         }
         if let Some(entity) = detached {
+            entity.clone().close();
             entity.set_removed(self);
         }
         self.moving_blocks.untrack(block_pos);

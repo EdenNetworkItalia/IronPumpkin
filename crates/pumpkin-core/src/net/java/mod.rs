@@ -969,6 +969,11 @@ impl JavaClient {
             .then_some((call, outgoing.player))
     }
 
+    /// The guest call that defers a send of this connection which fires `PacketSentEvent`.
+    pub(crate) fn deferring_call(&self) -> Option<Arc<dyn GuestCall>> {
+        self.deferring_guest_call(true).map(|(call, _)| call)
+    }
+
     /// Moves the send to the deferred queue of the guest call that runs on this thread, and
     /// returns `true`. The queue keeps the order of the sends. Returns `false`, and defers
     /// nothing, when [`Self::deferring_guest_call`] finds no guest call.

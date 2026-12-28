@@ -18,13 +18,14 @@ use std::{
 
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
 use crate::world::{BlockFlags, World};
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Closed, Inventory};
 
 use super::BlockEntity;
 
 pub struct BarrelBlockEntity {
     pub position: BlockPos,
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
+    pub closed: Closed,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 
@@ -48,6 +49,7 @@ impl BlockEntity for BarrelBlockEntity {
     {
         let mut barrel = Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -170,6 +172,7 @@ impl BarrelBlockEntity {
     pub fn new(position: BlockPos) -> Self {
         Self {
             position,
+            closed: pumpkin_inventory::Closed::default(),
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
@@ -272,8 +275,12 @@ impl Inventory for BarrelBlockEntity {
         self.mark_dirty();
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.closed.update(&self.items, slot, update)
     }
 
     fn change_viewers(&self, opening: bool, notify: &mut dyn FnMut(&ViewerCountTracker)) {

@@ -1,4 +1,7 @@
-use std::{any::Any, sync::Arc};
+use std::{
+    any::Any,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 use pumpkin_data::data_component_impl::{ContainerImpl, LockImpl};
 use pumpkin_data::item_stack::ItemStack;
@@ -240,6 +243,15 @@ pub trait BlockEntity: Any + Send + Sync {
         }
     }
 
+    /// The mark that [`take_data`] and the world set before the content leaves.
+    fn close(self: Arc<Self>) {
+        if let Some(inventory) = self.get_inventory()
+            && let Some(closed) = inventory.closed()
+        {
+            closed.close();
+        }
+    }
+
     /// Moves the items, the bees, the experience and the loot table to `to`, a copy of `self`. A
     /// hopper, a screen or a running tick can still hold `self`, so each of them leaves it in one
     /// step, and `to` gets what left. See [`take_data`].
@@ -301,6 +313,16 @@ fn move_slots(from: &dyn Inventory, to: &dyn Inventory) {
     }
 }
 
+/// [`move_slots`] for a block entity whose slot changes set block states or emit game events:
+/// vanilla `loadAdditional` does neither.
+fn move_stacks<const N: usize>(from: &RwLock<[ItemStack; N]>, to: &RwLock<[ItemStack; N]>) {
+    let stacks = std::mem::replace(
+        &mut *from.write().unwrap_or_else(PoisonError::into_inner),
+        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+    );
+    *to.write().unwrap_or_else(PoisonError::into_inner) = stacks;
+}
+
 /// Takes the data out of `block_entity`, which has left its block, for the block that it moves to.
 /// Its content is in the data and no longer in `block_entity`.
 pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
@@ -314,6 +336,7 @@ pub fn take_data(block_entity: &Arc<dyn BlockEntity>) -> NbtCompound {
         return read;
     };
     let before = data(copy.as_ref());
+    block_entity.clone().close();
     block_entity.clone().move_content(&copy);
     let after = data(copy.as_ref());
     // The first data also has what the type reads only in a world.
@@ -335,6 +358,7 @@ pub fn take_content(
         nbt
     };
     let before = data();
+    block_entity.clone().close();
     block_entity.clone().move_content(&copy);
     (data() != before).then_some(copy)
 }

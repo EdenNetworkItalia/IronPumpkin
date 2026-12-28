@@ -8,7 +8,7 @@ use pumpkin_data::data_component_impl::{
     BlockEntityDataImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
 use pumpkin_data::item_stack::{ItemStack, client_item_name};
-use pumpkin_inventory::{Clearable, Inventory, UnreadSlots};
+use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -20,6 +20,7 @@ pub struct DecoratedPotBlockEntity {
     pub position: BlockPos,
     pub decorations: Mutex<PotDecorationsImpl>,
     world: OnceLock<Weak<World>>,
+    closed: Closed,
     items: RwLock<[ItemStack; 1]>,
     pub last_wobble: Mutex<Option<(i64, u8)>>,
     pub loot_table: Mutex<Option<String>>,
@@ -57,6 +58,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         };
         Self {
             decorations: Mutex::new(decorations),
+            closed: Closed::new(),
             items: RwLock::new([item.unwrap_or_else(|| ItemStack::EMPTY.clone())]),
             loot_table: Mutex::new(loot_table),
             loot_table_seed: AtomicI64::new(loot_table_seed),
@@ -251,6 +253,7 @@ impl DecoratedPotBlockEntity {
         Self {
             position,
             decorations: Mutex::new(PotDecorationsImpl::EMPTY),
+            closed: Closed::new(),
             items: RwLock::new([ItemStack::EMPTY.clone()]),
             world: OnceLock::new(),
             last_wobble: Mutex::new(None),
@@ -428,6 +431,10 @@ impl Inventory for DecoratedPotBlockEntity {
         }
     }
 
+    fn closed(&self) -> Option<&pumpkin_inventory::Closed> {
+        Some(&self.closed)
+    }
+
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         if slot != 0 {
             return false;
@@ -435,17 +442,10 @@ impl Inventory for DecoratedPotBlockEntity {
         self.unpack_loot_table();
         // A hopper may still hold this inventory after a loot handler replaced the pot.
         let world = self.world.get().and_then(Weak::upgrade);
-        if world.as_ref().is_some_and(|world| !self.is_live(world)) {
+        if world.is_some_and(|world| !self.is_live(&world)) {
             return false;
         }
-        let changed = pumpkin_inventory::update_locked_stack(&self.items, slot, update);
-        // The pot can break between the check and the update, after it scattered its content.
-        if changed
-            && let Some(world) = world
-            && !self.is_live(&world)
-        {
-            self.scatter_contents(&world);
-        }
+        let changed = self.closed.update(&self.items, slot, update);
         changed
     }
 
