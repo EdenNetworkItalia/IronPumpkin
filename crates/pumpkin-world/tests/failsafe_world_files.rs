@@ -173,6 +173,7 @@ fn an_io_error_stops_the_start() {
         "data/minecraft/maps/last_id.dat",
         "dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat",
         "dimensions/minecraft/the_nether/data/minecraft/raids.dat",
+        "dimensions/minecraft/the_nether/data/minecraft/world_border.dat",
     ];
     for name in names {
         let dir = world(&level);
@@ -180,6 +181,8 @@ fn an_io_error_stops_the_start() {
         write_map_index(dir.path(), 3).unwrap();
         // The server writes these only for new content.
         for file in [
+            "world_clocks.dat",
+            "weather.dat",
             "random_sequences.dat",
             "scoreboard.dat",
             "custom_boss_events.dat",
@@ -190,7 +193,7 @@ fn an_io_error_stops_the_start() {
         }
         for dimension in ["overworld", "the_nether"] {
             let folder = dir.path().join("dimensions/minecraft").join(dimension);
-            for file in ["chunk_tickets.dat", "raids.dat"] {
+            for file in ["chunk_tickets.dat", "raids.dat", "world_border.dat"] {
                 write_saved_data(&folder, file, NbtCompound::new()).unwrap();
             }
         }
@@ -435,31 +438,22 @@ fn unknown_game_rules_survive_a_save() {
     assert_eq!(rules.get_byte("minecraft:keep_inventory"), Some(0));
 }
 
+/// The server alone writes these files: it has the clocks and the weather of the game.
 #[test]
-fn world_clocks_keep_their_other_keys() {
+fn the_level_writer_leaves_the_clocks_and_the_weather() {
     let level = LevelData::default(Seed(5));
     let dir = world(&level);
-    let path = data_file(dir.path(), "world_clocks.dat");
-    let clock = |ticks| {
-        nbt(&[
-            ("total_ticks", NbtTag::Long(ticks)),
-            ("rate", NbtTag::Float(2.0)),
-            ("paused", NbtTag::Byte(1)),
-        ])
-    };
-    let clocks = compound(&[
-        ("minecraft:overworld", clock(100)),
-        ("minecraft:the_end", clock(7)),
-    ]);
-    write_nbt(&path, saved_data(clocks));
+    let paths = ["world_clocks.dat", "weather.dat"].map(|name| data_file(dir.path(), name));
+    for path in &paths {
+        write_nbt(path, saved_data(compound(&[("gone:key", NbtTag::Int(7))])));
+    }
+    let before = paths.clone().map(|path| fs::read(path).unwrap());
 
     let mut level = AnvilLevelInfo.read_world_info(dir.path()).unwrap();
     level.day_time = 200;
     AnvilLevelInfo.write_world_info(&level, dir.path()).unwrap();
 
-    let data = data_of(&path);
-    assert_eq!(data.get("minecraft:overworld"), Some(&clock(200)));
-    assert_eq!(data.get("minecraft:the_end"), Some(&clock(7)));
+    assert_eq!(paths.map(|path| fs::read(path).unwrap()), before);
 }
 
 fn raid(id: i32, status: &str) -> NbtCompound {

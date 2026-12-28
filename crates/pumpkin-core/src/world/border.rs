@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use pumpkin_protocol::java::client::play::{
     CInitializeWorldBorder, CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize,
     CSetBorderWarningDelay, CSetBorderWarningDistance,
@@ -7,6 +9,7 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::Entity;
 use crate::net::java::JavaClient;
+use crate::server::saved_data::world_border::BorderFile;
 
 use super::World;
 
@@ -15,7 +18,12 @@ pub struct Worldborder {
     pub center_z: f64,
     pub old_diameter: f64,
     pub new_diameter: f64,
+    /// The duration of the last size change in ticks, 0 for one without a transition.
     pub speed: i64,
+    /// The ticks until the size is `new_diameter`.
+    lerp_left: i64,
+    /// Without one, the border is not saved.
+    pub(crate) file: Option<Arc<Mutex<BorderFile>>>,
     pub portal_teleport_boundary: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
@@ -39,6 +47,8 @@ impl Worldborder {
             old_diameter: diameter,
             new_diameter: diameter,
             speed,
+            lerp_left: speed,
+            file: None,
             portal_teleport_boundary: 29_999_984,
             warning_blocks,
             warning_time,
@@ -47,13 +57,35 @@ impl Worldborder {
         }
     }
 
+    /// The size now, on the way from `old_diameter` to `new_diameter`.
+    #[must_use]
+    pub fn diameter(&self) -> f64 {
+        if self.lerp_left <= 0 {
+            return self.new_diameter;
+        }
+        let progress = (self.speed - self.lerp_left) as f64 / self.speed as f64;
+        self.old_diameter + progress * (self.new_diameter - self.old_diameter)
+    }
+
+    /// The ticks until the size is `new_diameter`, 0 for a border that does not move.
+    #[must_use]
+    pub const fn lerp_time(&self) -> i64 {
+        self.lerp_left
+    }
+
+    pub const fn tick(&mut self) {
+        if self.lerp_left > 0 {
+            self.lerp_left -= 1;
+        }
+    }
+
     pub fn init_client(&self, client: &JavaClient) {
         if let Ok(data) = client.serialize_packet(&CInitializeWorldBorder::new(
             self.center_x,
             self.center_z,
-            self.old_diameter,
+            self.diameter(),
             self.new_diameter,
-            self.speed.into(),
+            self.lerp_left.into(),
             self.portal_teleport_boundary.into(),
             self.warning_blocks.into(),
             self.warning_time.into(),
@@ -70,8 +102,10 @@ impl Worldborder {
     }
 
     pub fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
-        self.old_diameter = self.new_diameter;
+        self.old_diameter = self.diameter();
         self.new_diameter = diameter;
+        self.speed = speed.unwrap_or(0);
+        self.lerp_left = self.speed;
 
         match speed {
             Some(speed) => {
@@ -117,6 +151,7 @@ impl Worldborder {
         self.old_diameter = 29_999_984.0;
         self.new_diameter = 29_999_984.0;
         self.speed = 0;
+        self.lerp_left = 0;
         self.portal_teleport_boundary = 29_999_984;
         self.warning_blocks = 5;
         self.warning_time = 15;

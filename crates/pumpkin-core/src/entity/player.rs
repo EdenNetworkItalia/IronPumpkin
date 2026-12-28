@@ -5257,41 +5257,45 @@ impl Player {
             let lock = world.level_info.load();
             lock.game_rules.advance_time
         };
-
-        let (clock_packet, time_packet) = {
-            let l_world = world
+        let mut clock_updates: Vec<_> = world
+            .client_clocks()
+            .into_iter()
+            .map(|(id, time)| {
+                let (total_ticks, partial_tick, rate) = time.pack_network_state(advance_time);
+                (id, total_ticks, partial_tick, rate)
+            })
+            .collect();
+        let (world_age, own_time, own_daytime) = {
+            let time = world
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((custom_time, relative)) = self.per_player_time.load() {
-                let time_of_day = if relative {
-                    (l_world.time_of_day as u64 + custom_time) as i64
+            (time.world_age, time.time_of_day, time.query_daytime())
+        };
+        // The time of the player replaces the clock that this world shows.
+        let bedrock_time = if let Some((custom_time, relative)) = self.per_player_time.load() {
+            let custom = |time: i64| {
+                if relative {
+                    (time as u64 + custom_time) as i64
                 } else {
                     custom_time as i64
-                };
-                let paused = l_world.paused || !advance_time;
-                let rate = if paused { 0.0 } else { l_world.rate };
-                (
-                    CUpdateTime::new_clock(
-                        l_world.world_age,
-                        0,
-                        time_of_day,
-                        l_world.partial_tick,
-                        rate,
-                    ),
-                    CSetTime::new(time_of_day as _),
-                )
-            } else {
-                let (total_ticks, partial_tick, rate) = l_world.pack_network_state(advance_time);
-                (
-                    CUpdateTime::new_clock(l_world.world_age, 0, total_ticks, partial_tick, rate),
-                    CSetTime::new(l_world.query_daytime() as _),
-                )
+                }
+            };
+            if let Some(shown) = clock_updates.first_mut() {
+                shown.1 = custom(shown.1);
             }
+            custom(own_time)
+        } else {
+            own_daytime
         };
 
-        self.client
-            .try_enqueue_packet_editioned(&clock_packet, &time_packet);
+        self.client.try_enqueue_packet_editioned(
+            &CUpdateTime {
+                game_time: world_age,
+                clock_updates,
+            },
+            &CSetTime::new(bedrock_time as _),
+        );
     }
 
     /// Day time for this client, from its own world's `time_of_day`. Bedrock has

@@ -12,6 +12,8 @@ mod overlay;
 mod scheduled_events;
 mod scoreboard;
 mod stopwatches;
+pub mod world_border;
+mod world_state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
@@ -34,6 +36,7 @@ use self::command_storage::StorageFiles;
 use self::scheduled_events::EventsFile;
 use self::scoreboard::ScoreboardFile;
 use self::stopwatches::StopwatchesFile;
+use self::world_state::{ClocksFile, WeatherFile, WorldState};
 use super::Server;
 use super::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
@@ -85,14 +88,21 @@ impl DataFile {
     }
 }
 
+/// The `data` compound of the file at `path` and the file that was read: `path` or its `_old`
+/// copy. `None`: there is none, or it is broken and has its copy now.
+fn found(path: &Path) -> Result<Option<(NbtCompound, PathBuf)>, WorldInfoError> {
+    match read_saved_data_at(path.to_path_buf()) {
+        Ok(found) => Ok(found),
+        Err(error @ WorldInfoError::Unreadable { .. }) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The `data` compound of the file at `path`, empty without one. A collection of the wrong type
 /// makes the file broken: a copy keeps its bytes and the server starts without it.
 fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, WorldInfoError> {
-    let (data, read_from) = match read_saved_data_at(path.to_path_buf()) {
-        Ok(Some(found)) => found,
-        Err(error @ WorldInfoError::Unreadable { .. }) => return Err(error),
-        // A broken file has its copy now.
-        Ok(None) | Err(_) => return Ok(NbtCompound::new()),
+    let Some((data, read_from)) = found(path)? else {
+        return Ok(NbtCompound::new());
     };
     let fits = lists
         .iter()
@@ -106,6 +116,22 @@ fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, 
     // The `_old` copy, when that is what was read.
     keep_unreadable(&read_from, &"a collection has the wrong type");
     Ok(NbtCompound::new())
+}
+
+/// `file` with the values of `keys` as the server has them `now`. `read` is what the server writes
+/// for the unchanged `file`, `None` for a `file` that does not read: see [`overlay::overlay`].
+fn lay_over(
+    file: &NbtCompound,
+    read: Option<NbtCompound>,
+    now: &NbtCompound,
+    keys: &[&str],
+) -> NbtCompound {
+    let read = read.unwrap_or_else(|| {
+        let mut known = file.clone();
+        known.child_tags.retain(|key, _| keys.contains(&&**key));
+        known
+    });
+    overlay::overlay(file, &read, now)
 }
 
 /// Whether the namespace `.` of vanilla has a file, which is `data/command_storage.dat`. A folder
@@ -160,6 +186,8 @@ struct Written {
     stopwatches: (StopwatchesFile, DataFile),
     storage: StorageFiles,
     storage_files: BTreeMap<String, DataFile>,
+    clocks: (ClocksFile, DataFile),
+    weather: (WeatherFile, DataFile),
 }
 
 impl Written {
@@ -218,6 +246,9 @@ impl Written {
             }
         }
 
+        let clocks = ClocksFile::load(world)?;
+        let weather = WeatherFile::load(world)?;
+
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
@@ -229,6 +260,8 @@ impl Written {
             stopwatches: stopwatches_file,
             storage,
             storage_files,
+            clocks,
+            weather,
         };
         let loaded = Loaded {
             sequences,
@@ -260,6 +293,7 @@ struct Copies {
     events: (Vec<ScheduledFunctionEvent>, BTreeSet<String>),
     stopwatches: (HashMap<String, u64>, BTreeSet<String>),
     command_storage: HashMap<String, NbtCompound>,
+    world_state: WorldState,
 }
 
 impl Copies {
@@ -285,6 +319,13 @@ impl Copies {
         results.push(guarded("stopwatches.dat", || {
             file.write(kept.content(&self.stopwatches.0, &self.stopwatches.1))
         }));
+        let (clocks, weather) = self.world_state;
+        let (kept, file) = &mut written.clocks;
+        results.push(guarded("world_clocks.dat", || {
+            file.write(kept.content(&clocks))
+        }));
+        let (kept, file) = &mut written.weather;
+        results.push(guarded("weather.dat", || file.write(kept.content(weather))));
         let storage = &mut written.storage;
         let contents = guarded("the command storage", || {
             Ok(storage.content(self.command_storage))
@@ -335,6 +376,7 @@ impl Server {
         let events = self.scheduled_functions.save_copy();
         let stopwatches = lock(&self.stopwatches).save_copy();
         let command_storage = lock(&self.command_storage).clone();
+        let world_state = self.copy_world_state();
         let copies = Copies {
             sequences,
             scoreboard,
@@ -342,6 +384,7 @@ impl Server {
             events,
             stopwatches,
             command_storage,
+            world_state,
         };
         let written = self.saved_data.0.clone();
         Box::new(move || copies.write(&mut lock(&written)))

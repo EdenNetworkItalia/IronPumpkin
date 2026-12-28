@@ -364,7 +364,6 @@ impl Server {
                 && Arc::ptr_eq(&world.level_info, &self.level_info)
         });
         if let Some(overworld) = overworld {
-            info.day_time = overworld.get_time_of_day();
             info.game_time = overworld.get_world_age();
         }
         let server = self.clone();

@@ -650,6 +650,7 @@ impl Server {
             if let Some(error) = world.custom_data_error() {
                 return Err(WorldInfoError::IoError(error));
             }
+            server.restore_world_state(&world);
             crate::plugin::attachments::load_level(&world);
             world.load_forced_chunks();
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
@@ -970,6 +971,7 @@ impl Server {
         let weak = Arc::downgrade(self);
         let world = World::load(level, l_info, dimension, registry, weak);
         let world = Arc::new(world);
+        self.restore_world_state(&world);
         crate::plugin::attachments::load_level(&world);
         world.load_forced_chunks();
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
