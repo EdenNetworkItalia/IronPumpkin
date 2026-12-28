@@ -367,3 +367,31 @@ async fn a_leave_that_a_mod_breaks_once_is_saved_later() -> TestResult {
     assert_eq!((counts, saved), ((0, 5), Ok(())), "(player file, chest)");
     Ok(())
 }
+
+/// The mod is still broken at the next login: the player waits, and never gets the older file. Once
+/// the mod works, the join has the state of the leave, without a save between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_waits_for_a_leave_that_a_mod_breaks() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    player.inventory().set_stack(0, diamonds(2));
+    let (client, profile) = (player.client.clone(), player.gameprofile.clone());
+    fault_tests::break_entity(Some(player.get_entity().entity_uuid));
+    leave(&server, &player).await;
+    let refused = server.disconnect_all_players_with_profile(profile.id).await;
+    let joined = server.add_player(client.clone(), profile.clone(), None);
+    fault_tests::break_entity(None);
+    assert!(refused.is_some() && joined.is_none());
+
+    let refused = server.disconnect_all_players_with_profile(profile.id).await;
+    assert!(refused.is_none());
+    let (joined, _, online) = server
+        .add_player(client, profile, None)
+        .ok_or("the player did not join")?;
+    assert_eq!(in_inventory(joined.inventory().as_ref()), 2);
+    drop(online);
+    server.shutdown().await;
+    Ok(())
+}

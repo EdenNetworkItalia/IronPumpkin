@@ -25,11 +25,22 @@ impl Server {
             })
             .await;
         // The state of the last session is not ready before the end of the tick.
-        (!released).then(|| {
-            TextComponent::text(
-                "Your last session on this server has not ended yet, because the server is behind. \
-                 Try again in a few minutes.",
-            )
-        })
+        let late = "Your last session on this server has not ended yet, because the server is behind. \
+                    Try again in a few minutes.";
+        if !released {
+            return Some(TextComponent::text(late));
+        }
+        let server = self.shared()?;
+        match tokio::time::timeout(max_wait, self.saves.settle(&server, &id)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => {
+                tracing::warn!("Refused the login of {id}: its last session is not saved: {error}");
+                Some(TextComponent::text(
+                    "The server cannot save your last session. Nothing of it is lost. Contact an \
+                     administrator of the server.",
+                ))
+            }
+            Err(_) => Some(TextComponent::text(late)),
+        }
     }
 }

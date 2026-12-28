@@ -555,6 +555,20 @@ impl Saves {
             .unwrap_or(Ok(()))
     }
 
+    /// Before a join: a leave that could not keep the state of the player tries again, because the
+    /// join must not get an older one. `Err` when the state still cannot be written.
+    pub(crate) async fn settle(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        id: &Uuid,
+    ) -> Result<(), String> {
+        let parting = server.player_data_storage.parting();
+        match parting.iter().find(|player| player.gameprofile.id == *id) {
+            Some(player) => self.park(server, player).await,
+            None => Ok(()),
+        }
+    }
+
     /// The pass of [`Self::park`]. It does nothing when a save has parked the player already.
     fn park_in_pass(&self, server: &Server, player: &Arc<Player>) -> Result<(), String> {
         if !server.player_data_storage.is_parting(player) {
@@ -836,6 +850,12 @@ impl Saves {
     /// The snapshot of a save. The players and the worlds are the ones of this moment.
     fn capture(&self, request: &Request, parallel: bool) -> Snapshot {
         let worlds = request.worlds();
+        if let Some(server) = &request.server {
+            for player in server.player_data_storage.parting() {
+                // After an error the player is written as a live one, which reports it.
+                let _ = self.park_in_pass(server, &player);
+            }
+        }
         let (players, left) = request.players();
         // Before the read: an activation that the read misses keeps its records.
         let parts = worlds

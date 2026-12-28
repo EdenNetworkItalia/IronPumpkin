@@ -28,7 +28,7 @@ pub struct ServerPlayerData {
 struct Sessions {
     /// From their join until their leave, also between two worlds.
     present: Vec<Arc<Player>>,
-    /// Out of the world. Their state waits for the end of the tick.
+    /// Out of the world. Their state waits for the end of the tick, or could not be written.
     parting: Vec<Arc<Player>>,
 }
 
@@ -175,6 +175,10 @@ impl ServerPlayerData {
         sessions.parting.push(player.clone());
     }
 
+    pub(crate) fn parting(&self) -> Vec<Arc<Player>> {
+        lock(&self.sessions).parting.clone()
+    }
+
     pub(crate) fn is_parting(&self, player: &Arc<Player>) -> bool {
         let parting = &lock(&self.sessions).parting;
         parting.iter().any(|other| Arc::ptr_eq(other, player))
@@ -231,6 +235,13 @@ impl ServerPlayerData {
                 self.fire_save_to_file(&left.player);
             }
             return Ok(Some(left.data.clone()));
+        }
+        // The file is older than what the last session holds.
+        let is_parting = |player: &Arc<Player>| player.gameprofile.id == *uuid;
+        if self.parting().iter().any(is_parting) {
+            return Err(PlayerDataError::Io(std::io::Error::other(
+                "the state of the last session could not be written yet",
+            )));
         }
         let (found, data) = self.storage.load_player_data(uuid)?;
         if let Some(ride) = data.get_compound("RootVehicle").map(ride_uuids)

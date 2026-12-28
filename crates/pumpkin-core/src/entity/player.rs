@@ -1705,9 +1705,9 @@ impl Player {
                 player.award_kill(adv, trigger);
             }
         });
-        award
-            .await
-            .map_err(|e| format!("Player disconnect task failed: {e}"))?;
+        if let Err(error) = award.await {
+            tracing::error!("The last kills of a player that left gave no advancement: {error}");
+        }
         server
             .player_data_storage
             .handle_player_leave(server, self)
