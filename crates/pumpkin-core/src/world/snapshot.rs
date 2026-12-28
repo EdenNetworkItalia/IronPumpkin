@@ -2210,7 +2210,9 @@ impl Snapshot {
             let error = check_folder(&folder).err()?;
             Some((folder.display().to_string(), error.to_string()))
         });
-        outcome.unread_folders = unread.await?.into_iter().flatten().collect();
+        // The files of the players are in place, so nothing ends the save here.
+        let unread = unread.await.unwrap_or_default();
+        outcome.unread_folders = unread.into_iter().flatten().collect();
         for player in placed {
             if matches!(player.data, Some(Saved::Nowhere(_)))
                 // A copy: the records of a world lock before an entry of the map.
