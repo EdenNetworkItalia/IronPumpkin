@@ -342,10 +342,10 @@ impl Saves {
         if wait == Wait::ForTick {
             return result.await.map_err(failed);
         }
-        match tokio::time::timeout(STUCK_TICK, &mut result).await {
-            Ok(result) => result.map_err(failed),
-            Err(_) => Err(SaveError::Later),
-        }
+        let Ok(result) = tokio::time::timeout(STUCK_TICK, &mut result).await else {
+            return Err(SaveError::Later);
+        };
+        result.map_err(failed)
     }
 
     /// `false` when the job has to wait for a step.
