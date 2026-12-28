@@ -1,4 +1,4 @@
-use crate::{HostResult, permission::Permission};
+use crate::{HostResult, guest, permission::Permission};
 use pumpkin_core::{command::argument_builder::ArgumentBuilder, plugin::DynEventHandler};
 use pumpkin_macros::api;
 use ref_cast::RefCast;
@@ -47,6 +47,7 @@ pub struct MarketplaceMetadata {
 pub trait EventSource: Send + Sync {
     fn handler(
         self: Arc<Self>,
+        event: &str,
         id: u32,
         priority: EventPriority,
         blocking: bool,
@@ -97,6 +98,7 @@ impl Context {
             .upgrade()
             .ok_or("Plugin has been dropped")?;
         let handler = plugin.handler(
+            event_type,
             handler_id,
             event_priority,
             blocking,
@@ -115,7 +117,13 @@ impl Context {
         let aliases = command.names.get(1..).unwrap_or_default();
         self.0
             .core
-            .register_command_with_aliases(command.builder.build(), aliases, permission);
+            .register_command_without_reload(command.builder.build(), aliases, permission);
+        // The resend runs the requirement of each command for each online player, which fires
+        // `PlayerPermissionCheckEvent`. It runs after the guest call, when the store is free.
+        let context = Arc::clone(&self.0.core);
+        guest::defer("context register-command", move || {
+            context.reload_commands_for_everyone();
+        });
     }
 
     /// Resends the command tree to all currently connected players.

@@ -98,6 +98,7 @@ impl CustomWasmGoal {
             }
         };
 
+        let _wait = pumpkin_core::server::PluginWait::start();
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(|| server.runtime.block_on(run));
         } else {

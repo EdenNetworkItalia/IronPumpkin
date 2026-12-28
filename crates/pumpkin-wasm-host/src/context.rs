@@ -15,6 +15,7 @@ use wasmtime::component::Resource;
 impl EventSource for WasmPlugin {
     fn handler(
         self: Arc<Self>,
+        event: &str,
         handler_id: u32,
         priority: EventPriority,
         blocking: bool,
@@ -26,6 +27,7 @@ impl EventSource for WasmPlugin {
             blocking,
             plugin: self,
             source,
+            item_hook_event: pumpkin_core::plugin::is_hooked_event(event),
         })
     }
 }

@@ -8,7 +8,10 @@ use crate::pumpkin::{
     self,
     plugin::event::{Event as WasmEvent, EventType},
 };
-use crate::{plugin::WasmPlugin, state::PluginHostState};
+use crate::{
+    plugin::WasmPlugin,
+    state::{ItemHookScope, PluginHostState},
+};
 use pumpkin_core::{
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
@@ -241,6 +244,9 @@ pub struct WasmPluginEventHandler {
     pub blocking: bool,
     pub plugin: Arc<WasmPlugin>,
     pub source: String,
+    /// Whether the event is an item hook event, see `is_hooked_event`. The guest call then runs
+    /// inside an [`ItemHookScope`].
+    pub item_hook_event: bool,
 }
 
 /// Fields added to a published event, read and written through their own record.
@@ -282,7 +288,7 @@ pub trait ToFromWasmEvent {
 }
 
 pub(super) fn to_wasm_block_name(block: &'static Block) -> String {
-    format!("minecraft:{}", block.name)
+    pumpkin_data::dynamic::namespaced_name(block.name).into_owned()
 }
 
 pub(super) fn from_wasm_block_name(block_name: &str) -> &'static Block {
@@ -291,7 +297,7 @@ pub(super) fn from_wasm_block_name(block_name: &str) -> &'static Block {
 }
 
 pub(super) fn to_wasm_entity_type(entity_type: &'static EntityType) -> String {
-    format!("minecraft:{}", entity_type.resource_name)
+    pumpkin_data::dynamic::namespaced_name(entity_type.resource_name).into_owned()
 }
 
 pub(super) fn from_wasm_entity_type(entity_type: &str) -> &'static EntityType {
@@ -345,6 +351,7 @@ impl DynEventHandler for WasmPluginEventHandler {
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
+            let item_hook_event = self.item_hook_event;
             let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
             let result = self
                 .plugin
@@ -357,10 +364,18 @@ impl DynEventHandler for WasmPluginEventHandler {
                         let result = match server_resource {
                             Ok(server) => {
                                 let borrow = Resource::new_borrow(owned.rep());
-                                plugin
+                                let hook_scope = item_hook_event.then(|| {
+                                    let counter = guest.with(|mut store| {
+                                        store.data_mut().item_hook_handlers.clone()
+                                    });
+                                    ItemHookScope::enter(counter)
+                                });
+                                let result = plugin
                                     .instance::<crate::Plugin>()
                                     .call_handle_event(&mut guest, handler_id, server, borrow)
-                                    .await
+                                    .await;
+                                drop(hook_scope);
+                                result
                             }
                             Err(error) => Err(error),
                         };
@@ -386,10 +401,17 @@ impl DynEventHandler for WasmPluginEventHandler {
         self.blocking
     }
 
+    fn is_wasm_plugin(&self) -> bool {
+        true
+    }
+
     fn source(&self) -> Option<&str> {
         Some(&self.source)
     }
 }
+
+#[cfg(test)]
+mod ironpumpkin_tests;
 
 #[cfg(test)]
 mod tests {
