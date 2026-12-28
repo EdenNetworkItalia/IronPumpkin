@@ -107,6 +107,89 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [x] 2.73 (#226) Async v0.2 imports that reach a blocking fire outside `run_blocking` run inside it or defer, and the calls on one jukebox keep their order; verify: a test per import group, `sync_fires.py --check` with no open row
 - [x] 2.52 The inventory moves before the archive: the inventory tables of this design.md, `mapping-table.md` and `modpack-usage.md` move to `docs/neoforge-inventory/`, `tools/openspec-sync/mapping_status.py` reads that folder by default, and phase 6 (`openspec/changes/modded-gameplay-parity/`) points there; verify: `mapping_status.py --check`, the unit tests of the script, `openspec validate --all`
 
+### 2.74 and later: bugs, merges and follow-ups of the phase
+
+The acceptance criteria and the evidence of each item are in its issue.
+
+- [x] 2.74 (#103) M4 lifecycle, neoforge.mods.toml, dependency order and mod list in ironpumpkin-mods
+- [x] 2.75 (#104) M4 mod config: TOML spec, Local/Synced/Startup types, live synced source
+- [x] 2.76 (#106) M4 porting guide first pages: docs/porting-from-neoforge (index, setup and build, registration, patches, unsupported)
+- [x] 2.77 (#108) Branding follow-up: Dockerfile, docker-compose and the Pterodactyl egg still install upstream Pumpkin
+- [x] 2.78 (#109) M4 registration events and lookups: RegisterEvent per registry, registry and tag lookups, creative tab ignored
+- [x] 2.79 (#111) M4 event slice 2: ServerAboutToStartEvent, StatAwardEvent value semantics, enchanting events outside the lock, brew Post, grindstone take
+- [x] 2.80 (#116) Network: payload registration per channel, dynamic configuration tasks and the payload events
+- [x] 2.81 (#126) Event bus follow-ups from the wave 4 review (parked, label `later`)
+- [x] 2.82 (#127) Registration and registry follow-ups from the wave 4 review (parked, label `later`)
+- [x] 2.83 (#132) Merge upstream/master at 44d881c32 (typed block properties, pump chunk format, 26.3 blocks)
+- [x] 2.84 (#133) Typed property paths drop the custom properties of mod blocks after the upstream merge
+- [x] 2.85 (#134) Chunk saves write DataVersion 5023 with the 26.2 palette keys: vanilla 26.3 cannot read them
+- [ ] 2.86 (#135) Structure template palette drops custom properties of mod blocks (parked, label `later`)
+- [x] 2.87 (#140) Merge upstream/master at e9dc12e9a
+- [x] 2.88 (#141) Align with upstream: block predicates, bare-name palette, dimension argument
+- [x] 2.89 (#145) Native mods across several servers in one process
+- [x] 2.90 (#146) Write world data at DataVersion 5023 in the 26.3 shape
+- [x] 2.91 (#147) Move fork code out of upstream files
+- [x] 2.92 (#155) Shapes: reads, collision and mod block shapes (2.10)
+- [x] 2.93 (#156) flaky entity event tests under nextest
+- [x] 2.94 (#161) Merge upstream/master at a49be4bee
+- [x] 2.95 (#228) Saved ticks lost by the relight downgrade and by resumed proto chunks, and the order of loaded ticks
+- [x] 2.96 (#230) SNBT parser depth limit and the vanilla permission level of entity selectors
+- [x] 2.97 (#231) Game master blocks and op-only block entity data need the vanilla permission checks
+- [x] 2.98 (#232) Stack use of the text component JSON output, and saved data deeper than the NBT reader accepts
+- [x] 2.99 (#233) Decode adventure mode block predicates like vanilla
+- [ ] 2.100 (#234) Clean up item stack patches like vanilla
+- [x] 2.101 (#238) Merge upstream/master up to e908d6fa7 (156 commits)
+- [x] 2.102 (#239) Game event follow-ups: container_close of a removed chest vehicle, a stray close after a cancelled open, the shelf mushroom bounce sound, the painting drop in creative
+- [x] 2.103 (#240) Item-use place events: the powder snow bucket on a replaceable block, the skipped placed callback in the replay, the Used statistic on a cancel
+- [x] 2.104 (#241) Entity chunk eviction races an activation and saves entities twice
+- [x] 2.105 (#242) Entities stay live in a watched chunk that leaves FULL, and other leftovers of the chunk loading review
+- [x] 2.106 (#243) Every scheduled tick runs one game tick late
+- [ ] 2.107 (#244) Chunks tick before their post-processing marks ran, and the marks of the outer ring never run
+- [x] 2.108 (#245) Health is reset to 20 on every respawn and dimension change
+- [x] 2.109 (#246) A player death deletes most armor and off-hand items instead of dropping them
+- [x] 2.110 (#247) Merge upstream/master 78a398a07: the lighting engine, the v0.1 Wasm API removal and the host rename
+- [x] 2.111 (#248) An entity save that races the eviction of its chunk loses the entities
+- [x] 2.112 (#249) LivingDropsEvent is marked supported but the death event has no drop list
+- [x] 2.113 (#250) GameTest sleep_skips_daytime_thunderstorm fails on master and passes on upstream
+- [x] 2.114 (#251) A negative saved delay of a scheduled tick wraps to about 250 ticks
+- [x] 2.115 (#252) The headless bot sometimes misses the Wither in the peaceful despawn check (parked, label `later`)
+- [x] 2.116 (#256) The Used statistic counts twice for blocks and items that count it themselves
+- [x] 2.117 (#257) The screen of a removed chest vehicle stays open, and two more container and painting differences
+- [ ] 2.118 (#258) The GameTest clear can miss entities, a ride is saved in the chunk and not with its player, raiders spawn in chunks below FULL
+- [x] 2.119 (#259) A player UUID never resolves in a selector, and message arguments resolve no selectors
+- [x] 2.120 (#260) The dragon and the wither use the mob despawn check, three entity kinds skip the invulnerability check, TNTPrimeEvent has one cause
+- [x] 2.121 (#261) A command block placed with auto does not run, and two more differences of block entity data on placement
+- [ ] 2.122 (#262) The item consume event fires on every use in the air, and other statistic conditions differ from vanilla
+- [x] 2.123 (#263) An unreadable player file is overwritten with default data
+- [x] 2.124 (#264) The screen of a block container stays open after the block is gone or out of reach
+- [ ] 2.125 (#265) Death drops that differ from vanilla: pillager and piglin inventories, the player drop delay and position, a spectator's drops
+- [x] 2.126 (#266) A player may survive /kill in a test, the thrower of an item is not found for a player, and two message argument differences
+- [x] 2.127 (#267) The advancements file and the JSON config files are overwritten after a read error, and level.dat_old is never tried
+- [ ] 2.128 (#268) An item name or lore that the server cannot decode is lost on save (parked, label `later`)
+- [x] 2.129 (#269) Merge upstream/master 80104db70: the port to Minecraft 26.4.1 and 132 more commits
+- [x] 2.130 (#270) Chunks are written with DataVersion 5136 but in the pre-26.4 layout, so vanilla 26.4 regenerates them
+- [x] 2.131 (#271) The nightly full CI fails: a /proc test off Linux, two stale doc examples, a noisy timing test, a stack overflow on ARM64
+- [ ] 2.132 (#272) Align the API inventory, two events and the captures with NeoForge 26.4.1
+- [ ] 2.133 (#274) The trial spawner fires events while it holds its own lock
+- [ ] 2.134 (#275) The chest of an ocean ruin gets a loot seed that is not the vanilla one
+- [ ] 2.135 (#276) The autosave does not write live entities, so a crash loses them
+- [x] 2.136 (#277) A chunk that waits for a missing biome can stay parked after the biome is registered
+- [ ] 2.137 (#278) map_decorations, bees, block_entity_data and number arguments of texts lose or change data
+- [ ] 2.138 (#279) Fail-safe data: keep unknown and unreadable saved data
+- [ ] 2.139 (#280) The autosave writes random_sequences.dat on the tick thread
+- [ ] 2.140 (#281) Save the scoreboard, boss bars, scheduled functions, stopwatches and command storage
+- [ ] 2.141 (#282) Block entities lose their attachments when a command or a block move builds them again
+- [ ] 2.142 (#283) Desert pyramid sand, mansion height and jungle temple trap differ from vanilla
+- [ ] 2.143 (#284) An overdue scheduled tick did not run on the first block tick (Windows nightly)
+- [ ] 2.144 (#285) A chunk saved with a lower bottom than its dimension is shown too high and loses sections
+- [ ] 2.145 (#286) An attachment change during the save of its chunk can be lost
+- [ ] 2.146 (#287) Duplication audit: menus, world and saves
+- [ ] 2.147 (#288) The pairing packets of an entity are not one bundle
+- [ ] 2.148 (#289) The entity tracker does not send the moves of players
+- [ ] 2.149 (#290) World border, weather and clocks do not survive a restart
+- [ ] 2.150 (#291) world: folders of an old world layout are ignored without a message
+- [ ] 2.151 (#294) Merge upstream 3b66305cb: World method moves, the plugin API compiler and 40 commits
+
 ## Workflow follow-up
 
 - Plan the implementation waves from design.md, `modpack-usage.md` and `mapping-table.md`, then give each section 2 item its issue number.
