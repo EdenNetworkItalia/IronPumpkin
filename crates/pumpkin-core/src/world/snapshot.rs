@@ -2204,7 +2204,7 @@ impl Snapshot {
         let placed: Result<Vec<_>, _> = placed.await?.into_iter().collect();
         let placed = placed.map_err(|err| format!("The save ended after the players: {err}"))?;
         for player in placed {
-            if player.is_unwritten
+            if matches!(player.data, Some(Saved::Nowhere(_)))
                 // A copy: the records of a world lock before an entry of the map.
                 && let Some(held) = held.as_ref().and_then(|rides| rides.get(&player.uuid)).map(|held| held.clone())
             {
@@ -2212,12 +2212,10 @@ impl Snapshot {
                     part.unread.give_back(&held);
                 }
             }
-            outcome
-                .players
-                .extend(player.data.map(|result| (player.uuid, result)));
-            if let Some(error) = player.advancements_error {
-                outcome.advancements.push((player.uuid, error));
-            }
+            let of_player = |saved| (player.uuid, saved);
+            outcome.players.extend(player.data.map(of_player));
+            let advancements = player.advancements.map(of_player);
+            outcome.advancements.extend(advancements);
             for (world, chunk, ride) in player.kept {
                 self.keep_in_chunk(&world, chunk, ride);
             }
@@ -2290,13 +2288,32 @@ struct ReadyPlayer {
 
 struct PlacedPlayer {
     uuid: Uuid,
-    /// The error of the own file. The data can be in the second place.
-    data: Option<Result<(), String>>,
-    /// The disk has the data of the save before.
-    is_unwritten: bool,
+    data: Option<Saved>,
     /// The records that the file does not hold.
     kept: Vec<Kept>,
-    advancements_error: Option<String>,
+    advancements: Option<Saved>,
+}
+
+/// Where the state of a file is after a save.
+pub enum Saved {
+    Own,
+    /// In its second place, for this reason.
+    Second(String),
+    /// In no file. The disk has the state of the save before.
+    Nowhere(String),
+}
+
+impl Saved {
+    fn of(second: Option<String>) -> Self {
+        second.map_or(Self::Own, Self::Second)
+    }
+
+    fn error(&self) -> Option<&String> {
+        match self {
+            Self::Own => None,
+            Self::Second(error) | Self::Nowhere(error) => Some(error),
+        }
+    }
 }
 
 fn prepare_player(
@@ -2364,9 +2381,8 @@ fn place_player(rides: Option<&FileRides>, player: ReadyPlayer) -> Result<Placed
     let mut placed = PlacedPlayer {
         uuid: player.uuid,
         data: None,
-        is_unwritten: false,
         kept: Vec::new(),
-        advancements_error: None,
+        advancements: None,
     };
     if let (Some((part, file)), Some(rides)) = (player.data, rides) {
         placed.data = Some(match file {
@@ -2378,18 +2394,17 @@ fn place_player(rides: Option<&FileRides>, player: ReadyPlayer) -> Result<Placed
                     rides.insert(part.uuid, part.ride);
                 }
                 placed.kept = part.moved;
-                second.map_or(Ok(()), Err)
+                Saved::of(second)
             }
             Err(err) => {
-                placed.is_unwritten = true;
                 placed.kept = lacking_ride(rides, part);
-                Err(err)
+                Saved::Nowhere(err)
             }
         });
     }
-    placed.advancements_error = match player.advancements {
-        Some(Ok(file)) => file.put_in_place()?,
-        Some(Err(err)) => Some(err),
+    placed.advancements = match player.advancements {
+        Some(Ok(file)) => Some(Saved::of(file.put_in_place()?)),
+        Some(Err(err)) => Some(Saved::Nowhere(err)),
         None => None,
     };
     Ok(placed)
@@ -2449,9 +2464,8 @@ struct WorldOutcome {
 
 /// What a write did.
 pub struct Outcome {
-    players: Vec<(Uuid, Result<(), String>)>,
-    /// The errors of the advancements.
-    advancements: Vec<(Uuid, String)>,
+    players: Vec<(Uuid, Saved)>,
+    advancements: Vec<(Uuid, Saved)>,
     worlds: Vec<WorldOutcome>,
     /// The result for the files of the server.
     files: Result<(), String>,
@@ -2499,17 +2513,25 @@ impl Outcome {
         error.map_or(Ok(()), |error| Err(error.to_string()))
     }
 
+    fn data_of(&self, uuid: &Uuid) -> Option<&Saved> {
+        let mut players = self.players.iter();
+        let (_, saved) = players.find(|(player, _)| player == uuid)?;
+        Some(saved)
+    }
+
     /// Whether the data of the player is in its own file.
     pub(crate) fn has_file(&self, uuid: &Uuid) -> bool {
-        self.error.is_none()
-            && self
-                .players
-                .iter()
-                .any(|(player, result)| player == uuid && result.is_ok())
+        matches!(self.data_of(uuid), Some(Saved::Own))
+    }
+
+    /// Whether a join would read the data of this save, from the own file or from the second place.
+    pub(crate) fn is_readable(&self, uuid: &Uuid) -> bool {
+        matches!(self.data_of(uuid), Some(Saved::Own | Saved::Second(_)))
     }
 
     pub(crate) fn has_advancements(&self, uuid: &Uuid) -> bool {
-        !self.advancements.iter().any(|(player, _)| player == uuid)
+        let mut advancements = self.advancements.iter();
+        !advancements.any(|(player, saved)| player == uuid && saved.error().is_some())
     }
 
     /// The errors of all parts.
@@ -2523,13 +2545,14 @@ impl Outcome {
         if let Some(error) = &self.error {
             return BTreeMap::from([("the game".to_owned(), error.to_string())]);
         }
-        let players = self.players.iter().filter_map(|(player, result)| {
-            let error = result.as_ref().err()?;
+        let players = self.players.iter().filter_map(|(player, saved)| {
+            let error = saved.error()?;
             Some((format!("the data of {player}"), error.clone()))
         });
-        let advancements = self.advancements.iter();
-        let advancements = advancements
-            .map(|(player, error)| (format!("the advancements of {player}"), error.clone()));
+        let advancements = self.advancements.iter().filter_map(|(player, saved)| {
+            let error = saved.error()?;
+            Some((format!("the advancements of {player}"), error.clone()))
+        });
         let worlds = self.worlds.iter().filter_map(|world| {
             let error = all_of([world.result.clone(), world.lasting.clone()]).err()?;
             Some((format!("the world in {}", world.name), error))
@@ -2546,21 +2569,27 @@ impl Outcome {
     /// The errors of the parts that a later save can write.
     fn retried(&self) -> Result<(), String> {
         self.error()?;
-        let players = self.players.iter().map(|(player, result)| {
-            let result = result.as_ref();
-            result.map_err(|error| format!("The data of {player}: {error}"))?;
-            Ok(())
-        });
-        let advancements = self.advancements.iter();
-        let advancements = advancements
-            .map(|(player, error)| Err(format!("The advancements of {player}: {error}")));
+        let players = self.player_errors(|saved| saved.error().is_some());
         let worlds = self.worlds.iter().map(|world| world.result.clone());
-        all_of(
-            players
-                .chain(advancements)
-                .chain(worlds)
-                .chain([self.files.clone()]),
-        )
+        all_of(players.chain(worlds).chain([self.files.clone()]))
+    }
+
+    /// The errors of the files of players that `takes` accepts.
+    fn player_errors(
+        &self,
+        takes: impl Fn(&Saved) -> bool + Copy,
+    ) -> impl Iterator<Item = Result<(), String>> {
+        let errors = move |what: &'static str, files: &[(Uuid, Saved)]| {
+            let files = files.iter().filter(|(_, saved)| takes(saved));
+            let errors = files.filter_map(|(player, saved)| {
+                let error = saved.error()?;
+                Some(Err(format!("The {what} of {player}: {error}")))
+            });
+            errors.collect::<Vec<_>>()
+        };
+        let data = errors("data", &self.players);
+        data.into_iter()
+            .chain(errors("advancements", &self.advancements))
     }
 
     pub(crate) fn world(&self, world: &Arc<World>) -> Result<(), String> {

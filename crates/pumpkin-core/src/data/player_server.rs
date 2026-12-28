@@ -77,21 +77,22 @@ impl SavedPlayers {
         Self { server, live, left }
     }
 
-    /// Forgets the states that the files hold now. A state whose file did not write waits for the
-    /// next save. Returns the players for `SaveToFile`.
+    /// Forgets the states that the files hold now. A state whose own file did not write waits for the
+    /// next save. Returns the players for `SaveToFile`: a mod has its own file for each player, which
+    /// has to be as new as the one that a join reads, also in the second place.
     pub(crate) fn finish(self, outcome: &Outcome) -> (Arc<Server>, Vec<Arc<Player>>) {
         let mut written = self.live;
-        written.retain(|player| outcome.has_file(&player.gameprofile.id));
+        written.retain(|player| outcome.is_readable(&player.gameprofile.id));
         let mut waiting = lock(&self.server.player_data_storage.left);
         for left in self.left {
             let id = left.player.gameprofile.id;
-            if !outcome.has_file(&id) {
+            if !outcome.is_readable(&id) {
                 continue;
             }
             let is_newest = waiting
                 .get(&id)
                 .is_some_and(|newest| Arc::ptr_eq(newest, &left));
-            if is_newest && outcome.has_advancements(&id) {
+            if is_newest && outcome.has_file(&id) && outcome.has_advancements(&id) {
                 waiting.remove(&id);
             }
             let is_live = written.iter().any(|player| player.gameprofile.id == id);
