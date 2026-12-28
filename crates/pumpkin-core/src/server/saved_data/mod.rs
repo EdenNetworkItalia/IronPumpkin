@@ -53,7 +53,6 @@ pub type SaveResult = Result<(), String>;
 /// The state that the files gave at the start.
 pub struct Loaded {
     pub sequences: RandomSequences,
-    pub scoreboard: Scoreboard,
     pub bossbars: CustomBossbars,
     pub scheduled_functions: ScheduledFunctionQueue,
     pub stopwatches: Stopwatches,
@@ -204,10 +203,8 @@ impl Written {
             &["Objectives", "PlayerScores", "Teams"],
             &["DisplaySlots"],
         )?;
-        let mut scoreboard = Scoreboard::default();
-        let mut scoreboard_file = ScoreboardFile::load(content, &mut scoreboard);
-        let written = scoreboard_file.content(&scoreboard);
-        let scoreboard_file = (scoreboard_file, DataFile { path, written });
+        let written = NbtCompound::new();
+        let scoreboard_file = (ScoreboardFile::new(content), DataFile { path, written });
 
         let path = file("custom_boss_events.dat");
         let content = read(&path, &[], &[])?;
@@ -265,7 +262,6 @@ impl Written {
         };
         let loaded = Loaded {
             sequences,
-            scoreboard,
             bossbars,
             scheduled_functions,
             stopwatches,
@@ -355,7 +351,18 @@ impl Copies {
 /// What the files hold, for the write of the next copy.
 pub struct SavedData(Arc<Mutex<Written>>);
 
-/// Reads the saved data of the world.
+impl SavedData {
+    /// Puts `scoreboard.dat` into `scoreboard`. A criterion can name content of a mod, so this
+    /// runs after the registries freeze.
+    pub(crate) fn load_scoreboard(&self, scoreboard: &mut Scoreboard) {
+        let mut written = lock(&self.0);
+        let (kept, file) = &mut written.scoreboard;
+        kept.load(scoreboard);
+        file.written = kept.content(scoreboard);
+    }
+}
+
+/// Reads the saved data of the world. The scoreboard waits for [`SavedData::load_scoreboard`].
 pub fn load(world: &Path) -> Result<(SavedData, Loaded), WorldInfoError> {
     let (written, loaded) = Written::load(world)?;
     Ok((SavedData(Arc::new(Mutex::new(written))), loaded))

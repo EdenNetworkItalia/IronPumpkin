@@ -772,11 +772,10 @@ async fn save_all_waits_for_the_shared_scoreboard_file() -> TestResult {
         .map_err(|error| error.message.get_text())?;
 
     server.save_all().await?;
-    let (_, saved) = crate::server::saved_data::load(folder.path())?;
-    assert_eq!(
-        saved.scoreboard.get_score_value("Player", "points"),
-        Some(12)
-    );
+    let (saved_data, _) = crate::server::saved_data::load(folder.path())?;
+    let mut saved = Scoreboard::default();
+    saved_data.load_scoreboard(&mut saved);
+    assert_eq!(saved.get_score_value("Player", "points"), Some(12));
     shutdown(&server).await;
     Ok(())
 }
