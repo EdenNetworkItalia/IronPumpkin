@@ -276,7 +276,7 @@ fn an_item_entity_is_taken_once() {
                         host.add(item.clone() as Arc<dyn EntityBase>)?;
                     let stack = HostNeoForge::take_item_entity(host, entity)?;
                     counts.push(match stack {
-                        Some(stack) => Some(host.get(&stack)?.blocking_lock().item_count),
+                        Some(stack) => Some(host.get(&stack)?.try_lock()?.item_count),
                         None => None,
                     });
                 }
