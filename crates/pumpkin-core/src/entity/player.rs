@@ -8544,8 +8544,8 @@ impl Player {
             self.experience_level.store(new.level, Ordering::Relaxed);
             self.experience_progress.store(new.progress.clamp(0.0, 1.0));
             self.experience_points.store(new.points, Ordering::Relaxed);
-            self.experience_total.store(new.total, Ordering::Relaxed);
-        }
+            self.experience_total.store(new.total, Ordering::Relaxed)
+        };
         self.last_sent_xp.store(-1, Ordering::Relaxed);
         self.tick_experience();
     }
