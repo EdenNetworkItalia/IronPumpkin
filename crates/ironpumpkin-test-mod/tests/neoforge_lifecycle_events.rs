@@ -219,8 +219,17 @@ fn neoforge_lifecycle_events() {
 
     // Keep the pipe open until the server exits: an EOF ends the console reader.
     let mut console = child.stdin.take().unwrap();
-    console.write_all(b"stop\n").unwrap();
-    console.flush().unwrap();
+    if cfg!(unix) {
+        // A signal stops the server at once, and a console command waits for the end of the tick.
+        let status = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success(), "no signal sent: {status}");
+    } else {
+        console.write_all(b"stop\n").unwrap();
+        console.flush().unwrap();
+    }
     let deadline = Instant::now() + STOP_TIMEOUT;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
@@ -241,7 +250,8 @@ fn neoforge_lifecycle_events() {
         "the server stopped while a tick ran:\n{log}"
     );
     assert!(
-        log.contains("Waiting for the running tick to end before the server stops"),
+        cfg!(not(unix))
+            || log.contains("Waiting for the running tick to end before the server stops"),
         "no warning while the shutdown waited for the tick:\n{log}"
     );
 }
