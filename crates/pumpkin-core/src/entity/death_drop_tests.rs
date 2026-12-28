@@ -1,0 +1,182 @@
+//! Death drops of players and mobs against vanilla `dropAllDeathLoot`.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use pumpkin_data::{
+    Block, damage::DamageType, data_component_impl::EquipmentSlot, dimension::Dimension,
+    entity::EntityType, item::Item, item_stack::ItemStack, statistic::StatisticCategory,
+};
+use pumpkin_inventory::Inventory;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::{GameMode, math::vector2::Vector2, math::vector3::Vector3};
+use tempfile::TempDir;
+
+use crate::entity::{
+    Entity, EntityBase,
+    ai::test_support,
+    experience_orb::ExperienceOrbEntity,
+    mob::{Mob, MobEntity, enderman::EndermanEntity, pillager::PillagerEntity},
+    player::Player,
+    r#type::from_type,
+};
+use crate::plugin::{
+    BoxFuture, Cancellable, EventPriority, EventRwHandler, Payload,
+    api::events::{entity::entity_death::PlayerDeathEvent, living::LivingDropsEvent},
+};
+use crate::server::Server;
+use crate::world::World;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const POS: Vector3<f64> = Vector3::new(8.5, 64.0, 8.5);
+
+struct Scene {
+    _folder: TempDir,
+    server: Arc<Server>,
+    world: Arc<World>,
+}
+
+/// An item on the ground: item id, count, position and velocity.
+type Dropped = (u16, u8, Vector3<f64>, Vector3<f64>);
+
+async fn scene() -> Result<Scene, Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    world.level.loaded_chunks.insert(
+        Vector2::new(0, 0),
+        pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+    );
+    Ok(Scene {
+        _folder: folder,
+        server,
+        world,
+    })
+}
+
+impl Scene {
+    fn player(
+        &self,
+        name: &str,
+    ) -> Result<(Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
+        let (player, peer) = test_support::java_sound_recipient(&self.server, &self.world, name)?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(POS);
+        Ok((player, peer))
+    }
+
+    fn spawn(&self, entity_type: &'static EntityType) -> Arc<dyn EntityBase> {
+        let entity = from_type(entity_type, POS, &self.world, uuid::Uuid::new_v4());
+        assert!(self.world.spawn_entity(entity.clone()));
+        entity
+    }
+
+    fn game_rules(&self, change: impl FnOnce(&mut pumpkin_world::world_info::LevelData)) {
+        let mut data = (**self.world.level_info.load()).clone();
+        change(&mut data);
+        self.world.level_info.store(Arc::new(data));
+    }
+
+    fn items(&self) -> Vec<Dropped> {
+        let mut items: Vec<_> = self
+            .world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| {
+                let item = entity.get_item_entity()?;
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let entity = entity.get_entity();
+                Some((
+                    stack.item.id,
+                    stack.item_count,
+                    entity.pos.load(),
+                    entity.velocity.load(),
+                ))
+            })
+            .collect();
+        items.sort_unstable_by_key(|item| (item.0, item.1));
+        items
+    }
+
+    fn item_counts(&self) -> Vec<(u16, u8)> {
+        self.items()
+            .into_iter()
+            .map(|item| (item.0, item.1))
+            .collect()
+    }
+
+    fn experience_orbs(&self) -> usize {
+        self.world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.cast_any().is::<ExperienceOrbEntity>())
+            .count()
+    }
+
+    async fn respawn(&self, player: &Arc<Player>) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            self.world.respawn_player(player, false),
+        )
+        .await;
+    }
+
+    fn on<E: Payload + Send + Sync + 'static>(
+        &self,
+        handler: impl Fn(&mut E) + Send + Sync + 'static,
+    ) {
+        self.server.plugin_manager.register_blocking::<E, _>(
+            Arc::new(Handler(Box::new(handler))),
+            EventPriority::Normal,
+            None,
+        );
+    }
+}
+
+struct Handler<E>(Box<dyn Fn(&mut E) + Send + Sync>);
+
+impl<E: Payload + Send + Sync + 'static> EventRwHandler<E> for Handler<E> {
+    fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+fn kill_mob(mob: &Arc<dyn EntityBase>) {
+    let Some(living) = mob.get_living_entity() else {
+        panic!("not a living entity");
+    };
+    living.damage(mob.as_ref(), 1000.0, DamageType::OUT_OF_WORLD);
+}
+
+/// Vanilla `Pillager` drops nothing of its inventory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pillager_drops_nothing_of_its_inventory() -> TestResult {
+    let scene = scene().await?;
+    let pillager = scene.spawn(&EntityType::PILLAGER);
+    let Some(inner) = pillager.cast_any().downcast_ref::<PillagerEntity>() else {
+        panic!("not a pillager");
+    };
+    assert!(
+        inner
+            .add_to_inventory(ItemStack::new(7, &Item::ARROW))
+            .is_none()
+    );
+
+    kill_mob(&pillager);
+
+    assert!(
+        scene
+            .item_counts()
+            .iter()
+            .all(|(item, _)| *item != Item::ARROW.id)
+    );
+    scene.server.shutdown().await;
+    Ok(())
+}

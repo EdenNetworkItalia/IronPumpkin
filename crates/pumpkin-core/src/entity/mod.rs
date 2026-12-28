@@ -90,6 +90,8 @@ pub mod bucketable;
 pub mod crackiness;
 pub mod custom;
 pub mod custom_sound;
+#[cfg(test)]
+mod death_drop_tests;
 pub mod decoration;
 pub mod dismount_helper;
 pub mod effect;
