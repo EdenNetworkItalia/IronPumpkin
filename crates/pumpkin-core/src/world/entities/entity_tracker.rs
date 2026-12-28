@@ -285,8 +285,8 @@ fn unless_held<T>(lock: TryLockResult<T>) -> Option<T> {
 /// caller can hold them itself, for example in the event of a mount.
 const BUSY_PAIRING: Duration = Duration::from_millis(10);
 
-/// How often a pairing compares the equipment that it serialized with the equipment of now. A stack
-/// with a NaN in a component never equals itself.
+/// How often a pairing can find that the equipment changed since it serialized it. A stack with a NaN
+/// in a component never equals itself.
 const EQUIPMENT_TRIES: u32 = 16;
 
 struct TrackingViewer {
@@ -316,10 +316,9 @@ impl TrackingViewer {
 enum JavaPairing {
     /// The viewer stopped to track the entity. Nothing is queued.
     Stopped,
-    /// Another thread changes the equipment, or changed it since the pairing read it. Nothing is
-    /// queued.
+    /// The equipment changed since the pairing read it. Nothing is queued.
     EquipmentChanged,
-    /// The lock of the effects or of the riders is held. Nothing is queued.
+    /// The lock of the equipment, the effects or the riders is held. Nothing is queued.
     Busy,
     /// The bundle is queued. `complete` is false when it lacks the effects or the riders.
     Queued { complete: bool },
@@ -1060,9 +1059,8 @@ impl TrackedEntity {
             .send_java_spawn_packets(client, &mut |data| spawn.push(data));
         let entity = self.entity.get_entity();
         let start = Instant::now();
-        let mut tries = 0;
+        let mut changes = 0;
         loop {
-            tries += 1;
             // Vanilla always sends the equipment. No other lock is held while this waits for it: the
             // viewer guard would block writers of `seen_by`.
             let worn = self.entity.get_living_entity().map(|living| {
@@ -1074,7 +1072,7 @@ impl TrackedEntity {
                 let packet = self.java_equipment_packet(client, &stacks);
                 WornItems {
                     selected_slot,
-                    is_last_try: tries >= EQUIPMENT_TRIES,
+                    is_last_try: changes >= EQUIPMENT_TRIES,
                     stacks,
                     packet,
                 }
@@ -1094,7 +1092,7 @@ impl TrackedEntity {
             });
             match pairing {
                 JavaPairing::Stopped => return false,
-                JavaPairing::EquipmentChanged => {}
+                JavaPairing::EquipmentChanged => changes += 1,
                 JavaPairing::Busy => std::thread::sleep(Duration::from_micros(50)),
                 JavaPairing::Queued { complete } => {
                     if !complete {
@@ -1195,7 +1193,7 @@ impl TrackedEntity {
         let living = self.entity.get_living_entity();
         let equipment = if let Some((living, worn)) = living.zip(worn) {
             let Some((locks, stacks)) = self.worn_items(living, false) else {
-                return JavaPairing::EquipmentChanged;
+                return JavaPairing::Busy;
             };
             let is_same = stacks.len() == worn.stacks.len()
                 && stacks
