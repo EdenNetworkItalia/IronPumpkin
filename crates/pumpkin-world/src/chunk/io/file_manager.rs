@@ -573,18 +573,6 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         }
     }
 
-    /// Lets the next write take the newest copy of each chunk.
-    fn release_all(&self) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for waiting in pending.values_mut() {
-            waiting.drain(..waiting.len() - 1);
-            waiting[0].held = false;
-        }
-    }
-
     /// [`Self::decode`] for a Rayon task: Rayon ends the process for a panic that reaches it.
     fn catch_decode(
         &self,
@@ -830,7 +818,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 
     /// Queues copies of chunks. A load finds them at once, and no write takes them before their
-    /// [`Self::release`], or [`FileIO::flush_all`].
+    /// [`Self::release`].
     fn queue_held(&self, folder: &LevelFolder, chunks: &[(Vector2<i32>, Arc<D>)])
     where
         D: PathFromLevelFolder,
@@ -880,7 +868,13 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         let saves = entries
             .iter()
             .map(|entry| entry.save_pending(self.config.clone()));
-        let saved = join_all(saves).await.into_iter().find(Result::is_err);
+        let saved = join_all(saves).await;
+        for (entry, saved) in entries.iter().zip(&saved) {
+            if saved.is_ok() {
+                entry.logged().region = None;
+            }
+        }
+        let saved = saved.into_iter().find(Result::is_err);
         let flushed = run_io(move || {
             // Each entry flushes, also after an error.
             let flushes = entries.iter().map(|entry| entry.flush(true, false));
@@ -901,13 +895,6 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         if entries.is_empty() {
             return entries;
         }
-        join_all(entries.iter().map(|entry| async {
-            match entry.save_pending(self.config.clone()).await {
-                Ok(()) => entry.logged().region = None,
-                Err(err) => entry.log_region_error(format!("its chunks wait for a save: {err}")),
-            }
-        }))
-        .await;
         run_io(move || {
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
@@ -1065,6 +1052,8 @@ where
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }
 
+    /// Writes the bytes that a save encoded. A chunk that waits for its save keeps its place: its
+    /// state can be newer than the other files of that save.
     async fn flush_due(&self) {
         self.flush_entries(self.entries(), false).await;
         let flushed = self.flush_entries(self.eviction_candidates(), true).await;
@@ -1073,9 +1062,6 @@ where
 
     async fn flush_all(&self) {
         let entries = self.entries();
-        for entry in &entries {
-            entry.release_all();
-        }
         for state in entries.iter().filter_map(|entry| entry.state()) {
             state
                 .read()
@@ -1084,6 +1070,13 @@ where
                 .guard()
                 .retry_now();
         }
+        join_all(entries.iter().map(|entry| async {
+            match entry.save_pending(self.config.clone()).await {
+                Ok(()) => entry.logged().region = None,
+                Err(err) => entry.log_region_error(format!("its chunks wait for a save: {err}")),
+            }
+        }))
+        .await;
         let flushed = self.flush_entries(entries, true).await;
         self.close_flushed(flushed);
     }

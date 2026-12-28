@@ -1546,6 +1546,7 @@ impl Server {
             world.prepare_to_close().await;
         }
         // The last snapshot, then the storages close.
+        let mut saved = true;
         if let Some(server) = self.shared() {
             let save = || self.saves.save(Request::of_server(&server), Wait::ForTick);
             let mut outcome = save().await;
@@ -1557,9 +1558,10 @@ impl Server {
             if let Err(err) = outcome.result() {
                 error!("The last save failed: {err}");
             }
+            saved = outcome.has_written();
         }
         for world in worlds.iter() {
-            world.close_storage().await;
+            world.close_storage(saved).await;
         }
         info!("Completed worlds");
     }

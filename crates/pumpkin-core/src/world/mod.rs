@@ -1356,25 +1356,24 @@ impl World {
     }
 
     pub async fn shutdown(self: &Arc<Self>) -> Result<(), String> {
-        let result = self.save_for_shutdown().await;
+        let outcome = self.last_save().await;
         // The storage closes also after a failed save: no entity chunk goes live now.
         self.closing.store(true, Ordering::Release);
-        self.close_storage().await;
-        result
+        self.close_storage(outcome.has_written()).await;
+        outcome.world(self)
     }
 
-    pub(crate) async fn save_for_shutdown(self: &Arc<Self>) -> Result<(), String> {
+    pub(crate) async fn last_save(self: &Arc<Self>) -> snapshot::Outcome {
         self.prepare_to_close().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         let request = snapshot::Request::of_world(self);
         let saves = self.saves();
         let outcome = saves.save(request, snapshot::Wait::ForTick).await;
-        let result = outcome.world(self);
-        if result.is_err() {
+        if outcome.world(self).is_err() {
             // A failed save stops a live unload, and the world stays usable.
             self.stay_open();
         }
-        result
+        outcome
     }
 
     /// The last save of a world that the server unloads: nothing ticks the world after its
@@ -1428,10 +1427,10 @@ impl World {
         self.closing.load(Ordering::Acquire)
     }
 
-    /// Ends the chunk system, which writes what changed after the last snapshot, and the chunks that
-    /// are not full.
-    pub(crate) async fn close_storage(&self) {
-        self.level.shutdown().await;
+    /// Ends the chunk system. After a last save that wrote its files, the level writes the rest: what
+    /// changed after the snapshot, and the chunks that are not full.
+    pub(crate) async fn close_storage(&self, saved: bool) {
+        self.level.close(saved).await;
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.

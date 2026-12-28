@@ -2257,6 +2257,12 @@ impl Outcome {
         self.error == Some(FAILED)
     }
 
+    /// Whether the files of this save were written, some of them with an error. If not, the disk has
+    /// the state of the save before.
+    pub(crate) const fn has_written(&self) -> bool {
+        self.error.is_none()
+    }
+
     fn error(&self) -> Result<(), String> {
         self.error.map_or(Ok(()), |error| Err(error.to_owned()))
     }

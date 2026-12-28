@@ -165,7 +165,7 @@ pub struct Level {
     pub shut_down_chunk_system: AtomicBool,
     /// The newest copy of each chunk that unloaded since the last save, also of the unfinished ones.
     /// Locked while a save copies chunks and queues the copies.
-    waiting_terrain: Mutex<FxHashMap<Vector2<i32>, SyncChunk>>,
+    waiting_terrain: Arc<saves::WaitingTerrain>,
     pub should_unload: AtomicBool,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
@@ -534,7 +534,7 @@ impl Level {
             refused_retries: ArcSwap::from_pointee(cancel_token.child_token()),
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
-            waiting_terrain: Mutex::default(),
+            waiting_terrain: Arc::default(),
             should_unload: AtomicBool::new(false),
             pending_entity_generations,
             pending_entity_loads: Arc::new(DashMap::new()),
@@ -620,9 +620,16 @@ impl Level {
         self.refused_retries.store(Arc::new(retries));
     }
 
+    /// Ends the level, and writes what no save has written.
     pub async fn shutdown(&self) {
+        self.close(true).await;
+    }
+
+    /// Ends the level. Without `save` the region files keep the state of the last save: the other
+    /// files of the server have the same one.
+    pub async fn close(&self, save: bool) {
         let world_id = self.level_folder.root_folder.display();
-        info!("Saving level ({})...", world_id);
+        info!("Closing level ({})...", world_id);
         self.cancel_token.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
@@ -673,7 +680,15 @@ impl Level {
         self.tasks.wait().await;
         self.chunk_system_tasks.wait().await;
 
+        if !save {
+            self.flush_due_regions().await;
+            return;
+        }
         // save all chunks currently in memory
+        let terrain = self.queue_terrain(&[], false);
+        if let Err(err) = self.write_terrain(terrain).await {
+            error!("Failed to save the chunks of {world_id}: {err}");
+        }
         let chunks_to_write = self
             .loaded_entity_chunks
             .iter()

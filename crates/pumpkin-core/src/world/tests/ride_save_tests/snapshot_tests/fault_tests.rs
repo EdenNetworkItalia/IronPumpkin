@@ -607,7 +607,7 @@ async fn a_world_whose_unload_fails_still_retries_its_refused_entities() -> Test
     let live = entity(&world, &EntityType::PIG);
     assert!(world.spawn_entity(live.clone()));
     live.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
-    let result = world.save_for_shutdown().await;
+    let result = world.last_save().await.world(&world);
     let mut receiver = world.level.receive_entity_chunks(vec![THERE]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     std::fs::set_permissions(&region, mode)?;

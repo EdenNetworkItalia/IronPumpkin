@@ -228,7 +228,7 @@ impl Server {
             self.plugin_manager.fire(self, event).await;
             return Err(err);
         }
-        world.close_storage().await;
+        world.close_storage(true).await;
         // A handler that still runs can reopen a region after the storage closed.
         world.level.flush_all_regions().await;
         // Break the Level-to-World reference after the last callback.
