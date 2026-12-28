@@ -257,3 +257,50 @@ async fn a_pillager_drops_nothing_of_its_inventory() -> TestResult {
     scene.server.shutdown().await;
     Ok(())
 }
+
+/// A killer whose `killedEntity` refuses every kill.
+struct Refuses(MobEntity);
+
+impl Mob for Refuses {
+    fn get_mob_entity(&self) -> &MobEntity {
+        &self.0
+    }
+
+    fn killed_entity(&self, _killed: &dyn EntityBase) -> bool {
+        false
+    }
+}
+
+/// Vanilla `Enderman.dropCustomDeathLoot` runs inside `dropAllDeathLoot`, which a refused kill
+/// skips.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_enderman_drops_its_block_only_with_its_death_loot() -> TestResult {
+    for refused in [false, true] {
+        let scene = scene().await?;
+        let enderman = scene.spawn(&EntityType::ENDERMAN);
+        let Some(inner) = enderman.cast_any().downcast_ref::<EndermanEntity>() else {
+            panic!("not an enderman");
+        };
+        inner.set_carried_block(Some(Block::GRASS_BLOCK.default_state.id));
+        let killer: Arc<dyn EntityBase> = Arc::new(Refuses(MobEntity::new(Entity::new(
+            scene.world.clone(),
+            POS,
+            &EntityType::ZOMBIE,
+        ))));
+        let killer = refused.then_some(killer.as_ref());
+
+        let Some(living) = enderman.get_living_entity() else {
+            panic!("not a living entity");
+        };
+        living.on_death(DamageType::MOB_ATTACK, killer, killer);
+
+        let dropped = scene
+            .item_counts()
+            .into_iter()
+            .filter(|(item, _)| *item == Item::GRASS_BLOCK.id)
+            .count();
+        assert_eq!(dropped, usize::from(!refused), "refused: {refused}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
