@@ -1,9 +1,10 @@
-use crate::{HostContext, HostResult, common::BlockPos, inventory::InventoryProvider};
+use crate::{HostContext, HostResult, common::BlockPos, guest, inventory::InventoryProvider};
 use pumpkin_core::block::entities::furnace_like_block_entity::CookingBlockEntityBase;
 use pumpkin_core::block::entities::{
     self,
     sign::{DyeColor as InternalDyeColor, Text as InternalText},
 };
+use pumpkin_core::plugin::guest_call;
 use pumpkin_macros::api;
 use ref_cast::RefCast;
 use std::sync::{Arc, atomic::Ordering};
@@ -281,16 +282,7 @@ fn update_sign_text(target: &InternalText, text: SignText) {
         Ordering::Relaxed,
     );
     target.set_color(new_text.get_color());
-    target
-        .messages
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone_from(
-            &new_text
-                .messages
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+    target.replace_messages(new_text.get_messages(false));
 }
 
 #[repr(transparent)]
@@ -317,7 +309,7 @@ impl BlockEntity {
 
     #[must_use]
     pub fn get_id(&self) -> u32 {
-        self.0.get_id()
+        self.0.get_id().map_or(0, u32::from)
     }
 
     #[must_use]
@@ -407,6 +399,16 @@ pub struct Container {
     pub inventory: Arc<dyn pumpkin_inventory::Inventory>,
 }
 
+impl Container {
+    /// The changes of a jukebox fire game events, so the calls that return nothing defer, in call
+    /// order with each other.
+    fn is_jukebox(&self) -> bool {
+        self.provider
+            .as_any()
+            .is::<entities::jukebox::JukeboxBlockEntity>()
+    }
+}
+
 #[repr(transparent)]
 #[derive(RefCast)]
 pub struct ContainerBlockEntityView(pub ContainerBlockEntity);
@@ -427,7 +429,12 @@ impl ContainerBlockEntityView {
     /// Returns the generic inventory handle for this container.
     #[must_use]
     pub fn get_inventory(&self) -> Inventory {
-        InventoryProvider::Generic(self.0.inventory.clone())
+        let inventory = self.0.inventory.clone();
+        if self.0.is_jukebox() {
+            InventoryProvider::Jukebox(inventory)
+        } else {
+            InventoryProvider::Generic(inventory)
+        }
     }
 
     #[must_use]
@@ -446,22 +453,41 @@ impl ContainerBlockEntityView {
         (!stack.is_empty()).then(|| Arc::new(tokio::sync::Mutex::new(stack)))
     }
 
-    pub async fn set_stack(&self, slot: u32, stack: Option<ItemStack>) {
-        let stack = match stack {
-            Some(stack) => stack.lock().await.clone(),
-            None => pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-        };
-        self.0.inventory.set_stack(slot as usize, stack);
+    #[api(blocking)]
+    pub fn set_stack(&self, slot: u32, stack: Option<ItemStack>) {
+        let stack = stack.map_or_else(
+            || pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            |stack| stack.blocking_lock().clone(),
+        );
+        let inventory = self.0.inventory.clone();
+        if self.0.is_jukebox() {
+            guest::defer("container set-stack", move || {
+                inventory.set_stack(slot as usize, stack);
+            });
+        } else {
+            inventory.set_stack(slot as usize, stack);
+        }
     }
 
     #[must_use]
     pub fn remove_stack(&self, slot: u32) -> Option<ItemStack> {
-        crate::inventory::remove_stack(self.0.inventory.as_ref(), slot as usize)
+        // A jukebox fires the game event of the stop here, and a shelf the one of its change.
+        guest_call::native_handlers_only(|| {
+            crate::inventory::remove_stack(self.0.inventory.as_ref(), slot as usize)
+        })
     }
 
     pub fn clear(&self) {
-        self.0.inventory.clear();
-        self.0.inventory.mark_dirty();
+        let inventory = self.0.inventory.clone();
+        if self.0.is_jukebox() {
+            guest::defer("container clear", move || inventory.clear());
+            return;
+        }
+        guest_call::native_handlers_only(|| {
+            inventory.clear();
+            // A shelf fires its game event here.
+            inventory.mark_dirty();
+        });
     }
 }
 
@@ -1175,11 +1201,16 @@ impl JukeboxBlockEntityView {
     }
 
     pub fn stop_playing(&self) {
-        self.0.stop_playing();
+        let jukebox = self.0.clone();
+        guest::defer("jukebox stop-playing", move || jukebox.stop_playing());
     }
 
     pub fn start_playing(&self, length_in_ticks: u64) {
-        self.0.start_playing(length_in_ticks);
+        let jukebox = self.0.clone();
+        // In order with a deferred `stop-playing`.
+        guest::defer("jukebox start-playing", move || {
+            jukebox.start_playing(length_in_ticks);
+        });
     }
 }
 

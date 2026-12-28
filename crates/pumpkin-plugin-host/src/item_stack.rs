@@ -4,6 +4,7 @@ use pumpkin_data::data_component_impl::combat::{Modifier, Operation};
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, CustomNameImpl, EnchantmentsImpl, LoreImpl, MAX_ENCHANTMENT_LEVEL,
 };
+use pumpkin_data::dynamic::ContentIds;
 use pumpkin_macros::api;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::data_component::{deserialize, serialize};
@@ -146,7 +147,7 @@ impl ItemStack {
     /// Sets the number of items in the stack.
     pub async fn set_count(&self, count: u8) {
         let mut stack = self.0.lock().await;
-        stack.item_count = count;
+        stack.set_count(count);
     }
 
     /// Returns the maximum number of items that can be in this stack.
@@ -189,9 +190,15 @@ impl ItemStack {
 
     /// Applies `amount` durability damage to this item stack, respecting Unbreaking and unbreakable state.
     /// Returns `true` if the item broke and was depleted.
-    pub async fn damage_item(&self, amount: i32) -> bool {
-        let mut stack = self.0.lock().await;
-        stack.damage_item(amount) == pumpkin_data::item_stack::DamageResult::Broken
+    // The unbreaking read of `damage_item` fires `GetEnchantmentLevelEvent`. The stack stays
+    // unlocked while the damage runs, so a handler can read it. The write-back overwrites a change
+    // that a handler made to this stack in the meantime.
+    #[api(blocking)]
+    pub fn damage_item(&self, amount: i32) -> bool {
+        let mut copy = self.0.blocking_lock().clone();
+        let result = copy.damage_item(amount);
+        *self.0.blocking_lock() = copy;
+        result == pumpkin_data::item_stack::DamageResult::Broken
     }
 
     /// Returns the maximum durability damage this item stack can take (0 if not damageable).
@@ -508,7 +515,7 @@ impl ItemStack {
             display: pumpkin_data::data_component_impl::ModifierDisplay::Default,
         });
 
-        stack.set_data_component(AttributeModifiersImpl {
+        stack.change_data_component(AttributeModifiersImpl {
             attribute_modifiers: Cow::Owned(current_mods),
         });
     }
@@ -516,29 +523,17 @@ impl ItemStack {
     /// Removes all attribute modifiers for a specific attribute from this item stack.
     pub async fn remove_attribute_modifiers(&self, attribute: Attribute) {
         let mut stack = self.0.lock().await;
-        let attr = attribute;
-
-        if let Some(comp) = stack.get_data_component::<AttributeModifiersImpl>() {
-            let mut current_mods = comp.attribute_modifiers.clone().into_owned();
-            current_mods.retain(|m| m.r#type != attr);
-            if current_mods.is_empty() {
-                stack
-                    .patch
-                    .retain(|(id, _)| *id != DataComponent::AttributeModifiers);
-            } else {
-                stack.set_data_component(AttributeModifiersImpl {
-                    attribute_modifiers: Cow::Owned(current_mods),
-                });
-            }
-        }
+        stack.edit_data_component(|data: &mut AttributeModifiersImpl| {
+            data.attribute_modifiers
+                .to_mut()
+                .retain(|m| m.r#type != attribute);
+        });
     }
 
     /// Clears all custom attribute modifiers from this item stack.
     pub async fn clear_attribute_modifiers(&self) {
         let mut stack = self.0.lock().await;
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::AttributeModifiers);
+        stack.reset_data_component(DataComponent::AttributeModifiers);
     }
 
     /// Returns the lore of this item stack.
@@ -578,22 +573,9 @@ impl ItemStack {
     pub async fn set_custom_name(&self, name: Option<TextComponent>) {
         let mut stack = self.0.lock().await;
         if let Some(name) = name {
-            if let Some((_, data)) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::CustomName)
-            {
-                *data = Some(Box::new(CustomNameImpl { name }));
-            } else {
-                stack.patch.push((
-                    DataComponent::CustomName,
-                    Some(Box::new(CustomNameImpl { name })),
-                ));
-            }
+            stack.set_data_component(CustomNameImpl { name });
         } else {
-            stack
-                .patch
-                .retain(|(id, _)| *id != DataComponent::CustomName);
+            stack.remove_data_component(DataComponent::CustomName);
         }
     }
 
@@ -635,7 +617,7 @@ impl ItemStack {
         for (id, data) in &stack.patch {
             if let Some(data) = data {
                 let mut buf = Vec::new();
-                if serialize(*id, data.as_ref(), &mut buf).is_ok() {
+                if serialize(*id, data.as_ref(), &mut buf, ContentIds::Display).is_ok() {
                     components.push(DataComponentValue {
                         component: *id,
                         value: buf,
@@ -653,19 +635,14 @@ impl ItemStack {
         let mut cursor = std::io::Cursor::new(value);
 
         if let Ok(component_impl) = deserialize(id, &mut cursor) {
-            if let Some((_, data)) = stack.patch.iter_mut().find(|(pid, _)| *pid == id) {
-                *data = Some(component_impl);
-            } else {
-                stack.patch.push((id, Some(component_impl)));
-            }
+            stack.set_data_component_dyn(id, component_impl);
         }
     }
 
     /// Removes a data component from this item stack.
     pub async fn remove_component(&self, component: DataComponent) {
         let mut stack = self.0.lock().await;
-        let id = component;
-        stack.patch.retain(|(pid, _)| *pid != id);
+        stack.remove_data_component(component);
     }
 
     /// Serializes this item stack into an NBT compound tree, returning none if the stack is empty.
@@ -731,34 +708,13 @@ fn set_enchantment(stack: &mut pumpkin_data::item_stack::ItemStack, enc: Enchant
         current_encs.push((enc, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
     }
 
-    if let Some((_, data)) = stack
-        .patch
-        .iter_mut()
-        .find(|(id, _)| *id == DataComponent::Enchantments)
-    {
-        *data = Some(Box::new(EnchantmentsImpl {
-            enchantment: Cow::from(current_encs),
-        }));
-    } else {
-        stack.patch.push((
-            DataComponent::Enchantments,
-            Some(Box::new(EnchantmentsImpl {
-                enchantment: Cow::from(current_encs),
-            })),
-        ));
-    }
+    stack.change_data_component(EnchantmentsImpl {
+        enchantment: Cow::from(current_encs),
+    });
 }
 
 fn remove_enchantment(stack: &mut pumpkin_data::item_stack::ItemStack, enc: Enchantment) {
-    if let Some((_, Some(data))) = stack
-        .patch
-        .iter_mut()
-        .find(|(id, _)| *id == DataComponent::Enchantments)
-        && let Some(enc_impl) = data.as_mut_any().downcast_mut::<EnchantmentsImpl>()
-    {
-        enc_impl
-            .enchantment
-            .to_mut()
-            .retain(|(e, _)| e.id != enc.id);
-    }
+    stack.edit_data_component(|data: &mut EnchantmentsImpl| {
+        data.enchantment.to_mut().retain(|(e, _)| e.id != enc.id);
+    });
 }
