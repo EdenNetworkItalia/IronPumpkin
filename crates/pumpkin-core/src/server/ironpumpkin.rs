@@ -1,3 +1,7 @@
+use crate::entity::player::Player;
+use futures::FutureExt;
+use std::{panic::AssertUnwindSafe, sync::Arc};
+
 use super::{
     DisconnectReason, Duration, MAX_TICKS_BEFORE_LOGIN, Server, TextComponent,
     duplicate_login_disconnect_message,
@@ -42,5 +46,31 @@ impl Server {
             }
             Err(_) => Some(TextComponent::text(late)),
         }
+    }
+}
+
+/// Runs a step of a session. After a panic in it, `None`, and the next step runs.
+pub(crate) async fn survives<R>(step: impl Future<Output = R>) -> Option<R> {
+    let result = AssertUnwindSafe(step).catch_unwind().await;
+    if result.is_err() {
+        tracing::error!("A step of a player session panicked, so the session ends");
+    }
+    result.ok()
+}
+
+impl Player {
+    /// Takes a player whose connection closed out of the server, and keeps its state for the next
+    /// save when it `joined`. A step that panics does not stop the next ones: a player that stays in
+    /// the world is a second one beside its next session.
+    pub(crate) async fn end_session(self: &Arc<Self>, server: &Arc<Server>, joined: bool) {
+        if survives(self.remove(joined)).await.is_none() {
+            survives(self.world().remove_player(self, false)).await;
+        }
+        if joined {
+            survives(self.save_on_disconnect(server)).await;
+        }
+        // Unregister last: a login that waits for this player to disappear (see
+        // `receive_velocity_plugin_response`) must then read the final saved data.
+        server.remove_player(self);
     }
 }

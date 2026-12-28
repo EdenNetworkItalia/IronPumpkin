@@ -73,6 +73,7 @@ pub mod login;
 pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
+use crate::server::ironpumpkin::survives;
 use crate::{
     entity::player::Player,
     net::{
@@ -1787,10 +1788,13 @@ impl BedrockClient {
             // A player that never joined is neither announced as leaving nor saved.
             let joined = !self.is_closed();
             if joined {
-                world
-                    .spawn_bedrock_player(&server.basic_config, player.clone(), &server)
-                    .await;
-                self.progress_player_packets(&player).await;
+                survives(async {
+                    world
+                        .spawn_bedrock_player(&server.basic_config, player.clone(), &server)
+                        .await;
+                    self.progress_player_packets(&player).await;
+                })
+                .await;
             }
             self.teardown_sub_client_player(parent.as_deref(), &server, &player, joined)
                 .await;
@@ -1818,11 +1822,7 @@ impl BedrockClient {
         self.close().await;
         self.await_tasks().await;
         // A player that never joined is neither announced as leaving nor saved.
-        player.remove(joined).await;
-        if joined {
-            player.save_on_disconnect(server).await;
-        }
-        server.remove_player(player);
+        player.end_session(server, joined).await;
         if let Some(parent) = parent {
             parent
                 .saving_sub_clients

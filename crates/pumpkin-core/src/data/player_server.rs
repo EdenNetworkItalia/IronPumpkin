@@ -161,12 +161,12 @@ impl ServerPlayerData {
         }
     }
 
-    /// The player is in a world for the first time: from now on the saves write it.
+    /// The player is in a world for the first time: from now on the saves write it. An older session
+    /// of the account that did not end is never written again.
     pub(crate) fn enter(&self, player: &Arc<Player>) {
         let present = &mut lock(&self.sessions).present;
-        if !present.iter().any(|other| Arc::ptr_eq(other, player)) {
-            present.push(player.clone());
-        }
+        present.retain(|other| other.gameprofile.id != player.gameprofile.id);
+        present.push(player.clone());
     }
 
     fn part(&self, player: &Arc<Player>) {
@@ -208,7 +208,8 @@ impl ServerPlayerData {
             [sessions.present.as_slice(), &sessions.parting].concat()
         };
         for player in server.get_all_players() {
-            if !live.iter().any(|other| Arc::ptr_eq(other, &player)) {
+            let id = player.gameprofile.id;
+            if !live.iter().any(|other| other.gameprofile.id == id) {
                 live.push(player);
             }
         }

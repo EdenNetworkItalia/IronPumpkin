@@ -73,7 +73,7 @@ mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
 pub mod inactive;
-mod ironpumpkin;
+pub(crate) mod ironpumpkin;
 mod key_store;
 pub mod online_profiles;
 pub mod perf_profiler;

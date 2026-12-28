@@ -21,6 +21,7 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
+use crate::server::ironpumpkin::survives;
 use crate::server::{Server, ticker::Ticker};
 use crate::world::snapshot::Wait;
 use plugin::server::server_lifecycle::{
@@ -290,26 +291,21 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.set_player(player.clone());
                 }
                 // A player that never joined is neither announced as leaving nor saved.
-                let joined = world
-                    .spawn_java_player(&server.basic_config, &player, &server)
-                    .await;
+                let spawn = world.spawn_java_player(&server.basic_config, &player, &server);
+                let joined = survives(spawn).await;
+                let plays = joined == Some(true);
 
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    if joined {
-                        client.progress_player_packets(&player, &server).await;
+                    if plays {
+                        survives(client.progress_player_packets(&player, &server)).await;
                     }
 
                     // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
-                player.remove(joined).await;
-                if joined {
-                    player.save_on_disconnect(&server).await;
-                }
-                // Unregister last: a login that waits for this player to disappear (see
-                // `receive_velocity_plugin_response`) must then read the final saved data.
-                server.remove_player(&player);
+                // After a panic in the join the player can be in the world.
+                player.end_session(&server, joined.unwrap_or(true)).await;
                 drop(online_profile);
             }
         }
@@ -806,12 +802,10 @@ impl PumpkinServer {
                         profile,
                         Some(config),
                     ) {
-                        client.progress_player_packets(&player).await;
+                        survives(client.progress_player_packets(&player)).await;
                         client.close().await;
                         client.await_tasks().await;
-                        player.remove(true).await;
-                        player.save_on_disconnect(&server).await;
-                        server.remove_player(&player);
+                        player.end_session(&server, true).await;
                         drop(online_profile);
                     }
                 }
