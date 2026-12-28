@@ -713,6 +713,11 @@ impl Prepared {
         })
     }
 
+    /// The name that the file gets.
+    pub(super) fn target(&self) -> &Path {
+        &self.target
+    }
+
     pub(super) fn put_in_place(self) -> io::Result<()> {
         match self.replace {
             Replace::KeepOld => replace_file(&self.target, &self.temporary.0),

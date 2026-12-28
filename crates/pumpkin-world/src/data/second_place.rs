@@ -1,9 +1,9 @@
-//! The second place of a file that the server cannot replace: `unwritten/<name>_replaces_<state>`
-//! beside it, with the bytes that the file should have.
+//! The second place of a file that the server cannot replace:
+//! `unwritten/<name>_replaces_<own>_<old>` beside it, with the bytes that the file should have.
 //!
 //! When the file of one player keeps an old state while the chunks get a new one, a stack that moved
-//! since is in both or in none. The name has the hash of the content that the second file replaces,
-//! so it is never read instead of a file that is newer.
+//! since is in both or in none. The name has the hashes of the files that the second file replaces,
+//! the own file and its `_old` copy, so it is never read instead of a file that is newer.
 
 use std::{
     collections::BTreeMap,
@@ -20,9 +20,42 @@ use xxhash_rust::xxh64::xxh64;
 use super::safe_file::{Prepared, Replace, name_parts, old_path};
 
 const FOLDER: &str = "unwritten";
+const GONE: &str = "gone";
+const UNREAD: &str = "unread";
 
 /// The hash of a content. `None`: no file.
 type Content = Option<u64>;
+
+/// The files that a second file replaces, each as [`state_name`].
+struct State {
+    own: String,
+    /// The `_old` copy that lay beside the own file.
+    old: String,
+}
+
+impl State {
+    /// The files of `path` as they are now.
+    fn now(path: &Path, replace: Replace) -> io::Result<Self> {
+        let own = state_name(known_content(path)?);
+        let old = match replace {
+            Replace::KeepOld => content(&old_path(path)),
+            Replace::InOneStep => Ok(None),
+        };
+        let old = old.map_or_else(|_| UNREAD.to_owned(), state_name);
+        Ok(Self { own, old })
+    }
+
+    /// Whether a second file of this state is newer than the files `now`. Without the own file, a
+    /// read takes the `_old` copy. That is the file that the second one replaces, after a crash
+    /// between the two renames of a write, or the copy that lay beside it, when somebody took the
+    /// own file away.
+    fn is_newer_than(&self, now: &Self) -> bool {
+        if now.own != GONE {
+            return now.own == self.own;
+        }
+        now.old == GONE || now.old != UNREAD && (now.old == self.own || now.old == self.old)
+    }
+}
 
 /// The content that this process read or wrote last, for a file that does not read now.
 static KNOWN: Mutex<BTreeMap<PathBuf, Content>> = Mutex::new(BTreeMap::new());
@@ -94,7 +127,7 @@ impl ReadyFile {
             },
             Place::Second(file, own) => (Ok(file), own),
         };
-        match second.and_then(Prepared::put_in_place) {
+        match second.and_then(|second| put_second(&path, replace, second)) {
             Ok(()) => Ok(Some(format!(
                 "Failed to write {}: {own}. Its content is in the folder {FOLDER} beside it, and is read \
                  from there",
@@ -116,44 +149,51 @@ fn no_place(path: &Path, own: io::Error, second: io::Error) -> NoPlace {
 fn replace_own(path: &Path, bytes: &[u8], replace: Replace, file: Prepared) -> io::Result<()> {
     let new = Some(xxh64(bytes, 0));
     let second_files = second_files(path)?;
-    let replaced = if second_files.is_empty() {
+    let before = if second_files.is_empty() {
         None
     } else {
-        known_content(path, replace).ok().map(state_name)
+        State::now(path, replace).ok()
     };
     // A second file that names the new content would win over the file after this write.
     for (second, state) in &second_files {
-        if *state == state_name(new) {
+        if state.own == state_name(new) {
             fs::remove_file(second)?;
         }
     }
     file.put_in_place()?;
     known().insert(path.to_path_buf(), new);
     for (second, state) in second_files {
-        if Some(state) == replaced {
-            // It names an older content now, so a file that stays is not read.
+        if before.as_ref().is_some_and(|now| state.is_newer_than(now)) {
+            // It names an older content now, so a file that stays is not read instead of this one.
             let _ = fs::remove_file(second);
         }
     }
     Ok(())
 }
 
-/// The hash of the file that a read takes: the file, or its `_old` copy when it is missing.
-fn content(path: &Path, replace: Replace) -> io::Result<Content> {
-    let read = |path: &Path| match fs::read(path) {
+/// The second file that is newest gets the name first, so there is one at each moment.
+fn put_second(path: &Path, replace: Replace, file: Prepared) -> io::Result<()> {
+    let (newest, _) = sorted_second_files(path, replace)?;
+    if let Some(newest) = newest
+        && newest != file.target()
+    {
+        fs::rename(newest, file.target())?;
+    }
+    file.put_in_place()
+}
+
+/// The hash of a file.
+fn content(path: &Path) -> io::Result<Content> {
+    match fs::read(path) {
         Ok(bytes) => Ok(Some(xxh64(&bytes, 0))),
         Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(None),
         Err(unread) => Err(unread),
-    };
-    match (read(path)?, replace) {
-        (None, Replace::KeepOld) => read(&old_path(path)),
-        (content, _) => Ok(content),
     }
 }
 
 /// As [`content`]. For a file that does not read now, the content that this process knows.
-fn known_content(path: &Path, replace: Replace) -> io::Result<Content> {
-    match content(path, replace) {
+fn known_content(path: &Path) -> io::Result<Content> {
+    match content(path) {
         Ok(content) => {
             known().insert(path.to_path_buf(), content);
             Ok(content)
@@ -163,20 +203,20 @@ fn known_content(path: &Path, replace: Replace) -> io::Result<Content> {
 }
 
 fn state_name(content: Content) -> String {
-    content.map_or_else(|| "nothing".to_owned(), |hash| format!("{hash:016x}"))
+    content.map_or_else(|| GONE.to_owned(), |hash| format!("{hash:016x}"))
 }
 
 fn prepare_second(path: &Path, bytes: &[u8], replace: Replace) -> io::Result<Prepared> {
-    let state = state_name(known_content(path, replace)?);
+    let State { own, old } = State::now(path, replace)?;
     let folder = path.with_file_name(FOLDER);
     fs::create_dir_all(&folder)?;
     let (stem, extension) = name_parts(path);
-    let second = folder.join(format!("{stem}_replaces_{state}{extension}"));
+    let second = folder.join(format!("{stem}_replaces_{own}_{old}{extension}"));
     Prepared::new(&second, bytes, Replace::InOneStep)
 }
 
-/// The second files of a file, with the name of the state that each one replaces.
-fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+/// The second files of a file, with the state that each one replaces.
+fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, State)>> {
     let entries = match fs::read_dir(path.with_file_name(FOLDER)) {
         Ok(entries) => entries,
         Err(missing) if missing.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -190,7 +230,9 @@ fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, String)>> {
         let name = entry.file_name();
         let state = name.to_str().and_then(|name| {
             let state = name.strip_prefix(&prefix)?.strip_suffix(&extension)?;
-            Some(state.to_owned())
+            let (own, old) = state.split_once('_')?;
+            let (own, old) = (own.to_owned(), old.to_owned());
+            Some(State { own, old })
         });
         files.extend(state.map(|state| (entry.path(), state)));
     }
@@ -202,28 +244,35 @@ fn second_files(path: &Path) -> io::Result<Vec<(PathBuf, String)>> {
 /// # Errors
 /// The second place does not read, so nobody knows whether the file is the newest.
 pub fn newest(path: &Path, replace: Replace) -> io::Result<PathBuf> {
-    let content = known_content(path, replace);
-    let mut files = second_files(path)?;
-    if matches!(content, Ok(None)) {
-        // The server never deletes the file, so nothing is newer than the last second file.
-        let time = |file: &Path| fs::metadata(file).and_then(|file| file.modified());
-        files.sort_by_key(|(file, _)| time(file).unwrap_or(SystemTime::UNIX_EPOCH));
-        let newest = files.pop().map(|(file, _)| file);
-        return Ok(newest.unwrap_or_else(|| path.to_path_buf()));
-    }
-    let current = content.ok().map(state_name);
-    for (file, state) in files {
-        if Some(state) == current {
-            return Ok(file);
-        }
+    let (newest, others) = sorted_second_files(path, replace)?;
+    for file in others {
         warn!(
-            "{} is not read: {} changed after it. Delete it, or move it over that file if it is the \
-             right one",
+            "{} is not read: {} or its older copy changed after it. Delete it, or move it over that \
+             file if it is the right one",
             file.display(),
             path.display()
         );
     }
-    Ok(path.to_path_buf())
+    Ok(newest.unwrap_or_else(|| path.to_path_buf()))
+}
+
+/// The second file that is newer than the files, and those that are not.
+fn sorted_second_files(
+    path: &Path,
+    replace: Replace,
+) -> io::Result<(Option<PathBuf>, Vec<PathBuf>)> {
+    let now = State::now(path, replace);
+    let mut newer = Vec::new();
+    let mut others = Vec::new();
+    for (file, state) in second_files(path)? {
+        let is_newer = now.as_ref().is_ok_and(|now| state.is_newer_than(now));
+        let list = if is_newer { &mut newer } else { &mut others };
+        list.push(file);
+    }
+    // More than one only when the own file is gone and an old second file could not be deleted.
+    let time = |file: &Path| fs::metadata(file).and_then(|file| file.modified());
+    newer.sort_by_key(|file| time(file).unwrap_or(SystemTime::UNIX_EPOCH));
+    Ok((newer.pop(), others))
 }
 
 #[cfg(test)]
@@ -306,6 +355,27 @@ mod tests {
         // An administrator removed the files.
         fs::remove_file(old_path(&file.path)).unwrap();
         assert_eq!(file.read(), b"b");
+    }
+
+    /// Somebody took the own file away, and its older copy stays. The second file is newer than the
+    /// copy that lay beside it, and older than one that came later.
+    #[test]
+    fn a_second_file_is_newer_than_the_old_copy_of_a_file_that_is_gone() {
+        let file = Scratch::new();
+        file.write(b"a").unwrap();
+        file.write(b"b").unwrap();
+        file.write_second(b"c").unwrap();
+        fs::remove_file(&file.path).unwrap();
+        assert_eq!(file.read(), b"c");
+        // The state of the files is another one now, and there is still one second file.
+        file.write_second(b"d").unwrap();
+        assert_eq!((file.read(), file.second_files().len()), (b"d".to_vec(), 1));
+        let second = file.second_files().remove(0);
+        file.write(b"e").unwrap();
+        file.write(b"f").unwrap();
+        fs::write(second, b"d").unwrap();
+        fs::remove_file(&file.path).unwrap();
+        assert_eq!(file.read(), b"e");
     }
 
     /// The player is back in its earlier state, so the file does not change.
