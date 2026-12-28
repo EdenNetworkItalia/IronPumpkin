@@ -7,7 +7,7 @@ use pumpkin_data::{
     attributes::Attributes,
     data_component_impl::{EquipmentSlot, Operation},
     enchantment::AttributeModifierSlot,
-    game_rules::{GameRule, GameRuleValue},
+    game_rules::GameRuleValue,
     item_stack::ItemStack,
 };
 use pumpkin_util::{
@@ -25,7 +25,7 @@ use crate::{
         enchantments::{
             AttributeModifierSlot as WitAttributeModifierSlot, Enchantment as WitEnchantment,
         },
-        game_rules::{GameRule as WitGameRule, GameRuleValue as WitGameRuleValue},
+        game_rules::GameRuleValue as WitGameRuleValue,
         item_stack::ItemStack as WitItemStack,
         permission::PermissionLevel as WitPermissionLevel,
         sounds::SoundCategory as WitSoundCategory,
@@ -168,10 +168,7 @@ pub(super) fn from_wit_sound_category(
     category.into()
 }
 
-pub(super) fn to_wit_game_rule(rule: &GameRule) -> WitGameRule {
-    // SAFETY: the WIT enum and `GameRule` have the same variant order, see `world.rs`.
-    unsafe { std::mem::transmute(rule.clone()) }
-}
+pub(super) use crate::world::to_wit_game_rule;
 
 pub(super) fn to_wit_game_rule_value(value: &GameRuleValue<i64, bool>) -> WitGameRuleValue {
     match *value {

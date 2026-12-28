@@ -10,11 +10,34 @@ use pumpkin_plugin_host::world::{BiomeIndex, GeneratorBackend, World};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
+/// Converts between the game rule enums. The WIT order is the ABI of the built plugins, and
+/// `GameRule` follows the vanilla registry order, so the rules that differ go by name.
+macro_rules! convert_game_rule {
+    ($rule:expr, $from:ident => $to:ident) => {
+        match $rule {
+            $from::CommandBlockOutput => $to::CommandBlockOutput,
+            $from::CommandBlocksWork => $to::CommandBlocksWork,
+            $from::SpawnMobs => $to::SpawnMobs,
+            $from::SpawnMonsters => $to::SpawnMonsters,
+            $from::SpawnPatrols => $to::SpawnPatrols,
+            $from::SpawnPhantoms => $to::SpawnPhantoms,
+            $from::SpawnWanderingTraders => $to::SpawnWanderingTraders,
+            $from::SpawnWardens => $to::SpawnWardens,
+            $from::SpawnerBlocksWork => $to::SpawnerBlocksWork,
+            // SAFETY: both enums have the same variants, and the other ones have the same index.
+            rule => unsafe { std::mem::transmute::<u8, $to>(rule as u8) },
+        }
+    };
+}
+
 impl From<WitGameRule> for GameRule {
     fn from(rule: WitGameRule) -> Self {
-        // SAFETY: WIT GameRule and the internal GameRule have identical variant order.
-        unsafe { std::mem::transmute::<u8, Self>(rule as u8) }
+        convert_game_rule!(rule, WitGameRule => Self)
     }
+}
+
+pub(crate) fn to_wit_game_rule(rule: &GameRule) -> WitGameRule {
+    convert_game_rule!(rule.clone(), GameRule => WitGameRule)
 }
 
 impl From<GameRuleValue<i64, bool>> for WitGameRuleValue {
@@ -245,6 +268,20 @@ impl GeneratorBackend for WasmPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wit_game_rules_match_internal_game_rules() {
+        for rule in GameRule::all() {
+            let wit = to_wit_game_rule(rule);
+            let wit_name = format!("{wit:?}");
+            assert_eq!(
+                wit_name.rsplit("::").next(),
+                Some(format!("{rule:?}").as_str()),
+                "{rule:?}"
+            );
+            assert_eq!(&GameRule::from(wit), rule);
+        }
+    }
 
     #[test]
     fn wit_particle_ids_match_internal_particle_ids() {
