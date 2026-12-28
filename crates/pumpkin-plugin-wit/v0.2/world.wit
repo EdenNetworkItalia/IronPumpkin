@@ -1188,8 +1188,10 @@ interface %world {
         /// Returns the raw NBT bytes of the block entity at the given position, if any.
         get-block-entity-nbt: func(pos: block-pos) -> option<list<u8>>;
 
-        /// Restores a block entity from raw NBT bytes at the given position.
+        /// Restores a block entity from raw NBT bytes at the given position, at once.
         /// The NBT must contain a valid "id" field (e.g. "minecraft:chest").
+        /// When this guest call read the data at `pos` with `get-block-entity-nbt` before, and an
+        /// item moved since then, this returns an error and changes nothing: read them again.
         set-block-entity-nbt: func(pos: block-pos, nbt-data: list<u8>) -> result<_, string>;
 
         /// Returns the name of this world (e.g. "world", "world_nether", "arena_1").

@@ -34,6 +34,7 @@ use wasmtime::{Engine, Store};
 pub mod advancement;
 pub mod args;
 mod bindings;
+pub mod block_data_reads;
 pub mod block_entity;
 pub mod boss_bar;
 pub mod commands;

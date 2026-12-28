@@ -404,7 +404,14 @@ impl BlockTicksThisTick {
 #[repr(C)]
 /// An item left or reached a block entity after its data was read.
 #[derive(Debug)]
-pub(crate) struct ContentMoved;
+pub struct ContentMoved;
+
+/// New data in a block entity, from [`World::swap_block_entity_data`].
+pub struct DataSwap {
+    previous: Arc<dyn BlockEntity>,
+    block_entity: Arc<dyn BlockEntity>,
+    changed: bool,
+}
 
 impl ContentMoved {
     /// How often a change reads the data again.
@@ -9847,6 +9854,18 @@ impl World {
         tag: &NbtCompound,
         read: Option<&NbtCompound>,
     ) -> Result<Option<bool>, ContentMoved> {
+        let swap = self.swap_block_entity_data(pos, tag, read)?;
+        Ok(swap.map(|swap| self.finish_data_swap(&swap)))
+    }
+
+    /// The part of [`Self::load_changed_block_entity_nbt`] that moves the content. Call
+    /// [`Self::finish_data_swap`] with the result, on a thread that can wait for event handlers.
+    pub fn swap_block_entity_data(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        tag: &NbtCompound,
+        read: Option<&NbtCompound>,
+    ) -> Result<Option<DataSwap>, ContentMoved> {
         let Some(existing) = self.get_block_entity(&pos) else {
             return Ok(None);
         };
@@ -9904,18 +9923,28 @@ impl World {
         self.add_block_entity_from_nbt(reloaded.clone(), &load_nbt);
         // Vanilla compares `saveWithoutMetadata`, which holds the attachments.
         let changed = before != after || attachments_before != attachments_of(&reloaded);
+        Ok(Some(DataSwap {
+            previous: existing,
+            block_entity: reloaded,
+            changed,
+        }))
+    }
 
-        reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
-        if changed {
-            reloaded.set_changed(self);
+    /// Tells the block, its neighbours and the clients about `swap`. Returns whether the
+    /// serialized fields changed.
+    pub fn finish_data_swap(self: &Arc<Self>, swap: &DataSwap) -> bool {
+        let pos = swap.block_entity.get_position();
+        swap.block_entity
+            .on_nbt_loaded(self, Some(swap.previous.as_ref()));
+        if swap.changed {
+            swap.block_entity.set_changed(self);
         }
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
         }
-
-        Ok(Some(changed))
+        swap.changed
     }
 
     /// Mirrors `BlockInput.place(level, pos, update)`.

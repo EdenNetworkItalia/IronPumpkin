@@ -104,8 +104,7 @@ pub enum ScoreboardProvider {
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn pumpkin_inventory::Inventory>),
-    /// The inventory of a jukebox: its changes fire game events, so the calls that return nothing
-    /// run through the deferred queue, in call order with the jukebox imports.
+    /// The inventory of a jukebox: its changes fire game events, which wait in the deferred queue.
     Jukebox(Arc<dyn pumpkin_inventory::Inventory>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
@@ -143,6 +142,7 @@ pub struct PluginHostState {
     pub item_hook_handlers: Arc<std::sync::atomic::AtomicU32>,
     /// The host work that a synchronous import defers until the guest call returns.
     pub deferred: crate::deferred::DeferredQueue,
+    pub block_data_reads: crate::block_data_reads::BlockDataReads,
     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
     pub native_data_folder: Option<String>,
     /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
@@ -193,6 +193,7 @@ impl PluginHostState {
             marketplace_metadata: None,
             item_hook_handlers: Arc::default(),
             deferred: crate::deferred::DeferredQueue::default(),
+            block_data_reads: crate::block_data_reads::BlockDataReads::default(),
             native_data_folder: None,
             cache_dir: None,
         }
