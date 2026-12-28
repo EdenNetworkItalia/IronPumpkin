@@ -77,7 +77,8 @@ macro_rules! neoforge_events {
         details { $($payload:ident, $record:ident, $read:ident $(, $write:ident)?;)* }
     ) => {
         /// The name of an event of this interface, `None` for any other name.
-        fn event_name(name: &str) -> Option<&'static str> {
+        #[must_use]
+        pub fn neoforge_event_name(name: &str) -> Option<&'static str> {
             [$(<$event>::get_name_static()),*]
                 .into_iter()
                 .find(|known| *known == name)
@@ -92,7 +93,7 @@ macro_rules! neoforge_events {
                 event_priority: EventPriority,
                 blocking: bool,
             ) -> wasmtime::Result<Result<(), String>> {
-                let Some(event) = event_name(&name) else {
+                let Some(event) = neoforge_event_name(&name) else {
                     return Ok(Err(format!("unknown event {name}")));
                 };
                 Context(self.get(&context)?.clone())
@@ -270,7 +271,8 @@ neoforge_events! {
 neoforge_cleanup!(PlayerCloneSnapshot { inventory });
 neoforge_cleanup!(CloneInventorySlot { item });
 
-fn clone_snapshot(
+/// The result of `player-event-clone-original-state`.
+pub fn clone_snapshot(
     event: &PlayerEventClone,
     state: &mut PluginHostState,
 ) -> wasmtime::Result<PlayerCloneSnapshot> {

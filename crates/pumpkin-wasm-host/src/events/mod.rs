@@ -35,6 +35,8 @@ mod neoforge_sound;
 pub mod server;
 pub mod world;
 
+pub use neoforge_registry::{clone_snapshot, neoforge_event_name};
+
 pub use cleanup::*;
 
 fn map_event_resources<I: Iterator, T: CleanupEvent>(

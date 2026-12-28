@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use guest::{drop_resource, fire, is_shared_world, plugin, resource};
+use guest::{drop_resource, fire, is_shared_world, on_details, plugin, resource};
 use pumpkin_core::{
     entity::r#type::from_type,
     plugin::{
@@ -34,7 +34,7 @@ use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3}
 use pumpkin_wasm_host::pumpkin::plugin::{
     common::BlockPos as WitBlockPos,
     game_rules::{GameRule as WitGameRule, GameRuleValue as WitGameRuleValue},
-    neoforge_events::{MobCategory as WitMobCategory, SpawnerData},
+    neoforge_events::{ChunkLoadDetails, MobCategory as WitMobCategory, SpawnerData},
 };
 
 const fn native(pos: &WitBlockPos) -> BlockPos {
@@ -198,7 +198,11 @@ fn loaded_chunk(pos: Vector2<i32>) -> Arc<pumpkin_world::chunk::ChunkData> {
 fn a_plugin_reads_the_chunk_of_a_chunk_load() {
     let chunk = loaded_chunk(Vector2::new(0, 0));
     let expected = chunk.clone();
-    let manager = plugin::<ChunkLoad, _>(move |data, state| {
+    let manager = plugin::<ChunkLoad, _>(|data, _state| {
+        assert_eq!((data.chunk_x, data.chunk_z), (0, 0));
+        data.cancelled = true;
+    });
+    on_details::<ChunkLoad, ChunkLoadDetails, _>(&manager, move |data, state| {
         let (world, loaded) = resource(state, &data.chunk);
         assert!(Arc::ptr_eq(&world, &support::world()));
         assert!(
@@ -206,8 +210,6 @@ fn a_plugin_reads_the_chunk_of_a_chunk_load() {
                 .upgrade()
                 .is_some_and(|loaded| Arc::ptr_eq(&loaded, &expected))
         );
-        assert_eq!((data.chunk_x, data.chunk_z), (0, 0));
-        data.cancelled = true;
     });
 
     let event = fire(&manager, ChunkLoad::new(support::world(), chunk.clone()));

@@ -1,5 +1,5 @@
-//! A v0.2 handler that is registered for an `EventType` by name listens to the native event that
-//! the type names, and to no other (#131, #136, #137, #138). This file is its own test binary, so
+//! A v0.2 handler that is registered with a name of `neoforge-events` listens to the native event
+//! with that name, and to no other (#131, #136, #137, #138). This file is its own test binary, so
 //! no other test registers handlers on the shared server.
 #![expect(clippy::expect_used, reason = "a test fails on the first setup error")]
 
@@ -60,14 +60,12 @@ use pumpkin_core::plugin::level::{
     MobDespawnEvent, MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSplitEvent,
     ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
 };
+use pumpkin_wasm_host::events::{WasmPluginEventHandler, neoforge_event_name};
 use pumpkin_wasm_host::{
     concurrent_store::{LegacySyncReentry, TokioSpawner, start_legacy_store},
     plugin::WasmPlugin,
     scheduler::TaskScheduler,
     state::PluginHostState,
-};
-use pumpkin_wasm_host::{
-    context::event_type_to_name, events::WasmPluginEventHandler, pumpkin::plugin::event::EventType,
 };
 use wasmtime::{Config, Engine, Store};
 
@@ -111,14 +109,15 @@ fn listens<E: Payload + 'static>(manager: &PluginManager) -> bool {
     manager.has_handlers::<E>()
 }
 
-/// Registers `handler` for `event_type` as the `register-event` import of the host does.
-fn register(context: &Context, handler: &Arc<dyn DynEventHandler>, event_type: EventType) {
-    context.register_event_dyn(event_type_to_name(event_type), handler);
+/// Registers `handler` for the event `name` as the `register-event` import of the host does.
+fn register(context: &Context, handler: &Arc<dyn DynEventHandler>, name: &str) {
+    let name = neoforge_event_name(name).expect("the host knows the name");
+    context.register_event_dyn(name, handler);
 }
 
 /// Registers the event type of each case in turn, and checks after each one that
 /// exactly the events of the cases so far have a handler.
-fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)]) {
+fn assert_each_registers_its_own_event(name: &str, cases: &[(&str, Listens)]) {
     let server = support::server();
     let context = create_context(
         server,
@@ -135,13 +134,13 @@ fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)
     let manager = &server.plugin_manager;
     assert!(cases.iter().all(|(_, listens)| !listens(manager)));
 
-    for (registered, (event_type, _)) in cases.iter().enumerate() {
-        register(&context, &handler, *event_type);
+    for (registered, (event, _)) in cases.iter().enumerate() {
+        register(&context, &handler, event);
         for (index, (other, listens)) in cases.iter().enumerate() {
             assert_eq!(
                 listens(manager),
                 index <= registered,
-                "after {event_type:?}, the handlers of {other:?}"
+                "after {event:?}, the handlers of {other:?}"
             );
         }
     }
@@ -149,64 +148,40 @@ fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)
 
 #[test]
 fn each_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 21] = [
-        (EventType::UseItemOnBlock, listens::<UseItemOnBlockEvent>),
+    let cases: [(&str, Listens); 21] = [
+        ("UseItemOnBlockEvent", listens::<UseItemOnBlockEvent>),
         (
-            EventType::BlockEventEntityPlace,
+            "BlockEventEntityPlaceEvent",
             listens::<BlockEventEntityPlaceEvent>,
         ),
         (
-            EventType::BlockEventBlockToolModification,
+            "BlockEventBlockToolModificationEvent",
             listens::<BlockEventBlockToolModificationEvent>,
         ),
-        (EventType::CropGrowEventPre, listens::<CropGrowEventPre>),
-        (EventType::CropGrowEventPost, listens::<CropGrowEventPost>),
+        ("CropGrowEventPre", listens::<CropGrowEventPre>),
+        ("CropGrowEventPost", listens::<CropGrowEventPost>),
+        ("CreateFluidSourceEvent", listens::<CreateFluidSourceEvent>),
+        ("NoteBlockEventChange", listens::<NoteBlockEventChange>),
+        ("PistonEventPost", listens::<PistonEventPost>),
+        ("ExplosionEventDetonate", listens::<ExplosionEventDetonate>),
+        ("ExplosionEventStart", listens::<ExplosionEventStart>),
         (
-            EventType::CreateFluidSource,
-            listens::<CreateFluidSourceEvent>,
-        ),
-        (
-            EventType::NoteBlockEventChange,
-            listens::<NoteBlockEventChange>,
-        ),
-        (EventType::PistonEventPost, listens::<PistonEventPost>),
-        (
-            EventType::ExplosionEventDetonate,
-            listens::<ExplosionEventDetonate>,
-        ),
-        (
-            EventType::ExplosionEventStart,
-            listens::<ExplosionEventStart>,
-        ),
-        (
-            EventType::ExplosionKnockback,
+            "ExplosionKnockbackEvent",
             listens::<ExplosionKnockbackEvent>,
         ),
+        ("ChunkWatchEventUnWatch", listens::<ChunkWatchEventUnWatch>),
+        ("GameRuleChangedEvent", listens::<GameRuleChangedEvent>),
         (
-            EventType::ChunkWatchEventUnWatch,
-            listens::<ChunkWatchEventUnWatch>,
-        ),
-        (EventType::GameRuleChanged, listens::<GameRuleChangedEvent>),
-        (
-            EventType::LevelEventPotentialSpawns,
+            "LevelEventPotentialSpawns",
             listens::<LevelEventPotentialSpawns>,
         ),
-        (EventType::EntityTickEventPre, listens::<EntityTickEventPre>),
-        (
-            EventType::EntityTickEventPost,
-            listens::<EntityTickEventPost>,
-        ),
-        (EventType::PlayerTickEventPre, listens::<PlayerTickEventPre>),
-        (
-            EventType::PlayerTickEventPost,
-            listens::<PlayerTickEventPost>,
-        ),
-        (
-            EventType::PotionBrewEventPost,
-            listens::<PotionBrewEventPost>,
-        ),
-        (EventType::LevelTickEventPre, listens::<LevelTickEventPre>),
-        (EventType::LevelTickEventPost, listens::<LevelTickEventPost>),
+        ("EntityTickEventPre", listens::<EntityTickEventPre>),
+        ("EntityTickEventPost", listens::<EntityTickEventPost>),
+        ("PlayerTickEventPre", listens::<PlayerTickEventPre>),
+        ("PlayerTickEventPost", listens::<PlayerTickEventPost>),
+        ("PotionBrewEventPost", listens::<PotionBrewEventPost>),
+        ("LevelTickEventPre", listens::<LevelTickEventPre>),
+        ("LevelTickEventPost", listens::<LevelTickEventPost>),
     ];
     assert_each_registers_its_own_event("v0.2-routing-plugin", &cases);
 }
@@ -214,87 +189,63 @@ fn each_event_type_registers_its_own_event() {
 /// The player, enchanting and grindstone events of #136 route by name the same way.
 #[test]
 fn each_player_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 25] = [
-        (EventType::AnvilCraftEventPre, listens::<AnvilCraftEventPre>),
+    let cases: [(&str, Listens); 25] = [
+        ("AnvilCraftEventPre", listens::<AnvilCraftEventPre>),
+        ("AnvilCraftEventPost", listens::<AnvilCraftEventPost>),
+        ("ArrowNockEvent", listens::<ArrowNockEvent>),
+        ("ArrowLooseEvent", listens::<ArrowLooseEvent>),
+        ("CriticalHitEvent", listens::<CriticalHitEvent>),
+        ("SweepAttackEvent", listens::<SweepAttackEvent>),
+        ("PlayerEventBreakSpeed", listens::<PlayerEventBreakSpeed>),
         (
-            EventType::AnvilCraftEventPost,
-            listens::<AnvilCraftEventPost>,
-        ),
-        (EventType::ArrowNock, listens::<ArrowNockEvent>),
-        (EventType::ArrowLoose, listens::<ArrowLooseEvent>),
-        (EventType::CriticalHit, listens::<CriticalHitEvent>),
-        (EventType::SweepAttack, listens::<SweepAttackEvent>),
-        (
-            EventType::PlayerEventBreakSpeed,
-            listens::<PlayerEventBreakSpeed>,
-        ),
-        (
-            EventType::PlayerEventHarvestCheck,
+            "PlayerEventHarvestCheck",
             listens::<PlayerEventHarvestCheck>,
         ),
+        ("PlayerEventNameFormat", listens::<PlayerEventNameFormat>),
         (
-            EventType::PlayerEventNameFormat,
-            listens::<PlayerEventNameFormat>,
-        ),
-        (
-            EventType::PlayerEventTabListNameFormat,
+            "PlayerEventTabListNameFormat",
             listens::<PlayerEventTabListNameFormat>,
         ),
         (
-            EventType::PlayerEventStartTracking,
+            "PlayerEventStartTracking",
             listens::<PlayerEventStartTracking>,
         ),
         (
-            EventType::PlayerEventStopTracking,
+            "PlayerEventStopTracking",
             listens::<PlayerEventStopTracking>,
         ),
         (
-            EventType::AdvancementEventAdvancementProgress,
+            "AdvancementEventAdvancementProgressEvent",
             listens::<AdvancementEventAdvancementProgressEvent>,
         ),
-        (EventType::PlayerEventClone, listens::<PlayerEventClone>),
+        ("PlayerEventClone", listens::<PlayerEventClone>),
         (
-            EventType::PlayerEventLoadFromFile,
+            "PlayerEventLoadFromFile",
             listens::<PlayerEventLoadFromFile>,
         ),
+        ("PlayerEventSaveToFile", listens::<PlayerEventSaveToFile>),
+        ("PlayerFlyableFallEvent", listens::<PlayerFlyableFallEvent>),
+        ("PlayerXpEventPickupXp", listens::<PlayerXpEventPickupXp>),
         (
-            EventType::PlayerEventSaveToFile,
-            listens::<PlayerEventSaveToFile>,
-        ),
-        (
-            EventType::PlayerFlyableFall,
-            listens::<PlayerFlyableFallEvent>,
-        ),
-        (
-            EventType::PlayerXpEventPickupXp,
-            listens::<PlayerXpEventPickupXp>,
-        ),
-        (
-            EventType::ItemEntityPickupEventPre,
+            "ItemEntityPickupEventPre",
             listens::<ItemEntityPickupEventPre>,
         ),
         (
-            EventType::ItemEntityPickupEventPost,
+            "ItemEntityPickupEventPost",
             listens::<ItemEntityPickupEventPost>,
         ),
         (
-            EventType::PlayerSwitchHotbarSlotEventPost,
+            "PlayerSwitchHotbarSlotEventPost",
             listens::<PlayerSwitchHotbarSlotEventPost>,
         ),
+        ("TradeWithVillagerEvent", listens::<TradeWithVillagerEvent>),
         (
-            EventType::TradeWithVillager,
-            listens::<TradeWithVillagerEvent>,
-        ),
-        (
-            EventType::ClientInformationUpdated,
+            "ClientInformationUpdatedEvent",
             listens::<ClientInformationUpdatedEvent>,
         ),
+        ("PlayerEnchantItemEvent", listens::<PlayerEnchantItemEvent>),
         (
-            EventType::PlayerEnchantItem,
-            listens::<PlayerEnchantItemEvent>,
-        ),
-        (
-            EventType::GrindstoneEventOnTakeItem,
+            "GrindstoneEventOnTakeItem",
             listens::<GrindstoneEventOnTakeItem>,
         ),
     ];
@@ -303,73 +254,64 @@ fn each_player_event_type_registers_its_own_event() {
 
 #[test]
 fn each_living_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 20] = [
+    let cases: [(&str, Listens); 20] = [
+        ("LivingDamageEventPre", listens::<LivingDamageEventPre>),
+        ("LivingDamageEventPost", listens::<LivingDamageEventPost>),
         (
-            EventType::LivingDamageEventPre,
-            listens::<LivingDamageEventPre>,
-        ),
-        (
-            EventType::LivingDamageEventPost,
-            listens::<LivingDamageEventPost>,
-        ),
-        (
-            EventType::LivingEntityUseItemEventStart,
+            "LivingEntityUseItemEventStart",
             listens::<LivingEntityUseItemEventStart>,
         ),
         (
-            EventType::LivingEntityUseItemEventTick,
+            "LivingEntityUseItemEventTick",
             listens::<LivingEntityUseItemEventTick>,
         ),
         (
-            EventType::LivingEntityUseItemEventStop,
+            "LivingEntityUseItemEventStop",
             listens::<LivingEntityUseItemEventStop>,
         ),
-        (EventType::LivingKnockBack, listens::<LivingKnockBackEvent>),
-        (EventType::LivingFall, listens::<LivingFallEvent>),
-        (EventType::LivingDrown, listens::<LivingDrownEvent>),
+        ("LivingKnockBackEvent", listens::<LivingKnockBackEvent>),
+        ("LivingFallEvent", listens::<LivingFallEvent>),
+        ("LivingDrownEvent", listens::<LivingDrownEvent>),
         (
-            EventType::LivingExperienceDrop,
+            "LivingExperienceDropEvent",
             listens::<LivingExperienceDropEvent>,
         ),
-        (EventType::LivingDrops, listens::<LivingDropsEvent>),
+        ("LivingDropsEvent", listens::<LivingDropsEvent>),
+        ("LivingShieldBlockEvent", listens::<LivingShieldBlockEvent>),
         (
-            EventType::LivingShieldBlock,
-            listens::<LivingShieldBlockEvent>,
-        ),
-        (
-            EventType::LivingGetProjectile,
+            "LivingGetProjectileEvent",
             listens::<LivingGetProjectileEvent>,
         ),
         (
-            EventType::LivingEventLivingJump,
+            "LivingEventLivingJumpEvent",
             listens::<LivingEventLivingJumpEvent>,
         ),
         (
-            EventType::LivingEventLivingVisibility,
+            "LivingEventLivingVisibilityEvent",
             listens::<LivingEventLivingVisibilityEvent>,
         ),
         (
-            EventType::LivingDestroyBlock,
+            "LivingDestroyBlockEvent",
             listens::<LivingDestroyBlockEvent>,
         ),
         (
-            EventType::LivingConversionEventPost,
+            "LivingConversionEventPost",
             listens::<LivingConversionEventPost>,
         ),
         (
-            EventType::EffectParticleModification,
+            "EffectParticleModificationEvent",
             listens::<EffectParticleModificationEvent>,
         ),
         (
-            EventType::MobEffectEventApplicable,
+            "MobEffectEventApplicable",
             listens::<MobEffectEventApplicable>,
         ),
         (
-            EventType::LivingEquipmentChange,
+            "LivingEquipmentChangeEvent",
             listens::<LivingEquipmentChangeEvent>,
         ),
         (
-            EventType::CanContinueSleeping,
+            "CanContinueSleepingEvent",
             listens::<CanContinueSleepingEvent>,
         ),
     ];
@@ -392,58 +334,46 @@ fn each_entity_event_type_registers_its_own_event() {
         },
     );
     let handler = handler();
-    let cases: [(EventType, Listens); 13] = [
+    let cases: [(&str, Listens); 13] = [
+        ("EntityLeaveLevelEvent", listens::<EntityLeaveLevelEvent>),
+        ("EntityMobGriefingEvent", listens::<EntityMobGriefingEvent>),
         (
-            EventType::EntityLeaveLevel,
-            listens::<EntityLeaveLevelEvent>,
-        ),
-        (
-            EventType::EntityMobGriefing,
-            listens::<EntityMobGriefingEvent>,
-        ),
-        (
-            EventType::EntityStruckByLightning,
+            "EntityStruckByLightningEvent",
             listens::<EntityStruckByLightningEvent>,
         ),
         (
-            EventType::EntityTeleportEventSpreadPlayersCommand,
+            "EntityTeleportEventSpreadPlayersCommand",
             listens::<EntityTeleportEventSpreadPlayersCommand>,
         ),
+        ("ProjectileImpactEvent", listens::<ProjectileImpactEvent>),
+        ("EndermanAngerEvent", listens::<EndermanAngerEvent>),
+        ("MobDespawnEvent", listens::<MobDespawnEvent>),
         (
-            EventType::ProjectileImpact,
-            listens::<ProjectileImpactEvent>,
-        ),
-        (EventType::EndermanAnger, listens::<EndermanAngerEvent>),
-        (EventType::MobDespawn, listens::<MobDespawnEvent>),
-        (
-            EventType::MobSpawnEventPositionCheck,
+            "MobSpawnEventPositionCheck",
             listens::<MobSpawnEventPositionCheck>,
         ),
         (
-            EventType::MobSpawnEventSpawnPlacementCheck,
+            "MobSpawnEventSpawnPlacementCheck",
             listens::<MobSpawnEventSpawnPlacementCheck>,
         ),
-        (EventType::MobSplit, listens::<MobSplitEvent>),
+        ("MobSplitEvent", listens::<MobSplitEvent>),
+        ("SpawnClusterSizeEvent", listens::<SpawnClusterSizeEvent>),
         (
-            EventType::SpawnClusterSize,
-            listens::<SpawnClusterSizeEvent>,
-        ),
-        (
-            EventType::EntityInvulnerabilityCheck,
+            "EntityInvulnerabilityCheckEvent",
             listens::<EntityInvulnerabilityCheckEvent>,
         ),
-        (EventType::XpOrbTargeting, listens::<XpOrbTargetingEvent>),
+        ("XpOrbTargetingEvent", listens::<XpOrbTargetingEvent>),
     ];
     let manager = &server.plugin_manager;
     assert!(cases.iter().all(|(_, listens)| !listens(manager)));
 
-    for (registered, (event_type, _)) in cases.iter().enumerate() {
-        register(&context, &handler, *event_type);
+    for (registered, (event, _)) in cases.iter().enumerate() {
+        register(&context, &handler, event);
         for (index, (other, listens)) in cases.iter().enumerate() {
             assert_eq!(
                 listens(manager),
                 index <= registered,
-                "after {event_type:?}, the handlers of {other:?}"
+                "after {event:?}, the handlers of {other:?}"
             );
         }
     }
@@ -452,26 +382,20 @@ fn each_entity_event_type_registers_its_own_event() {
 /// The server, data pack and command events route by name the same way.
 #[test]
 fn each_server_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 7] = [
-        (EventType::Command, listens::<CommandEvent>),
+    let cases: [(&str, Listens); 7] = [
+        ("CommandEvent", listens::<CommandEvent>),
+        ("PlayerNegotiationEvent", listens::<PlayerNegotiationEvent>),
         (
-            EventType::PlayerNegotiation,
-            listens::<PlayerNegotiationEvent>,
-        ),
-        (
-            EventType::PermissionsChanged,
+            "PermissionsChangedEvent",
             listens::<PermissionsChangedEvent>,
         ),
         (
-            EventType::TagsUpdatedEventServerDataLoad,
+            "TagsUpdatedEventServerDataLoad",
             listens::<TagsUpdatedEventServerDataLoad>,
         ),
-        (EventType::OnDatapackSync, listens::<OnDatapackSyncEvent>),
-        (EventType::LootTableLoad, listens::<LootTableLoadEvent>),
-        (
-            EventType::GameShuttingDown,
-            listens::<GameShuttingDownEvent>,
-        ),
+        ("OnDatapackSyncEvent", listens::<OnDatapackSyncEvent>),
+        ("LootTableLoadEvent", listens::<LootTableLoadEvent>),
+        ("GameShuttingDownEvent", listens::<GameShuttingDownEvent>),
     ];
     assert_each_registers_its_own_event("v0.2-server-routing-plugin", &cases);
 }
@@ -479,29 +403,29 @@ fn each_server_event_type_registers_its_own_event() {
 /// The item, enchantment, loot level, slot stacking and brewing events route by name the same way.
 #[test]
 fn each_item_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 6] = [
+    let cases: [(&str, Listens); 6] = [
         (
-            EventType::ItemAttributeModifier,
+            "ItemAttributeModifierEvent",
             listens::<ItemAttributeModifierEvent>,
         ),
         (
-            EventType::ItemStackedOnOther,
+            "ItemStackedOnOtherEvent",
             listens::<ItemStackedOnOtherEvent>,
         ),
         (
-            EventType::GetEnchantmentLevel,
+            "GetEnchantmentLevelEvent",
             listens::<GetEnchantmentLevelEvent>,
         ),
         (
-            EventType::EnchantedBlockLoot,
+            "EnchantedBlockLootEvent",
             listens::<EnchantedBlockLootEvent>,
         ),
         (
-            EventType::EnchantedEntityLoot,
+            "EnchantedEntityLootEvent",
             listens::<EnchantedEntityLootEvent>,
         ),
         (
-            EventType::PlayerBrewedPotion,
+            "PlayerBrewedPotionEvent",
             listens::<PlayerBrewedPotionEvent>,
         ),
     ];
@@ -511,13 +435,13 @@ fn each_item_event_type_registers_its_own_event() {
 /// The sound events route by name the same way.
 #[test]
 fn each_sound_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 2] = [
+    let cases: [(&str, Listens); 2] = [
         (
-            EventType::PlayLevelSoundEventAtPosition,
+            "PlayLevelSoundEventAtPosition",
             listens::<PlayLevelSoundEventAtPosition>,
         ),
         (
-            EventType::PlayLevelSoundEventAtEntity,
+            "PlayLevelSoundEventAtEntity",
             listens::<PlayLevelSoundEventAtEntity>,
         ),
     ];

@@ -28,8 +28,7 @@ use pumpkin_core::{
 };
 use pumpkin_util::{PermissionLvl, loot_table::DynamicLootTable};
 use pumpkin_wasm_host::{
-    context::event_type_to_name,
-    pumpkin::plugin::{event::EventType, permission::PermissionLevel},
+    events::neoforge_event_name, pumpkin::plugin::permission::PermissionLevel,
 };
 
 /// A handler reads the sender, the command and the exception, replaces the command and cancels
@@ -178,11 +177,14 @@ fn a_plugin_receives_the_tags_update_and_the_shutdown() {
     let handler: Arc<dyn DynEventHandler> = Arc::new(Counting(Arc::clone(&calls)));
     let tags = PluginManager::new(Vec::new());
     tags.register_dyn(
-        event_type_to_name(EventType::TagsUpdatedEventServerDataLoad),
+        neoforge_event_name("TagsUpdatedEventServerDataLoad").expect("a known name"),
         &handler,
     );
     let shutdown = PluginManager::new(Vec::new());
-    shutdown.register_dyn(event_type_to_name(EventType::GameShuttingDown), &handler);
+    shutdown.register_dyn(
+        neoforge_event_name("GameShuttingDownEvent").expect("a known name"),
+        &handler,
+    );
 
     fire(&tags, TagsUpdatedEventServerDataLoad);
     assert_eq!(calls.load(Ordering::SeqCst), 1);

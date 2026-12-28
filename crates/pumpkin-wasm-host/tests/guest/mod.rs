@@ -17,7 +17,7 @@ use pumpkin_core::{
     plugin::{BoxFuture, EventHandler, EventPriority, Payload, PluginManager},
     server::Server,
 };
-use pumpkin_wasm_host::events::{CleanupEvent, ToFromWasmEvent};
+use pumpkin_wasm_host::events::{CleanupEvent, EventExtension, ToFromWasmEvent};
 use pumpkin_wasm_host::state::{FromResource, PluginHostState};
 use wasmtime::component::Resource;
 
@@ -48,7 +48,9 @@ where
 {
     fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a E) -> BoxFuture<'a, ()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut wasm = event.to_wasm_event(&mut state);
+        let mut wasm = event
+            .to_wasm_event(&mut state)
+            .expect("the host lowers the event");
         (self.edit)(&mut wasm, &mut state);
         wasm.cleanup_event(&mut state);
         assert_released(&state);
@@ -61,12 +63,57 @@ where
         event: &'a mut E,
     ) -> BoxFuture<'a, ()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut wasm = event.to_wasm_event(&mut state);
+        let mut wasm = event
+            .to_wasm_event(&mut state)
+            .expect("the host lowers the event");
         (self.edit)(&mut wasm, &mut state);
-        event.apply_wasm_event(wasm, &mut state);
+        event
+            .apply_wasm_event(wasm, &mut state)
+            .expect("the host applies the event");
         assert_released(&state);
         Box::pin(async {})
     }
+}
+
+struct Details<W, F>(F, PhantomData<fn() -> W>);
+
+impl<E, W, F> EventHandler<E> for Details<W, F>
+where
+    E: Payload + EventExtension<W> + Send + Sync + 'static,
+    F: Fn(&mut W, &mut PluginHostState) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        let mut state = PluginHostState::new();
+        let mut details = event
+            .to_wasm_extension(&mut state)
+            .expect("the host lowers the details");
+        (self.0)(&mut details, &mut state);
+        event
+            .apply_wasm_extension(details, &mut state)
+            .expect("the host applies the details");
+        assert_released(&state);
+        Box::pin(async {})
+    }
+}
+
+/// Adds a handler to `manager` that reads the more data `W` of `E` and writes them back, as the
+/// `get-*-details` and `set-*-details` functions of `neoforge-events` do.
+pub fn on_details<E, W, F>(manager: &PluginManager, guest: F)
+where
+    E: Payload + EventExtension<W> + Send + Sync + 'static,
+    W: 'static,
+    F: Fn(&mut W, &mut PluginHostState) + Send + Sync + 'static,
+{
+    manager.register_with::<E, _>(
+        Arc::new(Details(guest, PhantomData)),
+        EventPriority::Normal,
+        true,
+        true,
+    );
 }
 
 /// Checks that the host took back or dropped every resource of the record. A tick event fires
