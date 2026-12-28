@@ -16,6 +16,7 @@ use std::{
     sync::{
         Arc, Barrier, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
+        mpsc::channel,
     },
     time::{Duration, Instant},
 };
@@ -432,12 +433,21 @@ fn the_codec_of_a_mod_component_runs_without_the_locks_of_the_entity() {
     *ON_ENCODE.lock().unwrap() = Some(Box::new(move || {
         let (living, entity) = (&probed.living, probed.get_entity());
         let mut locks = Vec::new();
+        // The field is private, and `set_vehicle` waits for its lock.
+        let (rider, (done, vehicle)) = (probed.clone(), channel());
+        std::thread::spawn(move || {
+            rider.get_entity().set_vehicle(None);
+            let _ = done.send(());
+        });
         let tries = [
             ("equipment", living.entity_equipment.try_lock().is_ok()),
             ("attributes", living.attributes.try_write().is_ok()),
             ("effects", living.active_effects.try_lock().is_ok()),
             ("riders", entity.passengers.try_lock().is_ok()),
-            ("vehicle", entity.vehicle.try_lock().is_ok()),
+            (
+                "vehicle",
+                vehicle.recv_timeout(Duration::from_secs(5)).is_ok(),
+            ),
             ("leash", entity.leashed_to.try_lock().is_ok()),
         ];
         for (name, free) in tries {

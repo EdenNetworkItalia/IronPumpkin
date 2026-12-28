@@ -53,12 +53,12 @@ where
                 .store
                 .call_guest(move |mut guest| {
                     Box::pin(async move {
-                        Ok(guest.with(|mut store| {
+                        guest.with(|mut store| {
                             let state = store.data_mut();
-                            let wasm = pending.to_wasm_event(state);
-                            pending.apply_wasm_event(wasm, state);
-                            pending
-                        }))
+                            let wasm = pending.to_wasm_event(state)?;
+                            pending.apply_wasm_event(wasm, state)?;
+                            Ok(pending)
+                        })
                     })
                 })
                 .await;

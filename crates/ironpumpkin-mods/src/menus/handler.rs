@@ -9,7 +9,9 @@ use std::{
     },
 };
 
-use pumpkin_core::{entity::player::Player, plugin::defer_if_active};
+use pumpkin_core::{
+    block::viewer::change_viewers, entity::player::Player, plugin::defer_if_active,
+};
 use pumpkin_data::{
     item_stack::ItemStack,
     screen::WindowType,
@@ -530,8 +532,10 @@ impl ModMenu {
             .as_ref()
             .and_then(|storage| storage.container.clone())
             .filter(|_| !spectator);
-        if let Some(container) = &opened {
-            container.on_open();
+        if let Some(container) = &opened
+            && let Some(player) = player.upgrade()
+        {
+            change_viewers(player.as_ref(), container.as_ref(), true);
         }
         Arc::new_cyclic(|this| {
             let mut menu = Self {
@@ -709,11 +713,11 @@ impl ScreenHandler for ModMenu {
         if let Some(player) = as_player(player) {
             let logic = self.logic.clone();
             self.run_action(|menu| logic.removed(&mut MenuAccess::new(menu), player));
-        }
-        if let Some(container) = self.opened.take()
-            && !player.is_spectator()
-        {
-            container.on_close();
+            if let Some(container) = self.opened.take()
+                && !player.is_spectator()
+            {
+                change_viewers(player, container.as_ref(), false);
+            }
         }
         items
     }
