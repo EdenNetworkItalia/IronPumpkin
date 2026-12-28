@@ -260,3 +260,34 @@ async fn the_inventory_of_a_player_that_left_does_not_change() -> TestResult {
     assert_eq!(copies, [(0, 0), (20, 0)], "(player file, chunk)");
     Ok(())
 }
+
+/// The first save of a stop runs after the last tick, while the tasks of the plugins still run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_without_a_ticker_waits_for_the_call_between_two_ticks() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Mover")?;
+    let chest = chest_at(&world, AT);
+    player.inventory().set_stack(0, diamonds(5));
+    server.save_all().await?;
+    let (taken, is_taken) = oneshot::channel();
+    let moved = tokio::task::spawn_blocking({
+        let (server, player) = (server.clone(), player.clone());
+        move || {
+            let _runtime = server.runtime.enter();
+            server.run_between_ticks_blocking(|| {
+                let stack = player.inventory().remove_stack(0);
+                let _ = taken.send(());
+                std::thread::sleep(Duration::from_millis(500));
+                chest.set_stack(0, stack);
+                chest.mark_dirty();
+            })
+        }
+    });
+    is_taken.await?;
+    server.save_all().await?;
+    let copies = file_and_chest(&folder, &server, &player).await?;
+    moved.await??;
+    server.shutdown().await;
+    assert_eq!(copies, [(0, 5); 2], "(player file, chest)");
+    Ok(())
+}

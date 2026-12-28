@@ -199,6 +199,10 @@ impl Drop for ServesJobs {
             jobs.ticker = None;
             std::mem::take(&mut jobs.waiting)
         };
+        if waiting.is_empty() {
+            return;
+        }
+        let _between = self.0.gate.turn_of_save_blocking(STUCK_TICK);
         for job in &waiting {
             self.0.run(job, false, true);
         }
@@ -331,21 +335,28 @@ impl Saves {
             guest.give_way();
         }
         let start = Instant::now();
-        // The step can wait for this caller, as at the end of the tick.
-        while !queued && !self.run(slot, false, false) {
-            if wait == Wait::Short && start.elapsed() > STUCK_TICK {
-                return Err(SaveError::Failed);
+        if !queued {
+            loop {
+                // A step can wait for this caller or for the gate, as at the end of the tick.
+                let between = self.gate.turn_of_save(STUCK_TICK).await;
+                if self.run(slot, false, false) {
+                    break;
+                }
+                drop(between);
+                if wait == Wait::Short && start.elapsed() > STUCK_TICK {
+                    return Err(SaveError::Failed);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let failed = |_| SaveError::Failed;
         if wait == Wait::ForTick {
             return result.await.map_err(failed);
         }
-        match tokio::time::timeout(STUCK_TICK, &mut result).await {
-            Ok(result) => result.map_err(failed),
-            Err(_) => Err(SaveError::Later),
-        }
+        let Ok(result) = tokio::time::timeout(STUCK_TICK, &mut result).await else {
+            return Err(SaveError::Later);
+        };
+        result.map_err(failed)
     }
 
     /// `false` when the job has to wait for a step.

@@ -64,6 +64,10 @@ pub struct TickWaitError {
     holder: Caller,
 }
 
+fn warn_of_stuck_call(limit: Duration) {
+    warn!("A call between two ticks has not ended for {limit:?}, a save runs beside it");
+}
+
 /// See the [module documentation](self).
 #[derive(Default)]
 pub struct TickGate {
@@ -89,7 +93,7 @@ struct Holder {
     reported: bool,
 }
 
-struct Turn {
+pub(crate) struct Turn {
     place: Arc<Place>,
     _lock: OwnedMutexGuard<()>,
 }
@@ -101,16 +105,7 @@ impl Drop for Turn {
 }
 
 impl Place {
-    /// Waits for the calls that came before.
-    async fn turn(self: &Arc<Self>, caller: Caller) -> Turn {
-        let lock_owned = if let Ok(free) = self.lock.clone().try_lock_owned() {
-            free
-        } else {
-            if let Some(guest) = guest_call::current() {
-                guest.give_way();
-            }
-            self.lock.clone().lock_owned().await
-        };
+    fn hold(self: &Arc<Self>, lock_owned: OwnedMutexGuard<()>, caller: Caller) -> Turn {
         *lock(&self.holder) = Some(Holder {
             since: Instant::now(),
             caller,
@@ -120,6 +115,23 @@ impl Place {
             place: self.clone(),
             _lock: lock_owned,
         }
+    }
+
+    fn try_turn(self: &Arc<Self>, caller: Caller) -> Option<Turn> {
+        let free = self.lock.clone().try_lock_owned().ok()?;
+        Some(self.hold(free, caller))
+    }
+
+    /// Waits for the calls that came before.
+    async fn turn(self: &Arc<Self>, caller: Caller) -> Turn {
+        if let Some(turn) = self.try_turn(caller) {
+            return turn;
+        }
+        if let Some(guest) = guest_call::current() {
+            guest.give_way();
+        }
+        let lock_owned = self.lock.clone().lock_owned().await;
+        self.hold(lock_owned, caller)
     }
 
     /// [`Self::turn`] for the call of a plugin, which waits for the same holder for [`CALL_LIMIT`].
@@ -378,6 +390,37 @@ impl TickGate {
     /// [`Self::join`] for the guest call of the current thread.
     pub(crate) async fn join_guest(&self, caller: Caller) -> Option<Result<Entry, TickWaitError>> {
         self.join(guest_call::current()?.handler()?, caller).await
+    }
+
+    /// The turn of a save while no ticker runs. The tasks of the plugins and the console still move
+    /// items then. `None` when the call that runs does not end in `limit`: the save goes on beside
+    /// it.
+    #[track_caller]
+    pub(crate) fn turn_of_save(&self, limit: Duration) -> impl Future<Output = Option<Turn>> {
+        let turn = self.between.turn(Location::caller());
+        async move {
+            let turn = tokio::time::timeout(limit, turn).await.ok();
+            if turn.is_none() {
+                warn_of_stuck_call(limit);
+            }
+            turn
+        }
+    }
+
+    /// [`Self::turn_of_save`] for the thread of the ticker.
+    #[track_caller]
+    pub(crate) fn turn_of_save_blocking(&self, limit: Duration) -> Option<Turn> {
+        let start = Instant::now();
+        loop {
+            if let Some(turn) = self.between.try_turn(Location::caller()) {
+                return Some(turn);
+            }
+            if start.elapsed() > limit {
+                warn_of_stuck_call(limit);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// The turn of a call that comes from a plugin, and the place for the calls inside it.
