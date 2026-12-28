@@ -63,7 +63,7 @@ use std::{
 use pumpkin_core::{
     block::entities::{BlockEntity, brewing_stand::BrewingStandBlockEntity},
     command::argument_builder::command,
-    entity::player::Player,
+    entity::{experience_orb::ExperienceOrbEntity, player::Player},
     net::ClientPlatform,
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
@@ -89,7 +89,6 @@ use pumpkin_core::{
 use pumpkin_data::{
     Enchantment,
     data_component_impl::PotionContentsImpl,
-    entity::EntityType,
     item::Item,
     item_stack::ItemStack,
     potion::Potion,
@@ -896,17 +895,17 @@ fn grindstone(player: &Player) -> (Arc<Mutex<GrindstoneScreenHandler>>, Arc<Simp
     (open(player, handler), inventory)
 }
 
-/// The experience orbs at `pos`.
-fn orbs_at(pos: BlockPos) -> usize {
+/// The experience in the orbs at `pos`. The number of orbs is random: vanilla
+/// `ExperienceOrb.tryMergeToExisting` adds an award to an equal orb with a chance of 1 in 40.
+fn experience_at(pos: BlockPos) -> i32 {
     support::world()
         .entities
         .load()
         .iter()
-        .filter(|entity| {
-            let entity = entity.get_entity();
-            entity.entity_type.id == EntityType::EXPERIENCE_ORB.id && entity.block_pos.load() == pos
-        })
-        .count()
+        .filter(|entity| entity.get_entity().block_pos.load() == pos)
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+        .map(|orb| orb.value() * orb.count())
+        .sum()
 }
 
 #[test]
@@ -959,9 +958,9 @@ fn one_event_per_fire_site_grindstone_event_on_place_item() {
     assert_eq!(result.item, &Item::IRON_SWORD);
     assert!(!result.has_enchantments());
     click(&player, 2);
-    assert!(orbs_at(vanilla_at) > 0);
+    assert!(experience_at(vanilla_at) > 0);
 
-    // A set output with 5 experience: orbs of 3, 1 and 1.
+    // A set output with 5 experience.
     mode.store(1, Ordering::Relaxed);
     let output_at = BlockPos::new(48, 100, 48);
     player.open_container_pos.store(Some(output_at));
@@ -969,7 +968,7 @@ fn one_event_per_fire_site_grindstone_event_on_place_item() {
     click(&player, 2);
     assert_eq!(inventory.get_stack(2).item, &Item::STICK);
     click(&player, 2);
-    assert_eq!(orbs_at(output_at), 3);
+    assert_eq!(experience_at(output_at), 5);
 
     mode.store(2, Ordering::Relaxed);
     let (_handler, inventory) = grindstone(&player);
@@ -1559,15 +1558,15 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     let vanilla_at = BlockPos::new(56, 100, 56);
     let (_handler, inventory) = grindstone_with_result(&player, vanilla_at);
     click(&player, 2);
-    assert!(orbs_at(vanilla_at) > 0);
+    assert!(experience_at(vanilla_at) > 0);
     assert!(inventory.get_stack(0).is_empty());
 
-    // 5 experience (orbs of 3, 1 and 1) and a new top input.
+    // 5 experience and a new top input.
     mode.store(1, Ordering::Relaxed);
     let changed_at = BlockPos::new(64, 100, 64);
     let (_handler, inventory) = grindstone_with_result(&player, changed_at);
     click(&player, 2);
-    assert_eq!(orbs_at(changed_at), 3);
+    assert_eq!(experience_at(changed_at), 5);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
 
     // Cancelled: no experience, the player gets the result, and the inputs are consumed, except
@@ -1577,7 +1576,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
         mode.store(cancel, Ordering::Relaxed);
         let (handler, inventory) = grindstone_with_result(&player, cancelled_at);
         click(&player, 2);
-        assert_eq!(orbs_at(cancelled_at), 0);
+        assert_eq!(experience_at(cancelled_at), 0);
         assert!(inventory.get_stack(0).is_empty());
         assert_eq!(inventory.get_stack(1).item, returned);
         let cursor = handler
@@ -1614,7 +1613,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     let closed_at = BlockPos::new(96, 100, 96);
     let (_handler, inventory) = grindstone_with_result(&player, closed_at);
     click(&player, 2);
-    assert_eq!(orbs_at(closed_at), 0);
+    assert_eq!(experience_at(closed_at), 0);
     assert!(inventory.get_stack(0).is_empty());
     let mut given: Vec<_> = (0..36)
         .map(|slot| player.inventory.get_stack(slot))
@@ -1629,12 +1628,12 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
 
     // No known grindstone position: the inputs change, and no orbs spawn at the origin.
     mode.store(1, Ordering::Relaxed);
-    let orbs_at_origin = orbs_at(BlockPos::ZERO);
+    let experience_at_origin = experience_at(BlockPos::ZERO);
     let (_handler, inventory) = grindstone_with_result(&player, BlockPos::new(104, 100, 104));
     player.open_container_pos.store(None);
     click(&player, 2);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
-    assert_eq!(orbs_at(BlockPos::ZERO), orbs_at_origin);
+    assert_eq!(experience_at(BlockPos::ZERO), experience_at_origin);
 
     assert_eq!(entries(&seen), ["iron_sword true true Some(Grindstone)"; 8]);
 }

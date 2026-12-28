@@ -51,6 +51,15 @@ fn wait_until_ticking(chunk: Vector2<i32>) {
     world.update_active_chunks();
 }
 
+/// Vanilla runs the scheduled ticks of a chunk only after its entities load
+/// (`ServerLevel.isPositionTickingWithEntitiesLoaded`). The server loads them in a task.
+fn load_entities(chunk: Vector2<i32>) {
+    let world = support::world();
+    let entities = support::RUNTIME.block_on(world.level.get_entity_chunk(chunk));
+    world.activate_entity_chunk(&entities);
+    assert!(entities.live.load(Ordering::Acquire));
+}
+
 #[test]
 fn forcing_a_chunk_loads_it() {
     let _serial = support::serial();
@@ -219,6 +228,7 @@ fn the_neighbours_of_a_forced_chunk_tick_blocks_and_not_random_ticks() {
     for chunk in [forced, neighbour] {
         wait_until_ticking(chunk);
     }
+    load_entities(neighbour);
     let entity = world.active_chunks.read().unwrap().clone();
     let block = world.block_ticking_chunks.read().unwrap().clone();
     assert!(entity.contains(&forced) && block.contains(&forced));
@@ -304,6 +314,7 @@ fn an_overdue_scheduled_tick_runs_on_the_first_block_tick() {
     world.set_chunk_forced(forced, true);
     wait_until_loaded(outside);
     world.update_active_chunks();
+    load_entities(outside);
     assert!(
         !world
             .block_ticking_chunks

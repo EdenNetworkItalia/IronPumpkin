@@ -635,8 +635,8 @@ macro_rules! sdk_exports {
     };
     (neoforge_events) => {
         sdk_exports!(types neoforge_events); pub use $crate::host::neoforge_events:: {
-        register_event, get_block_break_details, get_block_place_details,
-        get_block_multi_place_details, get_chunk_load_details,
+        register_event, take_item_entity, get_block_break_details,
+        get_block_place_details, get_block_multi_place_details, get_chunk_load_details,
         get_player_interact_details, set_player_interact_details,
         get_config_custom_payload, set_config_custom_payload, get_entity_leave_level,
         set_entity_leave_level, get_entity_mob_griefing, set_entity_mob_griefing,

@@ -55,7 +55,9 @@ use pumpkin_core::plugin::{
         PlayLevelSoundEventAtPosition,
     },
 };
+use pumpkin_data::item_stack::ItemStack as CoreItemStack;
 use pumpkin_plugin_host::context::Context;
+use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 
 use super::{
@@ -65,10 +67,12 @@ use super::{
 use crate::pumpkin::plugin::{
     context::Context as WitContext,
     event::EventPriority,
+    item_stack::ItemStack,
     neoforge_events::{
         BlockBreakDetails, BlockMultiPlaceDetails, BlockPlaceDetails, ChunkLoadDetails,
         CloneInventorySlot, Host, PlayerCloneSnapshot, PlayerInteractDetails,
     },
+    world::Entity,
 };
 
 macro_rules! neoforge_events {
@@ -146,6 +150,23 @@ macro_rules! neoforge_events {
                     }
                 )?
             )*
+
+            fn take_item_entity(
+                &mut self,
+                entity: Resource<Entity>,
+            ) -> wasmtime::Result<Option<Resource<ItemStack>>> {
+                let entity = self.get(&entity)?.clone();
+                // The handle comes first: a full table must not cost the item.
+                let handle: Resource<ItemStack> =
+                    self.add(Arc::new(Mutex::new(CoreItemStack::EMPTY.clone())))?;
+                let Some(stack) = pumpkin_plugin_host::item_entity::take_item_entity(&entity)
+                else {
+                    self.drop(handle)?;
+                    return Ok(None);
+                };
+                *self.get_mut(&handle)? = Arc::new(Mutex::new(stack));
+                Ok(Some(handle))
+            }
 
             fn player_event_clone_original_state(
                 &mut self,

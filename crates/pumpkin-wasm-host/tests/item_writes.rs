@@ -22,7 +22,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{Block, entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_inventory::Inventory;
-use pumpkin_plugin_host::block_entity::ContainerBlockEntity;
+use pumpkin_plugin_host::{block_entity::ContainerBlockEntity, item_entity::take_item_entity};
 use pumpkin_plugin_runtime::{LegacySyncReentry, RuntimeSpawner, SpawnError, SpawnFuture};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_wasm_host::{
@@ -34,6 +34,7 @@ use pumpkin_wasm_host::{
         },
         common::BlockPos as WitBlockPos,
         inventory::{HostInventoryWithStore, Inventory as WitInventory},
+        neoforge_events::Host as HostNeoForge,
         world::{Entity as WitEntity, HostEntity, HostWorld, World as WitWorld},
     },
     state::{InventoryProvider, PluginHostState},
@@ -232,6 +233,114 @@ fn a_removed_item_entity_gives_its_item_to_nobody() {
             .get_entity_by_uuid(item.get_entity().entity_uuid)
             .is_none()
     );
+}
+
+fn diamonds_on_the_ground(pos: BlockPos, count: u8) -> Arc<ItemEntity> {
+    let world = support::world();
+    let entity = Entity::new(world.clone(), pos.to_f64(), &EntityType::ITEM);
+    let item = Arc::new(ItemEntity::new(
+        entity,
+        ItemStack::new(count, &Item::DIAMOND),
+    ));
+    assert!(world.spawn_entity(item.clone()));
+    item
+}
+
+/// A hopper with space for 24 more diamonds and for nothing else.
+fn hopper_with_little_space(pos: BlockPos) -> HopperBlockEntity {
+    let hopper = HopperBlockEntity::new(pos);
+    for slot in 0..4 {
+        hopper.set_stack(slot, ItemStack::new(64, &Item::STONE));
+    }
+    hopper.set_stack(4, ItemStack::new(40, &Item::DIAMOND));
+    hopper
+}
+
+/// Two takes of one item entity give one stack, and a hopper that comes before the removal ends
+/// gets nothing.
+#[test]
+fn an_item_entity_is_taken_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_144, 100, 0);
+    place(pos, &Block::BARREL);
+    let item = diamonds_on_the_ground(pos.add(0, 2, 0), 5);
+    let hopper = HopperBlockEntity::new(pos.add(0, 1, 0));
+
+    let mut counts = Vec::new();
+    let is_taken = in_guest_call(
+        async |guest| {
+            guest.with(|mut host| {
+                let host = host.get();
+                for _ in 0..2 {
+                    let entity: Resource<WitEntity> =
+                        host.add(item.clone() as Arc<dyn EntityBase>)?;
+                    let stack = HostNeoForge::take_item_entity(host, entity)?;
+                    counts.push(match stack {
+                        Some(stack) => Some(host.get(&stack)?.blocking_lock().item_count),
+                        None => None,
+                    });
+                }
+                Ok(())
+            })
+        },
+        || HopperBlockEntity::pickup_item_entity(&hopper, &item),
+    );
+    assert_eq!(counts, [Some(5), None]);
+    assert!(!is_taken);
+    assert_eq!(count(&hopper), 0);
+    assert!(
+        support::world()
+            .get_entity_by_uuid(item.get_entity().entity_uuid)
+            .is_none()
+    );
+}
+
+/// An entity that is no item stays in its world.
+#[test]
+fn a_take_leaves_another_entity_alone() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_160, 100, 0);
+    place(pos, &Block::BARREL);
+    let world = support::world();
+    let marker: Arc<dyn EntityBase> = Arc::new(Entity::new(
+        world.clone(),
+        pos.add(0, 2, 0).to_f64(),
+        &EntityType::MARKER,
+    ));
+    assert!(take_item_entity(&marker).is_none());
+    assert!(!marker.get_entity().is_removed());
+}
+
+/// The hopper has space for a part of the stack. What it gets and what the take returns add up to
+/// the stack, in each order and at the same time.
+#[test]
+fn a_take_beside_a_hopper_keeps_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_176, 100, 0);
+    place(pos, &Block::BARREL);
+
+    let item = diamonds_on_the_ground(pos.add(0, 2, 0), 64);
+    let hopper = hopper_with_little_space(pos);
+    HopperBlockEntity::pickup_item_entity(&hopper, &item);
+    let rest = take_item_entity(&(item as Arc<dyn EntityBase>)).unwrap();
+    assert_eq!((rest.item_count, hopper.get_stack(4).item_count), (40, 64));
+
+    for round in 0..2_000 {
+        let item = diamonds_on_the_ground(pos.add(0, 2, 0), 64);
+        let hopper = hopper_with_little_space(pos);
+        let start = std::sync::Barrier::new(2);
+        let taken = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                HopperBlockEntity::pickup_item_entity(&hopper, &item);
+            });
+            let entity: Arc<dyn EntityBase> = item.clone();
+            start.wait();
+            take_item_entity(&entity).map_or(0, |stack| u32::from(stack.item_count))
+        });
+        let in_hopper = u32::from(hopper.get_stack(4).item_count) - 40;
+        assert_eq!(taken + in_hopper, 64, "round {round}");
+    }
 }
 
 /// The block entity leaves its block at once, and a hopper that still holds it neither takes the
