@@ -265,3 +265,45 @@ async fn a_consume_handler_that_moves_the_stack_makes_no_copy() -> TestResult {
     scene.server.shutdown().await;
     Ok(())
 }
+
+fn interact(scene: &Scene, target: &Arc<dyn EntityBase>) {
+    let packet = SInteract {
+        entity_id: VarInt(target.get_entity().entity_id),
+        r#type: VarInt(0),
+        target_position: None,
+        hand: Some(VarInt(0)),
+        sneaking: false,
+    };
+    scene
+        .player
+        .client
+        .java()
+        .expect("a Java client")
+        .handle_interact(&scene.player, &packet, &scene.server);
+}
+
+/// Vanilla `Player.interactOn` and `DyeItem.interactLivingEntity` award no `ITEM_USED`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dyed_sheep_counts_no_use_of_the_dye() -> TestResult {
+    let scene = scene("Dyer").await?;
+    let sheep = scene.spawn(&EntityType::SHEEP, 1.0);
+    scene
+        .player
+        .inventory()
+        .set_stack(0, ItemStack::new(3, &Item::RED_DYE));
+
+    interact(&scene, &sheep);
+
+    assert_eq!(
+        scene
+            .player
+            .inventory()
+            .get_stack_in_hand(Hand::Right)
+            .item_count,
+        2,
+        "the sheep was not dyed"
+    );
+    assert_eq!(scene.used(&Item::RED_DYE), 0);
+    scene.server.shutdown().await;
+    Ok(())
+}
