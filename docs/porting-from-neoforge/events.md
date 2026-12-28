@@ -605,7 +605,7 @@ the name.
 
 The Rust SDK (`pumpkin-plugin-api`) has the same events in `events::neoforge`:
 
-```rust
+```rust,ignore
 struct KeepDrops;
 
 impl NeoForgeEventHandler<LivingDropsEventData> for KeepDrops {
