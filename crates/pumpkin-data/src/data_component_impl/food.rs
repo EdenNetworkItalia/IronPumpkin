@@ -906,6 +906,60 @@ impl Hash for PotionDurationScaleImpl {
     }
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct SuspiciousStewEffect {
+    pub effect: Cow<'static, str>,
+    pub duration: i32,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct SuspiciousStewEffectsImpl {
+    pub effects: Cow<'static, [SuspiciousStewEffect]>,
+}
+impl SuspiciousStewEffectsImpl {
+    pub const EMPTY: Self = Self {
+        effects: Cow::Borrowed(&[]),
+    };
+
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        Some(Self {
+            effects: Cow::Owned(entries(data.extract_list()?, "effect", |tag| {
+                let effect = tag.extract_compound()?;
+                Some(SuspiciousStewEffect {
+                    effect: effect_id(effect.get_string("id")?)?,
+                    duration: field(effect, "duration", NbtTag::as_numeric_int).unwrap_or(160),
+                })
+            })),
+        })
+    }
+}
+impl DataComponentImpl for SuspiciousStewEffectsImpl {
+    fn write_data(&self) -> NbtTag {
+        NbtTag::List(
+            self.effects
+                .iter()
+                .map(|effect| {
+                    let mut nbt = NbtCompound::new();
+                    nbt.put_string("id", effect.effect.to_string());
+                    nbt.put_int("duration", effect.duration);
+                    NbtTag::Compound(nbt)
+                })
+                .collect(),
+        )
+    }
+    fn get_hash(&self) -> i32 {
+        hash_ops::list(self.effects.iter().map(|effect| {
+            let mut fields = hash_ops::MapHasher::new();
+            fields.put("id", hash_ops::id(&effect.effect));
+            if effect.duration != 160 {
+                fields.put("duration", hash_ops::int(effect.duration));
+            }
+            fields.finish()
+        })) as i32
+    }
+    default_impl!(SuspiciousStewEffects);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DataComponentImpl, PotionDurationScaleImpl};
@@ -1065,58 +1119,4 @@ mod tests {
 
         assert_eq!(scale.scale, 0.125);
     }
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct SuspiciousStewEffect {
-    pub effect: Cow<'static, str>,
-    pub duration: i32,
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct SuspiciousStewEffectsImpl {
-    pub effects: Cow<'static, [SuspiciousStewEffect]>,
-}
-impl SuspiciousStewEffectsImpl {
-    pub const EMPTY: Self = Self {
-        effects: Cow::Borrowed(&[]),
-    };
-
-    pub fn read_data(data: &NbtTag) -> Option<Self> {
-        Some(Self {
-            effects: Cow::Owned(entries(data.extract_list()?, "effect", |tag| {
-                let effect = tag.extract_compound()?;
-                Some(SuspiciousStewEffect {
-                    effect: effect_id(effect.get_string("id")?)?,
-                    duration: field(effect, "duration", NbtTag::as_numeric_int).unwrap_or(160),
-                })
-            })),
-        })
-    }
-}
-impl DataComponentImpl for SuspiciousStewEffectsImpl {
-    fn write_data(&self) -> NbtTag {
-        NbtTag::List(
-            self.effects
-                .iter()
-                .map(|effect| {
-                    let mut nbt = NbtCompound::new();
-                    nbt.put_string("id", effect.effect.to_string());
-                    nbt.put_int("duration", effect.duration);
-                    NbtTag::Compound(nbt)
-                })
-                .collect(),
-        )
-    }
-    fn get_hash(&self) -> i32 {
-        hash_ops::list(self.effects.iter().map(|effect| {
-            let mut fields = hash_ops::MapHasher::new();
-            fields.put("id", hash_ops::id(&effect.effect));
-            if effect.duration != 160 {
-                fields.put("duration", hash_ops::int(effect.duration));
-            }
-            fields.finish()
-        })) as i32
-    }
-    default_impl!(SuspiciousStewEffects);
 }

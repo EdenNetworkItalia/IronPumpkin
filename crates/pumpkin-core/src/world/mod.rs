@@ -2,7 +2,9 @@ use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
+use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::potent_sulfur::PotentSulfurBlockEntity;
 use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
@@ -1980,13 +1982,19 @@ impl World {
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
-            for player in players.iter() {
+            for player in players
+                .iter()
+                .filter(|player| !player.client.spawn_pending())
+            {
                 player.push_entities();
             }
         }
         // One player after another, before entities move, like vanilla `doTick` after the
         // level tick
-        for player in players.iter() {
+        for player in players
+            .iter()
+            .filter(|player| !player.client.spawn_pending())
+        {
             touch_entities(self, player);
         }
         let player_elapsed = t_players.elapsed();
@@ -2169,7 +2177,7 @@ impl World {
         if self.moving_blocks.is_empty() {
             ticking_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -2180,7 +2188,7 @@ impl World {
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
             other_block_entities.par_chunks(16).for_each(|batch| {
                 for be in batch {
-                    if be.game_event_listener().is_none() {
+                    if !be.requires_serial_tick() {
                         be.tick(self);
                     }
                 }
@@ -2189,7 +2197,7 @@ impl World {
             self.moving_blocks.tick(self, moving_blocks);
         }
         for be in &ticking_block_entities {
-            if be.game_event_listener().is_some() {
+            if be.requires_serial_tick() {
                 be.tick(self);
             }
         }
@@ -3330,9 +3338,26 @@ impl World {
         .color_named(NamedColor::Yellow);
 
         crate::plugin::attachments::sync_player(player);
+        let joining = player
+            .client
+            .java()
+            .filter(|_| player.client.spawn_pending());
+        if let Some(client) = joining {
+            // A handler can move items of the player into the world, so the player is saved from
+            // here on, also when the connection ends while the handlers run.
+            client.join_event.store(JoinEventState::Finished);
+        }
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 
+        if let Some(client) = joining {
+            if client.is_closed() || server.stop_token.is_cancelled() {
+                return;
+            }
+            if !event.cancelled {
+                client.join_event.store(JoinEventState::Announced);
+            }
+        }
         if !event.cancelled {
             server.broadcast_editioned(
                 &CSystemChatMessage::new(&event.join_message, false),
@@ -3372,8 +3397,11 @@ impl World {
         );
 
         let Some(client) = player.client.java() else {
-            return true;
+            return false;
         };
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         let last_death_location = player
             .last_death_location
             .lock()
@@ -3506,12 +3534,18 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         chunker::update_position(player);
         let center_chunk = player.living_entity.entity.chunk_pos.load();
         if self.fetch_spawn_chunk(client, center_chunk).await.is_none() {
             return false;
         }
-        if !self.send_center_chunk(player).await {
+        if !self.send_center_chunk(player).await
+            || client.is_closed()
+            || server.stop_token.is_cancelled()
+        {
             return false;
         }
 
@@ -3730,8 +3764,11 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        if client.is_closed() || server.stop_token.is_cancelled() {
+            return false;
+        }
         self.announce_player_join(player, server).await;
-        true
+        !client.is_closed() && !server.stop_token.is_cancelled()
     }
 
     /// `Level::get_or_fetch_chunk` that gives up when `client` closes first.
@@ -4132,6 +4169,7 @@ impl World {
         // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
         // snapshot.
         let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
+        player.reset_scoreboard_values_on_respawn(keep_inventory);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
@@ -4771,7 +4809,10 @@ impl World {
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    let announced = player.client.java().is_some_and(|client| {
+                        client.join_event.load() == JoinEventState::Announced
+                    });
+                    if !event.cancelled && (!player.client.spawn_pending() || announced) {
                         for recipient in server
                             .player_list()
                             .iter()
@@ -5308,6 +5349,13 @@ impl World {
         crate::plugin::entity_events::entity_left(leaving);
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
+        }
+        if reason.should_destroy() && entity.get_player().is_none() {
+            let name = entity.get_scoreboard_name();
+            self.scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entity_removed(self, &name);
         }
     }
 
@@ -6029,23 +6077,23 @@ impl World {
         false
     }
 
-    fn player_will_destroy(
+    fn will_destroy(
         self: &Arc<Self>,
         position: &BlockPos,
-        broken_block: &'static Block,
         broken_block_state: &'static BlockState,
         cause: Option<&Arc<Player>>,
+        breaker: Option<&dyn EntityBase>,
         mining: bool,
     ) -> Option<&'static BlockState> {
+        // Both tool and projectile shattering must wait for the break veto.
         let broken_block_state =
-            crate::block::blocks::decorated_pot::DecoratedPotBlock::player_will_destroy(
+            crate::block::blocks::decorated_pot::DecoratedPotBlock::will_destroy(
                 self,
                 position,
-                broken_block,
                 broken_block_state,
                 cause,
-            );
-
+                breaker,
+            )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
             self.emit_game_event_with_context(
@@ -6082,14 +6130,6 @@ impl World {
         }
 
         let mut flags = flags;
-        let heart = if broken_block == &Block::CREAKING_HEART {
-            match self.get_block_entity_if_chunk_loaded(position) {
-                BlockEntityLookup::Loaded(heart) => heart,
-                BlockEntityLookup::Unloaded => return None,
-            }
-        } else {
-            None
-        };
         let state_id = broken_block_state.id;
         let event_experience = self.fire_block_break_event(
             position,
@@ -6107,11 +6147,11 @@ impl World {
                     self, state_id, player,
                 )
             });
-        let state = self.player_will_destroy(
+        let state = self.will_destroy(
             position,
-            broken_block,
             broken_block_state,
             cause,
+            breaker,
             mining_tool.is_some(),
         )?;
         let infested = broken_block.id.host_by_infested().is_some();
@@ -6331,6 +6371,9 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: &mut BlockFlags,
     ) -> Option<Option<u32>> {
+        let original_pot = (broken_block == &Block::DECORATED_POT && cause.is_none())
+            .then(|| self.get_block_entity(position))
+            .flatten();
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
             && (self
@@ -6357,6 +6400,11 @@ impl World {
         )?;
         // handlers may also replace the block or move the player
         if self.get_block_state_id(position) != broken_block_state.id
+            || original_pot.is_some_and(|original| {
+                !self
+                    .get_live_block_entity(position)
+                    .is_some_and(|live| Arc::ptr_eq(&original, &live))
+            })
             || cause.is_some_and(|player| !player.can_act_in(self))
         {
             return None;
@@ -6865,6 +6913,9 @@ impl World {
         let reloaded = if let Some(beacon) = existing.as_any().downcast_ref::<BeaconBlockEntity>() {
             beacon.load_additional(&load_nbt);
             existing.clone()
+        } else if let Some(sulfur) = existing.as_any().downcast_ref::<PotentSulfurBlockEntity>() {
+            sulfur.load_additional(&load_nbt);
+            existing.clone()
         } else if let Some(command) = existing.as_any().downcast_ref::<CommandBlockEntity>() {
             // A running command can edit its own block and still has to report its result.
             let was_auto = command.auto.load(Ordering::Relaxed);
@@ -6878,6 +6929,9 @@ impl World {
             spawner.load_additional(&load_nbt, self);
             existing.clone()
         } else {
+            if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
+                pot.exclude_active_roll(&mut load_nbt);
+            }
             block_entity_from_nbt(&load_nbt)?
         };
 
@@ -7969,6 +8023,10 @@ impl World {
 }
 
 impl BlockAccessor for World {
+    fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        Self::moving_piston_collision_shapes(self, pos)
+    }
+
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state_id_if_loaded(position)
             .map_or(&Block::AIR, Block::from_state_id)

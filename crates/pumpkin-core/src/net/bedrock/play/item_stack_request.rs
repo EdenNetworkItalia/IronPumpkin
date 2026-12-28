@@ -2195,8 +2195,8 @@ mod tests {
             let pot = Arc::downcast::<DecoratedPotBlockEntity>(entity)
                 .ok()
                 .unwrap();
-            let content = pot.get_item().map(|stack| stack.item.registry_key);
-            assert_ne!(content, Some(Item::DIAMOND_BLOCK.registry_key));
+            let content = pumpkin_inventory::Inventory::get_stack(pot.as_ref(), 0);
+            assert_ne!(content.item, &Item::DIAMOND_BLOCK);
         })
         .await
     }

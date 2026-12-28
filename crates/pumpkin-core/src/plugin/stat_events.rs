@@ -26,16 +26,22 @@ fn listening(player: &Player) -> Option<(Arc<Server>, Arc<Player>)> {
     Some((server, player))
 }
 
-/// Adds `amount` to a statistic of `player` (`Player::increment_stat`).
-pub fn increment_stat(player: &Player, category: StatisticCategory, stat: i32, amount: i32) {
-    if let Some(listener) = listening(player) {
-        award(player, listener, category, stat, |total| {
-            (amount, total.saturating_add(amount))
-        });
-    } else {
-        // A one-time increment can arrive during the tick of the player in another world.
-        lock_stats(player).increment(category, stat, amount);
-    }
+/// Adds `amount` to a statistic of `player` through the event (`Player::increment_stat`).
+/// Returns `false` and changes nothing when no handler listens.
+#[must_use]
+pub fn increment_stat(
+    player: &Player,
+    category: StatisticCategory,
+    stat: i32,
+    amount: i32,
+) -> bool {
+    let Some(listener) = listening(player) else {
+        return false;
+    };
+    award(player, listener, category, stat, |total| {
+        (amount, total.saturating_add(amount))
+    });
+    true
 }
 
 /// Sets a statistic of `player` to `value` (`Player::set_stat`).

@@ -656,11 +656,9 @@ pub fn evaluate_predicate_value(
     })
     .map_or_else(
         || {
-            if value.is_object() && params.this_entity.is_some() {
-                predicates::matches_entity(LootEntityTarget::This, value, params)
-            } else {
-                false
-            }
+            value.is_object()
+                && params.this_entity.is_some()
+                && predicates::matches_entity(LootEntityTarget::This, value, params)
         },
         |cond| {
             let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
@@ -972,8 +970,11 @@ fn shuffle_and_split_items(
 
     result.extend(splittable);
 
-    let n = result.len();
-    for i in (1..n).rev() {
+    shuffle(result, rng);
+}
+
+fn shuffle<T>(result: &mut [T], rng: &mut impl RandomImpl) {
+    for i in (1..result.len()).rev() {
         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
         result.swap(i, j);
     }

@@ -17,9 +17,11 @@ use crate::item_stack::ItemStack;
 use crate::item_stack::partial::{entries, field, left_out, note_key, text};
 use crate::sound::Sound;
 use crate::tag::Taggable;
+use crate::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -407,6 +409,15 @@ impl CanBreakImpl {
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
         self.predicate.matches_block(block)
+    }
+
+    #[must_use]
+    pub fn matches_state(
+        &self,
+        state: BlockStateId,
+        block_entity: impl Fn() -> Option<NbtCompound>,
+    ) -> bool {
+        self.predicate.matches_state(state, block_entity)
     }
 }
 impl DataComponentImpl for CanBreakImpl {

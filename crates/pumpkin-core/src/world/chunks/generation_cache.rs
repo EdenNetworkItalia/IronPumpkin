@@ -3,16 +3,17 @@ use std::sync::Arc;
 use pumpkin_data::{
     Block, BlockState, BlockStateId,
     biome::Biome,
+    block_properties::is_air,
     fluid::{Fluid, FluidState},
 };
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     HeightMap,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::{
     ProtoChunk,
-    chunk::ChunkHeightmapType,
+    chunk::{CHUNK_WIDTH, ChunkData, ChunkHeightmapType, io::Dirtiable},
     generation::{
         blender::blending_data::BlendingData, height_limit::HeightLimitView,
         proto_chunk::GenerationCache,
@@ -91,6 +92,13 @@ impl WorldGenerationCache {
             }
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
+        }
+        for tick in self.center.block_ticks {
+            if !current() {
+                return;
+            }
+            self.world
+                .schedule_block_tick(tick.value, tick.position, 0, tick.priority);
         }
         for nbt in self.block_entities {
             if !current() {

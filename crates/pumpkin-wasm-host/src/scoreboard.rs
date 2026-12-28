@@ -11,7 +11,9 @@ use crate::pumpkin::{
     },
 };
 use crate::state::{PluginHostState, ScoreboardProvider};
-use pumpkin_core::world::scoreboard::{ScoreboardObjective, ScoreboardScore, Team};
+use pumpkin_core::world::scoreboard::{
+    ObjectiveCriterion, ScoreboardObjective, ScoreboardScore, Team,
+};
 use pumpkin_protocol::NumberFormat;
 use pumpkin_protocol::codec::var_int::VarInt;
 
@@ -67,7 +69,8 @@ impl scoreboard::HostScoreboard for PluginHostState {
             RenderType::Hearts => pumpkin_protocol::java::client::play::RenderType::Hearts,
         };
 
-        let objective = ScoreboardObjective::new(name, display_name, rt, nf, "dummy");
+        let objective =
+            ScoreboardObjective::new(name, display_name, rt, nf, ObjectiveCriterion::Dummy);
 
         match provider {
             ScoreboardProvider::World(world) => {
@@ -102,18 +105,27 @@ impl scoreboard::HostScoreboard for PluginHostState {
             RenderType::Hearts => pumpkin_protocol::java::client::play::RenderType::Hearts,
         };
 
-        let objective = ScoreboardObjective::new(name, display_name, rt, nf, "dummy");
+        // Plugins only set the presentation, the criterion and the rest stay as they are.
+        let update = |board: &pumpkin_core::world::scoreboard::Scoreboard| {
+            let mut objective = board.get_objective(&name)?.clone();
+            objective.display_name = display_name;
+            objective.render_type = rt;
+            objective.number_format = nf;
+            Some(objective)
+        };
 
         match provider {
             ScoreboardProvider::World(world) => {
-                world
-                    .scoreboard
-                    .lock_ignore_poison()
-                    .update_objective(world.as_ref(), objective);
+                let mut board = world.scoreboard.lock_ignore_poison();
+                if let Some(objective) = update(&board) {
+                    board.update_objective(world.as_ref(), objective);
+                }
             }
             ScoreboardProvider::Player(player) => {
                 let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
-                if let Some(CustomScoreboard::Java(sb)) = custom_guard.as_mut() {
+                if let Some(CustomScoreboard::Java(sb)) = custom_guard.as_mut()
+                    && let Some(objective) = update(sb)
+                {
                     sb.update_objective(player.as_ref(), objective);
                 }
             }
@@ -555,6 +567,9 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
+                    if let Some(existing) = sb.get_team(&team.name) {
+                        team.death_message_visibility = existing.death_message_visibility;
+                    }
                     sb.update_team(player.as_ref(), team);
                 }
             }
@@ -839,9 +854,8 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
-        // The plugin API has no setting for it.
-        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
         color: Some(map_named_color(settings.color)),
+        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
         player_prefix,
         player_suffix,
         players: Vec::new(),

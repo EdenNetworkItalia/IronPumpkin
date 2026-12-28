@@ -115,36 +115,6 @@ impl Default for BedrockAuthenticationConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{BedrockConfig, NetherNetConfig};
-
-    #[test]
-    fn empty_external_ip_uses_automatic_detection() {
-        let config: NetherNetConfig = toml::from_str("external_ip = \"\"").unwrap();
-        assert_eq!(config.external_ip, None);
-        assert!(
-            toml::to_string(&config)
-                .unwrap()
-                .contains("external_ip = \"\"")
-        );
-    }
-
-    #[test]
-    fn explicit_external_ip_is_preserved() {
-        let config: NetherNetConfig = toml::from_str("external_ip = \"203.0.113.7\"").unwrap();
-        assert_eq!(config.external_ip.unwrap().to_string(), "203.0.113.7");
-    }
-
-    #[test]
-    fn default_motd_names_ironpumpkin() {
-        assert_eq!(
-            BedrockConfig::default().motd,
-            "A blazingly fast IronPumpkin server!"
-        );
-    }
-}
-
 /// Configuration for Bedrock Edition client connections.
 #[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
 #[serde(default)]
@@ -214,5 +184,35 @@ impl Default for BedrockConfig {
             chunk_caching: true,
             packet_limiter: PacketLimiterConfig::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BedrockConfig, NetherNetConfig};
+
+    #[test]
+    fn empty_external_ip_uses_automatic_detection() {
+        let config: NetherNetConfig = toml::from_str("external_ip = \"\"").unwrap();
+        assert_eq!(config.external_ip, None);
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("external_ip = \"\"")
+        );
+    }
+
+    #[test]
+    fn explicit_external_ip_is_preserved() {
+        let config: NetherNetConfig = toml::from_str("external_ip = \"203.0.113.7\"").unwrap();
+        assert_eq!(config.external_ip.unwrap().to_string(), "203.0.113.7");
+    }
+
+    #[test]
+    fn default_motd_names_ironpumpkin() {
+        assert_eq!(
+            BedrockConfig::default().motd,
+            "A blazingly fast IronPumpkin server!"
+        );
     }
 }

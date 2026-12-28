@@ -19,7 +19,7 @@ use crate::plugin::world::level_tick::{LevelTickEventPost, LevelTickEventPre};
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::{Scoreboard, TrackedCriteria};
 use crate::world::snapshot::{Request, Wait};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
@@ -174,6 +174,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub(crate) tracked_criteria: Arc<TrackedCriteria>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -359,8 +360,7 @@ impl Server {
                 new_world = true;
                 let mut default_data = LevelData::default(basic_config.seed);
                 if basic_config.hardcore {
-                    default_data.difficulty = Difficulty::Hard;
-                    default_data.difficulty_locked = true;
+                    default_data.enable_hardcore();
                 }
                 default_data.data_packs = DataPacks {
                     enabled: basic_config.initial_enabled_packs.clone(),
@@ -399,8 +399,7 @@ impl Server {
 
         let mut level_info = level_info;
         if basic_config.hardcore && !new_world {
-            level_info.difficulty = Difficulty::Hard;
-            level_info.difficulty_locked = true;
+            level_info.enable_hardcore();
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
                 error!("Failed to persist hardcore difficulty fix: {err}");
             }
@@ -486,7 +485,8 @@ impl Server {
         };
 
         let (saved_data, loaded) = saved_data::load(&world_path)?;
-
+        let mut scoreboard = loaded.scoreboard.track_displayed_objectives();
+        let tracked_criteria = scoreboard.track_criteria();
         let server = Self {
             basic_config,
             advanced_config,
@@ -514,7 +514,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(loaded.bossbars),
-            scoreboard: Arc::new(std::sync::Mutex::new(loaded.scoreboard)),
+            scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
+            tracked_criteria,
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
@@ -815,6 +816,9 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if let Some(custom_seed) = seed {
                     if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
                         warn!(
@@ -923,6 +927,9 @@ impl Server {
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_dimension = dimension.minecraft_name.to_string();
@@ -971,6 +978,9 @@ impl Server {
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
+                if self.basic_config.hardcore {
+                    info.enable_hardcore();
+                }
                 info.world_gen_settings = settings;
                 info
             }
@@ -1018,7 +1028,20 @@ impl Server {
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
-        let world = World::load(level, l_info, dimension, registry, weak);
+        let mut world = World::load(level, l_info, dimension, registry, weak);
+        if let Some(sibling) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
+        {
+            // A dimension loaded later shares the running clock, not the startup snapshot.
+            world
+                .level_time
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = sibling.get_world_age();
+        }
         let world = Self::prepare_world(world);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
@@ -1477,11 +1500,6 @@ impl Server {
         );
         self.management_hub.broadcast_player_left(&player_dto);
 
-        player.increment_stat(
-            pumpkin_data::statistic::StatisticCategory::Custom,
-            pumpkin_data::statistic::CustomStatistic::LeaveGame as i32,
-            1,
-        );
         // TODO: Config if we want decrease online
         self.listing
             .lock()
@@ -2539,12 +2557,18 @@ mod worldgen_tests {
         let saved = AnvilLevelInfo.read_world_info(&path)?;
         assert_eq!((saved.spawn_x, saved.spawn_y, saved.spawn_z), (42, 80, -10));
         assert_eq!(saved.spawn_dimension, Dimension::THE_NETHER.minecraft_name);
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick(false);
         let overworld = tokio::task::spawn_blocking({
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
         .await?;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
+        assert_eq!(overworld.get_world_age(), 1);
         let conflict = server.create_world_with_generator(
             "worker".into(),
             Dimension::THE_END,
@@ -2567,7 +2591,9 @@ mod worldgen_tests {
         changed.game_rules.mob_griefing = false;
         world.level_info.store(Arc::new(changed));
         server.save_all().await?;
-        assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
+        let saved = AnvilLevelInfo.read_world_info(&path)?;
+        assert_eq!(saved.spawn_x, 100);
+        assert_eq!(saved.time, 1);
         let mut changed = (*world.level_info.load_full()).clone();
         changed.spawn_x = 101;
         changed.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();

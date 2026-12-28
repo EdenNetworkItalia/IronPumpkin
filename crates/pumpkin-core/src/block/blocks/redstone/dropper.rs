@@ -17,6 +17,7 @@ use crate::block::entities::hopper::{ContainerOrHandler, HopperBlockEntity};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::Facing;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{FacingExt, translation};
 use pumpkin_inventory::Inventory;
@@ -181,6 +182,22 @@ impl BlockBehaviour for DropperBlock {
                 let direction = props.facing.to_block_direction();
                 let target_pos = args.position.offset(direction.to_offset());
 
+                // A listener of the destination can remove or replace the dropper.
+                let give_back = |stack: ItemStack| {
+                    let is_live = args
+                        .world
+                        .get_live_block_entity(args.position)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &block_entity));
+                    let unclaimed = if is_live {
+                        HopperBlockEntity::put_back(dropper, slot_index, stack)
+                    } else {
+                        Some(stack)
+                    };
+                    if let Some(stack) = unclaimed {
+                        args.world.drop_stack(args.position, stack);
+                    }
+                };
+
                 let target_state = args.world.get_block_and_state(&target_pos);
                 let center = target_pos.to_centered_f64();
                 match HopperBlockEntity::container_or_handler_at(
@@ -199,17 +216,14 @@ impl BlockBehaviour for DropperBlock {
                         else {
                             return;
                         };
-                        if !HopperBlockEntity::add_item(
+                        let leftover = HopperBlockEntity::add_item(
                             Some(dropper),
                             container.as_ref(),
-                            one_item.clone(),
+                            one_item,
                             Some(direction.opposite()),
-                        )
-                        .is_empty()
-                            && let Some(leftover) =
-                                HopperBlockEntity::put_back(dropper, slot_index, one_item)
-                        {
-                            args.world.drop_stack(args.position, leftover);
+                        );
+                        if !leftover.is_empty() {
+                            give_back(leftover);
                         }
                         return;
                     }
@@ -220,11 +234,8 @@ impl BlockBehaviour for DropperBlock {
                         else {
                             return;
                         };
-                        if target.insert(&one_item) == 0
-                            && let Some(leftover) =
-                                HopperBlockEntity::put_back(dropper, slot_index, one_item)
-                        {
-                            args.world.drop_stack(args.position, leftover);
+                        if target.insert(&one_item) == 0 {
+                            give_back(one_item);
                         }
                         return;
                     }

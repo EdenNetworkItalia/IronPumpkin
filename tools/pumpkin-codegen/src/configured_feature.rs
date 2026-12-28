@@ -834,10 +834,16 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
         "minecraft:lake" => {
             let fluid = value_to_block_state_provider(&config["fluid"]);
             let barrier = value_to_block_state_provider(&config["barrier"]);
+            let can_place = value_to_block_predicate(&config["can_place_feature"]);
+            let replace_inside = value_to_block_predicate(&config["can_replace_with_air_or_fluid"]);
+            let replace_barrier = value_to_block_predicate(&config["can_replace_with_barrier"]);
             quote! {
                 ConfiguredFeature::Lake(crate::generation::feature::features::lake::LakeFeature {
                     fluid: #fluid,
                     barrier: #barrier,
+                    can_place_feature: #can_place,
+                    can_replace_with_air_or_fluid: #replace_inside,
+                    can_replace_with_barrier: #replace_barrier,
                 })
             }
         }

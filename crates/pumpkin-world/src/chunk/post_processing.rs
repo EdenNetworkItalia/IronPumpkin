@@ -46,6 +46,41 @@ impl PostProcessing {
         self.sections[index].push(packed);
     }
 
+    /// The number of marks per section, for [`Self::truncate`] and [`Self::after`].
+    pub(crate) fn counts(&self) -> Vec<usize> {
+        self.sections.iter().map(Vec::len).collect()
+    }
+
+    /// Drops the marks made after `counts` was taken.
+    pub(crate) fn truncate(&mut self, counts: &[usize]) {
+        for (index, section) in self.sections.iter_mut().enumerate() {
+            section.truncate(counts.get(index).copied().unwrap_or(0));
+        }
+    }
+
+    /// The marks made after `counts` was taken.
+    pub(crate) fn after(&self, counts: &[usize]) -> Self {
+        let sections = self.sections.iter().enumerate();
+        Self {
+            sections: sections
+                .map(|(index, section)| {
+                    let count = counts.get(index).copied().unwrap_or(0);
+                    section.get(count..).unwrap_or_default().to_vec()
+                })
+                .collect(),
+        }
+    }
+
+    /// Adds the marks of `other` after the own marks.
+    pub(crate) fn append(&mut self, other: Self) {
+        if self.sections.len() < other.sections.len() {
+            self.sections.resize_with(other.sections.len(), Vec::new);
+        }
+        for (section, marks) in self.sections.iter_mut().zip(other.sections) {
+            section.extend(marks);
+        }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sections.iter().all(Vec::is_empty)

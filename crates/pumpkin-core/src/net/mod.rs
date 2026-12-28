@@ -179,6 +179,23 @@ impl ClientPlatform {
         })
     }
 
+    pub(crate) fn spawn_pending(&self) -> bool {
+        self.java()
+            .is_some_and(|client| client.spawn_pending.load(Ordering::Acquire))
+    }
+
+    /// Whether the join got as far as its event. A handler can have changed the player then.
+    pub(crate) fn has_joined(&self) -> bool {
+        !self.spawn_pending()
+            || self
+                .java()
+                .is_some_and(|client| client.join_event.load() != java::JoinEventState::Pending)
+    }
+
+    pub(crate) fn can_save_player_data(&self) -> bool {
+        self.has_joined() && self.should_persist_player_data()
+    }
+
     pub(crate) const fn should_persist_player_data(&self) -> bool {
         match self {
             Self::SimulatedPlayer(client) => client.persistent,

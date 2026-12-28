@@ -29,9 +29,10 @@ pub(crate) mod test_support {
     pub async fn server(
         folder: &tempfile::TempDir,
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
-        server_with(folder, |_| ()).await
+        server_with(folder, |_| {}).await
     }
 
+    /// [`server`] with `configure` applied to the advanced config.
     pub async fn server_with(
         folder: &tempfile::TempDir,
         configure: impl FnOnce(&mut AdvancedConfiguration),

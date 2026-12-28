@@ -307,7 +307,8 @@ impl Server {
         let mut folders = HashSet::from([Arc::as_ptr(&self.level_info)]);
         for world in self.worlds.load().iter() {
             if folders.insert(Arc::as_ptr(&world.level_info)) {
-                let info = world.level_info.load_full();
+                let mut info = (**world.level_info.load()).clone();
+                info.time = world.get_world_age();
                 let folder = world.level.level_folder.root_folder.clone();
                 jobs.push(Box::new(move || {
                     AnvilLevelInfo::write_spawn(&info, &folder)
@@ -329,7 +330,7 @@ impl Server {
         });
         if let Some(overworld) = overworld {
             info.day_time = overworld.get_time_of_day();
-            info.game_time = overworld.get_world_age();
+            info.time = overworld.get_world_age();
         }
         let server = self.clone();
         Box::new(move || {

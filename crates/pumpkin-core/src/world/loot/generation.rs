@@ -495,12 +495,11 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
             }
             Kind::Dynamic(name) => {
                 if matches!(name, "minecraft:sherds" | "sherds")
-                    && let Some(world) = self.params.world
-                    && let Some(pos) = self.params.position
-                    && let Some(entity) =
-                        world.get_block_entity(&pumpkin_util::math::position::BlockPos::floored_v(
-                            pos,
-                        ))
+                    && let live = self.params.world.zip(self.params.position).and_then(
+                        |(world, pos)| world.get_block_entity(&BlockPos::floored_v(pos)),
+                    )
+                    // A mined pot already left the world.
+                    && let Some(entity) = self.params.block_entity.or(live.as_deref())
                     && let Some(pot) = entity
                         .as_any()
                         .downcast_ref::<crate::block::entities::decorated_pot::DecoratedPotBlockEntity>()
