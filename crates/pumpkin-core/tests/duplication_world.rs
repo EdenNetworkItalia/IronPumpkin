@@ -685,10 +685,9 @@ fn a_death_next_to_catalysts_gives_its_experience_once() {
         let mob = spawn(&EntityType::ZOMBIE, pos);
         let reward = i32::try_from(mob.get_experience_reward(None)).unwrap();
         assert!(reward > 0);
-        {
-            let _fires = deferred.then(FireDeferral::start);
-            hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
-        }
+        let fires = deferred.then(FireDeferral::start);
+        hurt(&mob, 10_000.0, DamageType::PLAYER_ATTACK, Some(&player));
+        drop(fires);
         assert!(mob.get_living_entity().unwrap().health.load() <= 0.0);
         let charges = places.map(|place| charge(&saved(place)));
         let given = (charges.iter().sum::<i32>(), take_orbs());
