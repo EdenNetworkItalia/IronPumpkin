@@ -401,7 +401,6 @@ impl BlockTicksThisTick {
     }
 }
 
-#[repr(C)]
 /// An item left or reached a block entity after its data was read.
 #[derive(Debug)]
 pub(crate) struct ContentMoved;
@@ -411,6 +410,7 @@ impl ContentMoved {
     pub(crate) const MAX_TRIES: u32 = 100;
 }
 
+#[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
