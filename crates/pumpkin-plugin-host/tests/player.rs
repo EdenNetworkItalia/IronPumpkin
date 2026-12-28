@@ -68,6 +68,7 @@ fn context() -> HostContext<'static> {
         generators: None,
         cache_dir: None,
         permissions: &[],
+        block_data_reads: None,
     }
 }
 
