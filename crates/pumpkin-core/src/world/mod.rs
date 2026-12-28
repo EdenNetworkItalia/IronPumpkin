@@ -247,6 +247,8 @@ pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 /// How far a world event reaches, in blocks.
 const WORLD_EVENT_RANGE: f64 = 64.0;
+/// Vanilla `ServerLevel.runBlockEvents` broadcast range.
+const BLOCK_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
 const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 /// How long the close of a world waits for the unloads of its chunks.
@@ -2137,8 +2139,11 @@ impl World {
             {
                 continue;
             }
-            self.broadcast_to_chunk_editioned(
-                chunk_pos,
+            // Vanilla sends it to players within 64 blocks of the block corner, not to every
+            // chunk viewer.
+            let origin = event.pos.0.to_f64();
+            let players = self.players.load();
+            Self::broadcast_editioned_to(
                 &CBlockEvent::new(
                     event.pos,
                     event.r#type,
@@ -2150,6 +2155,14 @@ impl World {
                     event_type: event.r#type.into(),
                     event_value: event.data.into(),
                 },
+                players.iter().filter(|player| {
+                    player
+                        .get_entity()
+                        .pos
+                        .load()
+                        .squared_distance_to_vec(&origin)
+                        < BLOCK_EVENT_RANGE * BLOCK_EVENT_RANGE
+                }),
             );
         }
         self.synced_block_event_queue
@@ -8379,23 +8392,24 @@ impl World {
             );
         }
 
-        if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && is_new_block {
-            if captured {
-                // The block entity is part of the chunk write: `placed` waits for the end of the
-                // capture.
+        let is_placed = !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
+            && replaced_block_state_id != block_state_id;
+        if is_placed && captured {
+            // The block entity is part of the chunk write: `placed` waits for the end of the
+            // capture.
+            if is_new_block {
                 self.block_registry
                     .create_missing_block_entity(self, position);
-            } else {
-                self.on_block_placed(
-                    position,
-                    new_block,
-                    block_state_id,
-                    replaced_block_state_id,
-                    block_moved,
-                );
             }
-        } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-            && is_new_block
+        } else if is_placed {
+            self.on_block_placed(
+                position,
+                new_block,
+                block_state_id,
+                replaced_block_state_id,
+                block_moved,
+            );
+        } else if is_new_block
             && new_block.has_block_entity()
             && self.get_block_entity(position).is_none()
             && let Some(entity) =
@@ -8466,6 +8480,9 @@ impl World {
             replaced_block_state_id,
             moved,
         );
+        if new_block == replaced_block_state_id.to_block() {
+            return;
+        }
         let new_fluid = self.get_fluid(position);
         self.block_registry.on_placed_fluid(
             self,
@@ -10344,7 +10361,7 @@ impl World {
         let type_id = block_entity.get_id()?;
         let nbt = self.block_entity_update_tag(block_entity, state)?;
         let bytes = pumpkin_nbt::Nbt::from(nbt)
-            .write_unnamed()
+            .try_write_unnamed()
             .inspect_err(|error| error!("Failed to write a block entity update: {error}"))
             .ok()?;
         Some(CBlockEntityData::new(
@@ -10518,6 +10535,18 @@ impl World {
         }
     }
 
+    /// Refresh the chunk snapshot without sending a second packet for a queued block update.
+    pub(crate) fn refresh_block_entity_nbt(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let block_pos = block_entity.get_position();
+        let chunk_pos = block_pos.chunk_position();
+        // Mod attachment writers run in the write: not under the shard guard of `loaded_chunks`.
+        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone)
+            && self.write_block_entities_to_chunk(&chunk, &[block_entity])
+        {
+            chunk.mark_dirty(true);
+        }
+    }
+
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
@@ -10526,12 +10555,7 @@ impl World {
         if let Some(packet) = self.block_entity_data_packet(block_entity, state.id) {
             self.broadcast_to_chunk(chunk_pos, &packet);
         }
-        // Mod attachment writers run in the write: not under the shard guard of `loaded_chunks`.
-        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone)
-            && self.write_block_entities_to_chunk(&chunk, &[block_entity])
-        {
-            chunk.mark_dirty(true);
-        }
+        self.refresh_block_entity_nbt(block_entity);
 
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))

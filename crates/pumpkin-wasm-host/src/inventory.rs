@@ -151,7 +151,14 @@ fn provider_remove_item(
     slot: usize,
 ) -> Option<pumpkin_data::item_stack::ItemStack> {
     let removed = match provider {
-        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.remove_stack(slot),
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+            let removed = inv.remove_stack(slot);
+            if !removed.is_empty() {
+                // Shelves do not mark themselves here, like vanilla `removeItemNoUpdate`.
+                inv.mark_dirty();
+            }
+            removed
+        }
         InventoryProvider::PlayerMain(player) => {
             if slot >= 36 {
                 return None;
@@ -176,7 +183,10 @@ fn provider_remove_item(
 
 fn provider_clear(provider: &InventoryProvider) {
     match provider {
-        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.clear(),
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+            inv.clear();
+            inv.mark_dirty();
+        }
         InventoryProvider::PlayerMain(player) => {
             for slot in 0..36 {
                 player

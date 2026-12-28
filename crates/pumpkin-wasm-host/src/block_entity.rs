@@ -323,9 +323,14 @@ impl HostContainerBlockEntity for PluginHostState {
         slot: u32,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let inventory = self.get(&res)?.inventory.clone();
-        // A jukebox fires the game event of the stop here.
+        // A jukebox fires the game event of the stop here, and a shelf the one of its change.
         let removed = pumpkin_core::plugin::guest_call::native_handlers_only(|| {
-            inventory.remove_stack(slot as usize)
+            let removed = inventory.remove_stack(slot as usize);
+            if !removed.is_empty() {
+                // Shelves do not mark themselves here, like vanilla `removeItemNoUpdate`.
+                inventory.mark_dirty();
+            }
+            removed
         });
         if removed.is_empty() {
             Ok(None)
@@ -337,12 +342,16 @@ impl HostContainerBlockEntity for PluginHostState {
     fn clear(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<()> {
         let container = self.get(&res)?.clone();
         // A jukebox fires the game event of the stop here, so its clear defers, in order with the
-        // other deferred jukebox calls. The clear of another container fires nothing and runs now,
-        // in order with `set-stack` and `remove-stack`.
+        // other deferred jukebox calls. The clear of another container runs now, in order with
+        // `set-stack` and `remove-stack`.
         if is_jukebox(&container) {
             return self.defer("container clear", move || container.inventory.clear());
         }
-        container.inventory.clear();
+        pumpkin_core::plugin::guest_call::native_handlers_only(|| {
+            container.inventory.clear();
+            // A shelf fires its game event here.
+            container.inventory.mark_dirty();
+        });
         Ok(())
     }
 

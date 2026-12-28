@@ -68,6 +68,19 @@ impl Player {
         changed
     }
 
+    /// The main inventory, locked for a swap with a container in one step. `None` for a player that
+    /// left: its save has the slots. The holder must not use the inventory or fire events.
+    pub(crate) fn lock_live_main_inventory(
+        &self,
+    ) -> Option<RwLockWriteGuard<'_, [ItemStack; PlayerInventory::MAIN_SIZE]>> {
+        let main = self
+            .inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!self.action_gate.has_left()).then_some(main)
+    }
+
     /// Puts `after` in a slot that still holds `before`.
     pub(crate) fn replace_slot(&self, slot: usize, before: &ItemStack, after: ItemStack) -> bool {
         self.update_slot(slot, |current| {

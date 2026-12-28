@@ -234,7 +234,7 @@ impl BlockBehaviour for CommandBlock {
         {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_nbt(&mut nbt);
-            match pumpkin_nbt::Nbt::from(nbt).write_unnamed() {
+            match pumpkin_nbt::Nbt::from(nbt).try_write_unnamed() {
                 Ok(bytes) => {
                     client.try_send_packet(&CBlockEntityData::new(
                         *args.position,

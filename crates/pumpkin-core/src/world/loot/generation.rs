@@ -226,13 +226,13 @@ pub(super) fn generate(
     seed: i64,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
-    generate_with_rng(table, &mut super::random_source(seed), params)
+    generate_with_random(table, &mut super::random_source(seed), params)
 }
 
 /// The roll of `generate` with a random source that the caller keeps.
-pub(super) fn generate_with_rng(
+pub(super) fn generate_with_random(
     table: Table<'_>,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
     params: &LootContextParameters<'_>,
 ) -> Vec<ItemStack> {
     let has_silk_touch = params
@@ -277,9 +277,9 @@ pub(super) fn generate_with_rng(
     result
 }
 
-struct Generator<'a, 'b> {
+struct Generator<'a, 'b, R> {
     params: &'a LootContextParameters<'b>,
-    rng: &'a mut RandomGenerator,
+    rng: &'a mut R,
     visited: HashSet<*const ()>,
     has_silk_touch: bool,
     has_shears: bool,
@@ -294,7 +294,7 @@ fn chain<'a>(functions: Functions<'a>, outer: &[Functions<'a>]) -> Vec<Functions
     chain
 }
 
-impl Generator<'_, '_> {
+impl<R: RandomImpl> Generator<'_, '_, R> {
     fn test(&mut self, condition: Condition<'_>) -> bool {
         match condition {
             Condition::Static(condition) => check_condition(

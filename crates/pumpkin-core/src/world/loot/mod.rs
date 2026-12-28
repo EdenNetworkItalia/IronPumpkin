@@ -255,7 +255,7 @@ fn check_dynamic_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         DynamicLootCondition::None => true,
@@ -357,7 +357,7 @@ fn check_condition(
     has_silk_touch: bool,
     has_shears: bool,
     params: &LootContextParameters,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> bool {
     match cond {
         LootCondition::None => true,
@@ -474,7 +474,7 @@ fn apply_bonus_formula(
     base_count: i32,
     bonus: LootBonusFormula,
     fortune_level: i32,
-    rng: &mut RandomGenerator,
+    rng: &mut impl RandomImpl,
 ) -> i32 {
     match bonus {
         LootBonusFormula::OreDrops => {
@@ -719,7 +719,7 @@ pub fn generate_loot_from_handle_with_rng(
     if let Some(modifiers) = modifiers::active(params) {
         return modifiers::generate_with_rng(handle, random, params, &modifiers);
     }
-    generation::generate_with_rng(handle.into(), random.rng(), params)
+    generation::generate_with_random(handle.into(), random.rng(), params)
 }
 
 /// Vanilla `RandomSource.create(seed)`: the legacy random source of an explicit seed. The loot
@@ -925,7 +925,7 @@ pub fn fill_chest_inventory(
     seed: i64,
 ) {
     let mut rng = random_source(seed);
-    let items_to_place = generation::generate_with_rng(
+    let items_to_place = generation::generate_with_random(
         generation::Table::Static(table),
         &mut rng,
         &LootContextParameters::default(),

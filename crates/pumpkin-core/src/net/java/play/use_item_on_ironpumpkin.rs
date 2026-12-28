@@ -51,15 +51,15 @@ impl JavaClient {
         if !(manager.has_handlers::<BlockPlaceEvent>()
             || manager.has_handlers::<BlockMultiPlaceEvent>())
         {
-            return server
-                .item_registry
-                .use_on_block(item, player, position, face, cursor_pos, block, server);
+            return server.item_registry.use_on_block_with_hand(
+                item, player, position, face, cursor_pos, block, server, hand,
+            );
         }
 
         let capture = BlockCapture::start();
-        let result = server
-            .item_registry
-            .use_on_block(item, player, position, face, cursor_pos, block, server);
+        let result = server.item_registry.use_on_block_with_hand(
+            item, player, position, face, cursor_pos, block, server, hand,
+        );
         let snapshots = capture.finish();
         if !result.consumes_action() || snapshots.is_empty() {
             return result;

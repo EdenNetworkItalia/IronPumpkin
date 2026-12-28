@@ -71,9 +71,18 @@ pub fn read_slot_list(
     mut put: impl FnMut(u8, ItemStack) -> bool,
 ) -> Unread<Vec<NbtTag>> {
     let mut unread = Unread::<Vec<NbtTag>>::new();
+    let has_slot_0 = list.iter().any(|tag| {
+        tag.extract_compound()
+            .and_then(|record| record.get_numeric_int("Slot"))
+            == Some(0)
+    });
+    let mut took_slot_0 = false;
     for tag in list {
         let is_read = tag.extract_compound().is_some_and(|record| {
             let slot = match record.get("Slot") {
+                // `ItemStackWithSlot.CODEC` reads a missing number as 0. A second item for that
+                // slot stays in the save.
+                None => (!has_slot_0 && !std::mem::replace(&mut took_slot_0, true)).then_some(0),
                 Some(NbtTag::Byte(slot)) => Some(slot.cast_unsigned()),
                 tag => tag
                     .and_then(NbtTag::as_numeric_int)

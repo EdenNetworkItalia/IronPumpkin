@@ -1362,6 +1362,16 @@ impl Player {
         self.try_send_client_packet(&CTabList::new(header, footer));
     }
 
+    pub(crate) fn apply_use_cooldown(&self, stack: &ItemStack) {
+        if let Some(cooldown) = stack.get_use_cooldown() {
+            let group = cooldown
+                .cooldown_group
+                .clone()
+                .unwrap_or_else(|| stack.item.registry_key.to_string());
+            self.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+        }
+    }
+
     pub fn start_cooldown(&self, group: String, duration: i32) {
         let mut cooldowns = self
             .item_cooldowns
@@ -2494,7 +2504,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true)
+        self.damage_item_stack_internal(stack, amount, true, None)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2523,7 +2533,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false)
+        self.damage_item_stack_internal(stack, amount, false, None)
     }
 
     fn damage_item_stack_internal(
@@ -2531,6 +2541,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
+        inventory_slot: Option<(usize, &ItemStack)>,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2556,7 +2567,11 @@ impl Player {
                     amount,
                 );
             event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
+            if event.cancelled
+                || inventory_slot.is_some_and(|(index, original)| {
+                    !self.inventory.get_slot(index).are_equal(original)
+                })
+            {
                 return DamageResult::Untouched;
             }
             event.damage
@@ -2581,6 +2596,12 @@ impl Player {
                     vehicle_type,
                 },
             );
+            // Vanilla applies damage after the criterion and before the break callback.
+            if let Some((index, original)) = inventory_slot
+                && !self.replace_slot(index, original, stack.clone())
+            {
+                return DamageResult::Untouched;
+            }
         }
         if result == DamageResult::Broken
             && let Some((server, player)) = player_context
@@ -2606,8 +2627,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let before = self.inventory.get_slot(slot_index);
-        let mut stack = before.clone();
+        let original = self.inventory.get_slot(slot_index);
+        let mut stack = original.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2615,14 +2636,13 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Id(s) => Some(s),
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
-        let result = self.damage_item_stack(&mut stack, amount);
-        let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
-
-        if let Some((result, updated_stack)) = updated {
-            // The player can have moved the item during the damage event.
-            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
-                return false;
-            }
+        let result = self.damage_item_stack_internal(
+            &mut stack,
+            amount,
+            true,
+            Some((slot_index, &original)),
+        );
+        if result != DamageResult::Untouched {
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -2643,6 +2663,7 @@ impl Player {
                 );
             }
 
+            let updated_stack = self.inventory.get_slot(slot_index);
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
                 &ItemStackSerializer::from(updated_stack),
@@ -7557,6 +7578,7 @@ impl Player {
         // Stop elytra flight and reset sneaking when switching to spectator mode
         if gamemode == GameMode::Spectator {
             self.release_shoulders();
+            self.living_entity.clear_active_hand();
             let entity = self.get_entity();
             if let Some(vehicle) = entity.get_vehicle() {
                 vehicle.get_entity().remove_passenger(entity.entity_id);

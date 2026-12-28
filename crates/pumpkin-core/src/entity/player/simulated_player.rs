@@ -200,14 +200,18 @@ impl SimulatedPlayer {
         Ok(())
     }
 
-    pub fn use_block(&self, position: &BlockPos, hand: Hand) -> SimulatedPlayerResult<()> {
+    pub fn use_block_face(
+        &self,
+        position: &BlockPos,
+        face: BlockDirection,
+        hand: Hand,
+    ) -> SimulatedPlayerResult<()> {
         let world = self.player.world();
         let server = self
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
-        let face = BlockDirection::North;
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,
@@ -247,7 +251,7 @@ impl SimulatedPlayer {
         } else if held.is_empty() || !in_world() {
             false
         } else {
-            let item_result = server.item_registry.use_on_block(
+            let item_result = server.item_registry.use_on_block_with_hand(
                 &mut held,
                 &self.player,
                 *position,
@@ -255,6 +259,7 @@ impl SimulatedPlayer {
                 cursor_pos,
                 block,
                 &server,
+                hand,
             );
             if in_world()
                 && !held.is_empty()

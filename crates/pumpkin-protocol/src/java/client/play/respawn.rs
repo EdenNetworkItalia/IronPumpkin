@@ -77,8 +77,7 @@ impl ClientPacket for CRespawn {
                     version.version(),
                     self.player_spawn_info.dimension.minecraft_name,
                 );
-                pumpkin_nbt::Nbt::new(String::new(), dim_type_compound)
-                    .write_to_writer(&mut write)?;
+                pumpkin_nbt::Nbt::from(dim_type_compound).write_to_writer(&mut write)?;
             } else {
                 write.write_string(self.player_spawn_info.dimension.minecraft_name)?;
             }

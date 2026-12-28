@@ -185,7 +185,7 @@ impl World {
             if !snapshot
                 .flags
                 .contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
-                && Block::from_state_id(snapshot.state) != new_block
+                && snapshot.state != current
             {
                 self.on_block_placed(
                     &snapshot.pos,

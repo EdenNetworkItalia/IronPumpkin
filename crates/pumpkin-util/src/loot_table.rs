@@ -491,6 +491,7 @@ impl From<LootPool> for DynamicLootPool {
 
 #[derive(Clone, Debug, Default)]
 pub struct DynamicLootTable {
+    pub random_sequence: Option<crate::identifier::Identifier>,
     pub pools: Vec<DynamicLootPool>,
     pub functions: Vec<DynamicLootFunction>,
     /// The `random_sequence` of the table file: the id of the server random sequence that a roll
@@ -501,6 +502,7 @@ pub struct DynamicLootTable {
 impl From<&LootTable> for DynamicLootTable {
     fn from(table: &LootTable) -> Self {
         Self {
+            random_sequence: None,
             pools: table
                 .pools
                 .iter()
