@@ -50,8 +50,13 @@ use ironpumpkin_mods::{
         world::entity_tracker::TrackedEntity,
     },
     pumpkin_data::{
-        attributes::Attributes, data_component_impl::EquipmentSlot, dynamic::ContentIds,
-        entity::EntityType, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+        attributes::Attributes,
+        data_component_impl::EquipmentSlot,
+        dynamic::ContentIds,
+        entity::{EntityStatus, EntityType},
+        item::Item,
+        item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
     },
     pumpkin_util::math::vector3::Vector3,
     register_mod,
@@ -60,9 +65,9 @@ use pumpkin_protocol::{
     ConnectionState, ServerPacket,
     java::{
         client::play::{
-            CBundleDelimiter, CCustomPayload, CEntityPositionSync, CKeepAlive, CRemoveEntities,
-            CSetEquipment, CSetPassengers, CSpawnEntity, CStartConfiguration, CUpdateAttributes,
-            CUpdateEntityPosRot, CUpdateEntityRot,
+            CBundleDelimiter, CCustomPayload, CEntityPositionSync, CEntityStatus, CKeepAlive,
+            CRemoveEntities, CSetEquipment, CSetPassengers, CSpawnEntity, CStartConfiguration,
+            CUpdateAttributes, CUpdateEntityPosRot, CUpdateEntityRot,
         },
         packet_decoder::TCPNetworkDecoder,
     },
@@ -515,6 +520,53 @@ fn a_change_that_is_undone_before_the_next_diff_reaches_the_viewer() {
     }
     let id = golem.get_entity().entity_id;
     assert_eq!(last_head_count(&packets(&viewer, peer), id), Some(1));
+}
+
+/// The hands swap between two diffs, and a viewer comes in between. The diff sends the swap as a
+/// status, so the client swaps the hands that the pairing gave it. The hands follow once.
+#[test]
+fn a_hand_swap_between_the_pairing_and_the_diff_reaches_the_viewer() {
+    let _serial = support::serial();
+    let (viewer, peer) = viewer("SwapViewer", NegotiatedState::default());
+    let (golem, tracked) = world_golem();
+    let set_hands = |main, off| {
+        let mut equipment = golem.living.entity_equipment.lock().unwrap();
+        for (slot, count) in [
+            (EquipmentSlot::MAIN_HAND, main),
+            (EquipmentSlot::OFF_HAND, off),
+        ] {
+            let stack = ItemStack::new(count, &Item::STICK);
+            equipment.equipment.insert(slot, stack);
+        }
+    };
+    set_hands(1, 2);
+    golem.living.detect_equipment_updates(golem.as_ref());
+    set_hands(2, 1);
+    tracked.add_pairing(&viewer);
+    for _ in 0..4 {
+        golem.living.detect_equipment_updates(golem.as_ref());
+        tracked.send_changes(&support::world());
+    }
+
+    let (mut hands, mut swaps, mut sent) = ([0; 2], 0, 0);
+    for packet in packets(&viewer, peer) {
+        if let Some(equipment) = packet.read::<CSetEquipment>() {
+            sent += 1;
+            for (slot, stack) in &equipment.equipment {
+                if *slot == EquipmentSlot::MAIN_HAND.discriminant() {
+                    hands[0] = stack.0.item_count;
+                } else if *slot == EquipmentSlot::OFF_HAND.discriminant() {
+                    hands[1] = stack.0.item_count;
+                }
+            }
+        } else if packet.is::<CEntityStatus>()
+            && packet.payload.last() == Some(&(EntityStatus::SwapHands as u8))
+        {
+            swaps += 1;
+            hands.swap(0, 1);
+        }
+    }
+    assert_eq!((hands, swaps, sent), ([2, 1], 1, 2));
 }
 
 /// A guest call defers the bundle, and the tick sends a change before it.
