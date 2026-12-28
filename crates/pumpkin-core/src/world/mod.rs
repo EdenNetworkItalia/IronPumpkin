@@ -6130,6 +6130,14 @@ impl World {
         }
 
         let mut flags = flags;
+        let heart = if broken_block == &Block::CREAKING_HEART {
+            match self.get_block_entity_if_chunk_loaded(position) {
+                BlockEntityLookup::Loaded(heart) => heart,
+                BlockEntityLookup::Unloaded => return None,
+            }
+        } else {
+            None
+        };
         let state_id = broken_block_state.id;
         let event_experience = self.fire_block_break_event(
             position,
