@@ -310,6 +310,16 @@ pub(crate) fn death_message_audience(
     players
 }
 
+/// The experience that a death drops, after `PlayerDeathEvent` for a player.
+enum DeathExperience {
+    /// A cancel, or a leave that kept the player whole.
+    Nothing,
+    /// The reward of the entity.
+    Reward,
+    /// The `dropped_exp` that a handler set.
+    Set(u32),
+}
+
 impl LivingEntity {
     pub(crate) const DEFAULT_OFF_GROUND_SPEED: f64 = 0.02;
     pub(crate) const FRICTION_SPEED_THRESHOLD: f64 = 0.6;
@@ -3762,30 +3772,39 @@ impl LivingEntity {
                 });
             }
 
-            let award_experience = || {
-                if perished
+            // `LivingEntity.dropExperience`
+            let gives_experience = || {
+                perished
                     && !is_spectator
                     && has_player_kill
                     && world.level_info.load().game_rules.mob_drops
                     && dyn_self.should_drop_experience()
-                    // Takes the experience before the orbs appear. Under a `FireDeferral` the death
-                    // event reaches a sculk catalyst only later, and it must find none then.
-                    && self.consume_experience()
-                {
-                    let amount = dyn_self.get_experience_reward(killer);
-                    let amount = crate::plugin::living_events::experience_drop(
-                        self,
-                        || crate::plugin::living_events::attacking_player(self, killer),
-                        amount,
-                    );
-                    if amount > 0 {
-                        ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
-                    }
+            };
+            let reward = || {
+                if gives_experience() {
+                    dyn_self.get_experience_reward(killer)
+                } else {
+                    0
                 }
             };
-            // A player that leaves can keep its items, see `Player::handle_killed`.
-            if !is_player {
-                award_experience();
+            let award_experience = |amount: u32| {
+                // Takes the experience before the orbs appear. Under a `FireDeferral` the death event
+                // reaches a sculk catalyst only later, and it must find none then.
+                if !self.consume_experience() {
+                    return;
+                }
+                let amount = crate::plugin::living_events::experience_drop(
+                    self,
+                    || crate::plugin::living_events::attacking_player(self, killer),
+                    amount,
+                );
+                if amount > 0 {
+                    ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
+                }
+            };
+            // A player drops after `PlayerDeathEvent`, see `broadcast_death_message`.
+            if !is_player && gives_experience() {
+                award_experience(dyn_self.get_experience_reward(killer));
             }
 
             // Players drop every inventory slot in `Player::handle_killed`.
@@ -3831,8 +3850,12 @@ impl LivingEntity {
             self.entity.pose.store(EntityPose::Dying);
 
             // Broadcast death message if it's a player and the gamerule is enabled
-            if self.broadcast_death_message(&*dyn_self, damage_type, source, cause) && is_player {
-                award_experience();
+            match self.broadcast_death_message(&*dyn_self, damage_type, source, cause, &reward) {
+                DeathExperience::Set(amount) if is_player => award_experience(amount),
+                DeathExperience::Reward if is_player && gives_experience() => {
+                    award_experience(dyn_self.get_experience_reward(killer));
+                }
+                _ => {}
             }
 
             self.trigger_on_death_mob_effects(damage_type);
@@ -3930,15 +3953,17 @@ impl LivingEntity {
         }
     }
 
-    /// Returns `false` when a player drops no experience: after a cancel of `PlayerDeathEvent`,
-    /// and when it left during its death and kept its items.
+    /// Returns the experience that a player drops. A mob drops its own before this call. `reward`
+    /// is the experience that the death gives without a handler.
     fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-    ) -> bool {
+        reward: &dyn Fn() -> u32,
+    ) -> DeathExperience {
+        let mut experience = DeathExperience::Reward;
         let world = self.entity.world.load();
         let show_death_messages = { world.level_info.load().game_rules.show_death_messages };
         if self.entity.entity_type == &EntityType::PLAYER {
@@ -3948,6 +3973,11 @@ impl LivingEntity {
                 // The respawn after a cancelled death follows the game rule.
                 player.death_keeps_inventory.store(None);
                 let mut keep_inventory = world.level_info.load().game_rules.keep_inventory;
+                let initial = if keep_inventory {
+                    0
+                } else {
+                    i32::try_from(reward()).unwrap_or(i32::MAX)
+                };
                 if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
                     && let Some(server) = world.server.upgrade()
                     && let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
@@ -3955,17 +3985,22 @@ impl LivingEntity {
                             crate::plugin::api::events::entity::entity_death::PlayerDeathEvent::new(
                                 player_arc,
                                 final_death_message.clone(),
-                                0,
+                                initial,
                             );
                         event.keep_inventory = keep_inventory;
                         event
                     })
                 {
                     if event.cancelled {
-                        return false;
+                        return DeathExperience::Nothing;
                     }
                     final_death_message = event.death_message;
                     keep_inventory = event.keep_inventory;
+                    // A player that keeps its levels drops none, so no experience exists twice.
+                    if event.dropped_exp != initial && !keep_inventory && !player.is_spectator() {
+                        experience =
+                            DeathExperience::Set(u32::try_from(event.dropped_exp).unwrap_or(0));
+                    }
                 }
 
                 let has_died =
@@ -3979,7 +4014,7 @@ impl LivingEntity {
                         )
                     });
                 if !has_died {
-                    return false;
+                    return DeathExperience::Nothing;
                 }
             }
 
@@ -3991,7 +4026,7 @@ impl LivingEntity {
                     player.send_system_message(&final_death_message);
                 }
             }
-            return true;
+            return experience;
         }
 
         if show_death_messages
@@ -4017,7 +4052,7 @@ impl LivingEntity {
                 death_message.to_pretty_console()
             );
         }
-        true
+        experience
     }
 
     fn update_death_stats(

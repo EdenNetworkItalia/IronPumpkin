@@ -33,10 +33,17 @@ pub struct PlayerDeathEvent {
     /// The death message to be broadcasted.
     pub death_message: TextComponent,
 
-    /// The amount of experience dropped by the player.
+    /// The experience that the player drops. It starts with what this death drops without a
+    /// handler: 0 when the player keeps its inventory or is a spectator, when no player hit it
+    /// lately, or when `mob_drops` is off.
+    ///
+    /// The player drops the value that all handlers leave. `LivingExperienceDropEvent` follows with
+    /// that value. A value equal to the start value counts as not set: the drop then follows the
+    /// levels and `keep_inventory` after the handlers. A player that keeps its inventory drops
+    /// none, so no experience exists twice.
     pub dropped_exp: i32,
 
-    /// Whether the player keeps their inventory upon death.
+    /// Whether the player keeps their inventory upon death. It starts as the game rule.
     pub keep_inventory: bool,
 }
 

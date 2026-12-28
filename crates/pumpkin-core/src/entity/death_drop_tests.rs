@@ -22,7 +22,10 @@ use crate::entity::{
 };
 use crate::plugin::{
     BoxFuture, Cancellable, EventPriority, EventRwHandler, Payload,
-    api::events::{entity::entity_death::PlayerDeathEvent, living::LivingDropsEvent},
+    api::events::{
+        entity::entity_death::PlayerDeathEvent,
+        living::{LivingDropsEvent, LivingExperienceDropEvent},
+    },
 };
 use crate::server::Server;
 use crate::world::World;
@@ -117,6 +120,16 @@ impl Scene {
             .iter()
             .filter(|entity| entity.cast_any().is::<ExperienceOrbEntity>())
             .count()
+    }
+
+    fn dropped_experience(&self) -> u32 {
+        self.world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+            .map(ExperienceOrbEntity::experience_amount)
+            .sum()
     }
 
     async fn respawn(&self, player: &Arc<Player>) {
@@ -306,6 +319,100 @@ async fn the_death_event_decides_what_the_player_keeps() -> TestResult {
     Ok(())
 }
 
+/// The orbs have the `dropped_exp` that the event has after all handlers. A value that no handler
+/// changed follows the player and `keep_inventory` after the handlers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_death_event_decides_the_dropped_experience() -> TestResult {
+    type Handle = fn(&mut PlayerDeathEvent);
+    let cases: [(&str, bool, &[Handle], u32); 7] = [
+        ("unchanged", false, &[|_| {}], 70),
+        ("set", false, &[|event| event.dropped_exp = 33], 33),
+        (
+            "two handlers",
+            false,
+            &[
+                |event| event.dropped_exp += 5,
+                |event| event.dropped_exp += 7,
+            ],
+            82,
+        ),
+        ("none", false, &[|event| event.dropped_exp = 0], 0),
+        ("negative", false, &[|event| event.dropped_exp = -5], 0),
+        (
+            "rule dropped",
+            true,
+            &[|event| event.keep_inventory = false],
+            70,
+        ),
+        (
+            "levels taken",
+            false,
+            &[|event| event.player.set_experience(0, 0.0, 0)],
+            0,
+        ),
+    ];
+    for (case, rule, handlers, expected) in cases {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.keep_inventory = rule);
+        let initial = Arc::new(Mutex::new(Vec::new()));
+        let sink = initial.clone();
+        scene.on::<PlayerDeathEvent>(move |event| sink.lock().unwrap().push(event.dropped_exp));
+        for handler in handlers {
+            scene.on::<PlayerDeathEvent>(*handler);
+        }
+        let drop_events = Arc::new(Mutex::new(Vec::new()));
+        let sink = drop_events.clone();
+        scene.on::<LivingExperienceDropEvent>(move |event| {
+            sink.lock().unwrap().push(event.dropped_experience);
+        });
+        let (player, _peer) = scene.player("Rewarded")?;
+        equip(&player);
+
+        player.kill();
+
+        let before = if rule { 0 } else { 70 };
+        assert_eq!(*initial.lock().unwrap(), [before], "{case}");
+        let amount = i32::try_from(expected)?;
+        assert_eq!(*drop_events.lock().unwrap(), [amount], "{case}");
+        assert_eq!(scene.dropped_experience(), expected, "{case}");
+        scene.respawn(&player).await;
+        assert_eq!(levels(&player), 0, "{case}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A player that keeps its levels drops no experience, whatever `dropped_exp` says, so no
+/// experience exists twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_that_keeps_its_levels_drops_no_experience() -> TestResult {
+    for (case, rule, spectator) in [
+        ("game rule", true, false),
+        ("handler", false, false),
+        ("spectator", false, true),
+    ] {
+        let scene = scene().await?;
+        scene.game_rules(|data| data.game_rules.keep_inventory = rule);
+        scene.on::<PlayerDeathEvent>(move |event| {
+            event.keep_inventory |= !spectator;
+            event.dropped_exp = 33;
+        });
+        let (player, _peer) = scene.player("Keeper")?;
+        equip(&player);
+        if spectator {
+            player.gamemode.store(GameMode::Spectator);
+        }
+
+        player.kill();
+
+        assert_eq!(scene.dropped_experience(), 0, "{case}");
+        scene.respawn(&player).await;
+        assert_eq!(levels(&player), 10, "{case}");
+        scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
 /// A dead player leaves and joins again: the respawn still follows the decision of its death.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dead_player_that_joins_again_respawns_with_what_its_death_kept() -> TestResult {
@@ -358,7 +465,10 @@ async fn a_living_player_reads_no_death_decision() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_death_event_drops_nothing() -> TestResult {
     let scene = scene().await?;
-    scene.on::<PlayerDeathEvent>(|event| event.set_cancelled(true));
+    scene.on::<PlayerDeathEvent>(|event| {
+        event.dropped_exp = 33;
+        event.set_cancelled(true);
+    });
     let (player, _peer) = scene.player("Saved")?;
     equip(&player);
 
