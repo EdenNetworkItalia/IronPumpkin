@@ -585,14 +585,8 @@ impl Server {
             });
         }
 
-        if server.advanced_config.networking.bedrock.online_mode
-            && server
-                .advanced_config
-                .networking
-                .bedrock
-                .authentication
-                .enabled
-        {
+        let bedrock = &server.advanced_config.networking.bedrock;
+        if bedrock.enabled && bedrock.online_mode && bedrock.authentication.enabled {
             let server_clone = server.clone();
             server.spawn_task(async move {
                 let auth = server_clone
@@ -2678,6 +2672,32 @@ mod tests {
         server.remove_player(&player);
         drop(player);
         assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    /// The request runs on its own task: aws-lc aborts the process without a message when a task
+    /// takes its first random bytes while the process exits.
+    #[tokio::test]
+    async fn a_server_without_bedrock_requests_no_bedrock_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::server_with;
+
+        // It never answers, so a request stays pending.
+        let keys = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", keys.local_addr()?);
+        let folder = tempfile::tempdir()?;
+        let server = server_with(&folder, |config| {
+            let bedrock = &mut config.networking.bedrock;
+            bedrock.enabled = false;
+            bedrock.online_mode = true;
+            bedrock.authentication.enabled = true;
+            bedrock.authentication.url = Some(url);
+        })
+        .await?;
+        assert!(server.tasks.is_empty());
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
         }
