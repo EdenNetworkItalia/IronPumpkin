@@ -334,25 +334,23 @@ fn a_death_during_a_click_drops_each_item_once() {
     );
 }
 
-/// Ends the connection of the player from another thread and waits for the save, as when a plugin
-/// blocks the tick: the save does not wait for the end of the tick then.
+/// Ends the connection of the player from another thread and waits for it, as when a plugin blocks
+/// the tick: the leave does not wait for the end of the tick then.
 fn leave(player: &Arc<Player>) {
     let leaving = player.clone();
     std::thread::spawn(move || {
         support::RUNTIME.block_on(async {
             leaving.remove(true).await;
-            support::server()
-                .player_data_storage
-                .handle_player_leave(&leaving)
-                .await
-                .unwrap();
+            let server = support::server();
+            let storage = &server.player_data_storage;
+            storage.handle_player_leave(server, &leaving).unwrap();
         });
     })
     .join()
     .unwrap();
 }
 
-/// The number of `item` in the inventory of the player file.
+/// The number of `item` in the inventory of the saved player.
 fn saved(player: &Player, item: &Item) -> u32 {
     let data = support::server()
         .player_data_storage

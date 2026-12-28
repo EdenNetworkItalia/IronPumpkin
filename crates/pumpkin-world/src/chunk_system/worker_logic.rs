@@ -462,9 +462,10 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
     lock.1.notify_waiters();
 }
 
-/// How often the writer checks for region files with chunks waiting to be written.
+/// How often the thread checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Makes chunks of an unfinished generation ready for the next save.
 pub async fn io_write_work(
     mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
     level: Arc<Level>,
@@ -472,7 +473,7 @@ pub async fn io_write_work(
 ) {
     let mut last_flush = Instant::now();
     loop {
-        // Don't check cancel_token here (keep saving chunks)
+        // Don't check cancel_token here (the last chunks still come)
         let received = tokio::time::timeout(REGION_FLUSH_INTERVAL, recv.recv()).await;
         if last_flush.elapsed() >= REGION_FLUSH_INTERVAL {
             level.flush_due_regions().await;
@@ -505,19 +506,11 @@ pub async fn io_write_work(
             vec
         })
         .await;
-        let upgrade_failed = match upgrade_result {
-            Ok(vec) => {
-                if let Err(e) = level.save_terrain(vec).await {
-                    error!("Failed to save chunks: {:?}", e);
-                }
-                false
-            }
-            Err(_) => true,
-        };
+        let parked = upgrade_result.map(|chunks| level.park_generated(chunks));
 
         release_chunk_writes(&lock, positions);
 
-        if upgrade_failed {
+        if parked.is_err() {
             error!("Failed to upgrade chunks for saving");
             break;
         }

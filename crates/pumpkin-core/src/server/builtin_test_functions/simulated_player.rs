@@ -30,16 +30,7 @@ pub(super) async fn test_simulated_player_is_ephemeral(
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
     let uuid = player.gameprofile.id;
 
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await
-        .map_err(|error| GameTestError::World(error.to_string()))?;
-    server
-        .advancement_manager
-        .save_player(&player)
-        .await
-        .map_err(|error| GameTestError::World(error.to_string()))?;
+    // The disconnect keeps its state for the next save.
     simulated_player.disconnect().await?;
 
     let cached = server

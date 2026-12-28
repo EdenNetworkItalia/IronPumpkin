@@ -34,10 +34,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Runs the tick that starts an autosave. `false`: it did not return in ten seconds.
 async fn autosave_tick(world: &Arc<World>) -> (bool, tokio::task::JoinHandle<()>) {
-    let world = world.clone();
+    let server = world.server.upgrade().unwrap();
     let mut tick = tokio::task::spawn_blocking(move || {
-        world.level_time.lock().unwrap().world_age = world.level.autosave_ticks as i64 - 1;
-        world.tick_environment();
+        server.autosave_at_next_tick();
+        server.tick_saves();
     });
     let returned = tokio::time::timeout(Duration::from_secs(10), &mut tick)
         .await
@@ -455,6 +455,82 @@ async fn the_game_time_is_saved() -> TestResult {
     Ok(())
 }
 
+/// The timers and the game time are one snapshot: with an older game time, a timer fires late after
+/// a crash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_timer_fires_on_time_after_a_crash() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let set_time = |time| world.level_time.lock().unwrap().world_age = time;
+    set_time(1000);
+    server.save_all().await?;
+    run(&server, "schedule function mymod:soon 100t");
+    set_time(1040);
+    server.run_autosave().await;
+    set_time(1090);
+
+    let (_image, after, vault) = super::ride_save_tests::after_a_crash(&folder).await?;
+    let start = vault.get_world_age();
+    let ticks = tokio::task::spawn_blocking({
+        let after = after.clone();
+        move || {
+            let _runtime = after.runtime.enter();
+            (0..200)
+                .take_while(|_| {
+                    let waits = !after.scheduled_functions.get_event_ids().is_empty();
+                    if waits {
+                        after.tick();
+                    }
+                    waits
+                })
+                .count()
+        }
+    })
+    .await?;
+    let fired = vault.get_world_age();
+    after.shutdown().await;
+    server.shutdown().await;
+    assert_eq!((start, ticks, fired), (1040, 60, 1100));
+    Ok(())
+}
+
+/// A panic in the write of a file is an error of this file. It keeps its old content, the other
+/// files and the later saves are written, and `/save-all` reports it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_in_the_write_of_a_file_stops_no_other_file() -> TestResult {
+    use crate::server::saved_data::BREAKS;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let scoreboard = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    let timers = data_file(folder.path(), "minecraft", "scheduled_events.dat");
+    run(&server, "scoreboard objectives add first dummy");
+    server.save_all().await?;
+    let old = std::fs::read(&scoreboard)?;
+
+    *BREAKS.lock().unwrap() = Some(scoreboard.clone());
+    run(&server, "scoreboard objectives add second dummy");
+    run(&server, "schedule function mymod:soon 100t");
+    server.run_autosave().await;
+    let kept = std::fs::read(&scoreboard)?;
+    let events = list(&read_data(&timers)?, "events").len();
+    let failed = server.save_all().await;
+    *BREAKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    let later = server.save_all().await;
+    let objectives = list(&read_data(&scoreboard)?, "Objectives").len();
+    server.shutdown().await;
+    assert_eq!(kept, old);
+    assert_eq!(events, 1);
+    let error = failed.err().ok_or("the save reported no error")?;
+    assert!(error.contains("scoreboard.dat"), "{error}");
+    later?;
+    assert_eq!(objectives, 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn scheduled_functions_are_saved() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -628,7 +704,7 @@ async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {
     let held = server.scoreboard.lock().unwrap();
     let copy = {
         let server = server.clone();
-        std::thread::spawn(move || drop(server.queue_saved_data()))
+        std::thread::spawn(move || drop(server.copy_saved_data()))
     };
     // Time for the copy to reach the lock that this test holds.
     std::thread::sleep(Duration::from_millis(500));
@@ -671,30 +747,6 @@ async fn an_unreadable_saved_data_file_stops_the_start() -> TestResult {
     std::fs::create_dir_all(data_file(folder.path(), "mymod", "command_storage.dat"))?;
     assert!(test_support::server(&folder).await.is_err());
     Ok(())
-}
-
-#[expect(clippy::print_stdout, reason = "the measurement is the output")]
-async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
-    let mut times = [const { Vec::new() }; 2];
-    for _ in 0..15 {
-        let mut tick = |index: usize, world_age| {
-            world.level_time.lock().unwrap().world_age = world_age;
-            let start = std::time::Instant::now();
-            world.tick_environment();
-            times[index].push(start.elapsed());
-        };
-        tick(0, 0);
-        tick(1, world.level.autosave_ticks as i64 - 1);
-        world.level.wait_for_tasks().await;
-    }
-    println!("{load}:");
-    for (name, times) in ["tick without a save", "tick with the autosave"]
-        .iter()
-        .zip(&mut times)
-    {
-        times.sort_unstable();
-        println!("  {name}: median {:?}, max {:?}", times[7], times[14]);
-    }
 }
 
 /// A plain file in `<world>/data` (an old layout, a backup, `.DS_Store`) is no namespace.
@@ -750,7 +802,7 @@ async fn a_namespace_with_the_name_of_a_file_stops_nothing() -> TestResult {
     server.save_all().await?;
     run(&server, "data modify storage .:x a set value 1");
     // `.` cannot have its file while a folder is there, and the save says so.
-    assert!(server.save_saved_data().await.is_err());
+    assert!(server.save_all().await.is_err());
     let server = restart(&folder, server).await?;
     {
         let storage = server.command_storage.lock().unwrap();
@@ -1477,25 +1529,36 @@ async fn a_failed_write_is_tried_again() -> TestResult {
     let set = |mode| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode));
     run(&server, "scoreboard objectives add kills dummy");
     set(0o555)?;
-    let failed = server.save_saved_data().await;
+    let failed = server.save_all().await;
     set(0o755)?;
     assert!(failed.is_err(), "the write did not fail");
-    server.save_saved_data().await?;
+    server.save_all().await?;
     assert!(data.exists());
     server.shutdown().await;
     Ok(())
 }
 
-/// Prints the cost of the tick that starts an autosave. Run it alone:
+/// Prints the time that the tick needs to copy the saved data for a save. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
+#[expect(clippy::print_stdout, reason = "the measurement is the output")]
 async fn saved_data_autosave_cost() -> TestResult {
     const SEQUENCES: usize = 200;
     const SCORES: usize = 2000;
     const STORAGE: usize = 200;
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
+    let measure = |load: &str| {
+        let mut times = [Duration::ZERO; 15];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            drop(server.copy_saved_data());
+            *time = start.elapsed();
+        }
+        times.sort_unstable();
+        println!("{load}: median {:?}, max {:?}", times[7], times[14]);
+    };
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let seed = world.level.seed.0 as i64;
     for index in 0..SEQUENCES {
@@ -1506,7 +1569,7 @@ async fn saved_data_autosave_cost() -> TestResult {
             .unwrap()
             .get_or_create(&id, seed);
     }
-    measure_autosave_tick(&world, "sequences").await;
+    measure("sequences");
     run(&server, "scoreboard objectives add kills dummy");
     for index in 0..SCORES {
         run(
@@ -1518,7 +1581,7 @@ async fn saved_data_autosave_cost() -> TestResult {
         let command = format!("data modify storage mymod:s{index} value set value [1, 2, 3, 4]");
         run(&server, &command);
     }
-    measure_autosave_tick(&world, "sequences, scores and storage").await;
+    measure("sequences, scores and storage");
     server.shutdown().await;
     Ok(())
 }

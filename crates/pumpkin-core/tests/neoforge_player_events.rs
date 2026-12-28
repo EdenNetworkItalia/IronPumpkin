@@ -1670,17 +1670,21 @@ fn one_event_per_fire_site_logout_save_and_stop_tracking() {
         .unwrap()
         .mark_seen_by(&leaver);
 
-    // The disconnect of `lib.rs`: the world drops the player, then the server saves its data.
+    // The disconnect of `lib.rs`: the world drops the player, and the next save writes its data.
     support::RUNTIME.block_on(world.remove_player(&leaver, false));
     assert!(world.get_player_by_uuid(leaver.gameprofile.id).is_none());
+    let server = support::server();
+    let storage = &server.player_data_storage;
     support::RUNTIME
-        .block_on(
-            support::server()
-                .player_data_storage
-                .handle_player_leave(&leaver),
-        )
+        .block_on(async { storage.handle_player_leave(server, &leaver) })
         .unwrap();
+    assert_eq!(entries(&seen), [format!("stop {id}")]);
 
+    // A handler of the load needs the files of the mods, so the event fires before it.
+    let id_of_leaver = leaver.gameprofile.id;
+    assert!(storage.load_data(&id_of_leaver).unwrap().is_some());
+    support::RUNTIME.block_on(server.save_all()).unwrap();
+    support::RUNTIME.block_on(server.save_all()).unwrap();
     assert_eq!(entries(&seen), [format!("stop {id}"), "save".to_owned()]);
 }
 
@@ -1763,13 +1767,8 @@ fn one_event_per_fire_site_player_file_events() {
     });
 
     let saver = support::player("FileSaver");
-    support::RUNTIME
-        .block_on(
-            server
-                .player_data_storage
-                .extract_data_and_save_player(&saver),
-        )
-        .unwrap();
+    support::RUNTIME.block_on(server.save_all()).unwrap();
+    drop(saver);
 
     // `Server::add_player` loads the data of a joining player.
     let template = support::player("FileTemplate");

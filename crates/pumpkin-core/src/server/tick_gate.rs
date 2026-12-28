@@ -340,9 +340,11 @@ impl TickGate {
         INSIDE.set(Some(Inside::new(self, self.nested.clone())));
     }
 
-    /// Whether the holder still waits for `handler`.
-    pub(crate) fn waits_for(&self, handler: u64) -> bool {
-        lock(&self.handlers).contains_key(&handler)
+    /// Whether the holder waits for the guest call of the current thread.
+    pub(crate) fn waits_for_guest(&self) -> bool {
+        guest_call::current()
+            .and_then(|guest| guest.handler())
+            .is_some_and(|handler| lock(&self.handlers).contains_key(&handler))
     }
 
     /// A turn inside the wait `handler`. `None` when the wait ends before.
@@ -490,24 +492,6 @@ impl Server {
         }
         let _inside = block_on(self.enter_alone(Location::caller()));
         task()
-    }
-
-    /// Runs `task` while no tick runs, or as soon as `entry` gives it a turn inside a tick.
-    #[track_caller]
-    pub(crate) fn run_alone_or_in<R>(
-        &self,
-        entry: impl Future<Output = Entry>,
-        task: impl FnOnce() -> R,
-    ) -> impl Future<Output = R> {
-        let caller = Location::caller();
-        async move {
-            let _inside = tokio::select! {
-                biased;
-                entry = entry => self.inside_gate(entry, Arc::default()),
-                inside = self.enter_alone(caller) => inside,
-            };
-            task()
-        }
     }
 
     async fn enter_for_plugin(&self, caller: Caller) -> Result<InsideGate, TickWaitError> {

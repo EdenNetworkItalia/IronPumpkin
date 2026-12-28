@@ -1708,17 +1708,10 @@ impl Player {
         award
             .await
             .map_err(|e| format!("Player disconnect task failed: {e}"))?;
-        let data = server
+        server
             .player_data_storage
-            .handle_player_leave(self)
-            .await
-            .map_err(|e| format!("Failed to save player data: {e}"));
-        let advancements = server
-            .advancement_manager
-            .save_player(self)
-            .await
-            .map_err(|e| format!("Failed to save player advancements: {e}"));
-        data.and(advancements)
+            .handle_player_leave(server, self)
+            .map_err(|e| format!("Failed to keep the player data: {e}"))
     }
 
     /// Removes the [`Player`] out of the current [`World`]. `fire_event` announces the leave with
@@ -1739,7 +1732,10 @@ impl Player {
             .as_any()
             .is::<PlayerScreenHandler>()
         {
-            self.on_handled_screen_closed();
+            // A stack of the screen goes to the inventory or to the ground.
+            self.world()
+                .saves()
+                .step(|| self.on_handled_screen_closed());
         }
 
         // A creative packet changes slots under this lock, and only of a player that does not leave.
@@ -1806,19 +1802,10 @@ impl Player {
 
         let level = &world.level;
 
-        // Release tickets before retention checks so the last departing player's
-        // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
+        // The world unloads the chunks that nobody else watches.
         self.clean_up_chunk_tickets();
-
-        // Decrement the value of watched chunks
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        // Remove chunks with no watchers from the cache
-        world.queue_unload(chunks_to_clean);
+        level.mark_chunks_as_not_watched(radial_chunks);
         crate::plugin::level_events::chunk_unwatch(self, &world, cylindrical.all_chunks_within());
-        // Remove left over entries from all possiblily loaded chunks
-        // The full chunk watcher keeps the entities of raid and captured chunks (fork c46361110),
-        // so no raid retention here.
-        world.queue_unload(world.entity_chunks_to_clean());
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -6067,6 +6054,9 @@ impl Player {
             missing_respawn_block,
             ..
         } = transition;
+        if new_world.closing.load(Ordering::Acquire) {
+            return false;
+        }
         let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
@@ -6099,6 +6089,10 @@ impl Player {
                 let pitch = (requested_pitch.is_some() || event.pitch != current_pitch)
                     .then_some(event.pitch);
                 let new_world = event.new_world;
+                // The world stays in the server until the player is in its list.
+                let Some(arrival) = new_world.admit() else {
+                    return false;
+                };
 
                 // Fired before anything moves, so a cancel leaves the player where they are.
                 let Some((position, yaw, pitch)) =
@@ -6166,6 +6160,7 @@ impl Player {
                     new_list.push(player.clone());
                     new_list
                 });
+                drop(arrival);
                 new_world.update_sleeping_player_list();
                 let watched = self.watched_section.load();
                 self.unload_watched_chunks(&current_world);
@@ -7423,6 +7418,7 @@ impl Player {
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
     ) {
+        // The experience of the player goes to the ground.
         self.release_shoulders();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
@@ -9327,6 +9323,7 @@ impl Player {
         {
             return;
         }
+        // The button of a lectern gives the book.
 
         let (controller, book) = if packet.button_id.0
             == pumpkin_inventory::lectern_screen_handler::LecternScreenHandler::TAKE_BOOK_BUTTON_ID

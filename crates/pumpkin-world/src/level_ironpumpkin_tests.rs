@@ -1060,3 +1060,190 @@ async fn a_cell_change_does_not_depend_on_an_earlier_save() {
 
 #[path = "level_failsafe_tests.rs"]
 mod failsafe;
+
+/// Changes the chunk after the save took its mark and read a part of it, as the tick can beside a
+/// hook that reads attachments and block entities.
+struct ChangesMeanwhile(AtomicBool);
+
+impl ChunkSaveHook for ChangesMeanwhile {
+    fn before_chunk_save(&self, chunk: &ChunkData, _unloading: bool) -> bool {
+        let changed = chunk.take_dirty();
+        if self.0.swap(false, Ordering::Relaxed) {
+            chunk.mark_dirty(true);
+        }
+        changed
+    }
+}
+
+/// The write of a chunk leaves the mark of a change that came after its data was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_during_the_save_of_a_chunk_stays_marked() {
+    let pos = Vector2::new(0, 0);
+    let (_folder, level) = level_with_saved_area(pos).await;
+    let hook: Arc<dyn ChunkSaveHook> = Arc::new(ChangesMeanwhile(AtomicBool::new(true)));
+    level
+        .chunk_save_hook
+        .store(Arc::new(Some(Arc::downgrade(&hook))));
+    let (_, chunk) = saved_chunk(pos, None);
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let set = |value| chunk.custom_data.lock().unwrap().put_int("value", value);
+
+    set(1);
+    let terrain = level.queue_terrain(std::slice::from_ref(&chunk), false);
+    // After the copy, and before its write.
+    set(2);
+    level.write_terrain(terrain).await.unwrap();
+    assert!(chunk.is_dirty(), "the write took the mark of the change");
+    let saved = level.chunk_saver_read(pos).await;
+    assert_eq!(value(&saved), Some(1));
+
+    let terrain = level.queue_terrain(std::slice::from_ref(&chunk), false);
+    level.write_terrain(terrain).await.unwrap();
+    assert!(!chunk.is_dirty());
+    assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
+    assert_eq!(
+        level
+            .queue_terrain(std::slice::from_ref(&chunk), false)
+            .positions()
+            .count(),
+        0
+    );
+}
+
+/// A queued copy waits for its save: a load finds it, and a write of another chunk leaves it out of
+/// the region file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_chunk_waits_for_its_own_write() {
+    let (pos, other) = (Vector2::new(0, 0), Vector2::new(1, 0));
+    let (folder, level) = level_with_saved_area(pos).await;
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let chunk = |pos, value| {
+        let (_, chunk) = saved_chunk(pos, None);
+        chunk.custom_data.lock().unwrap().put_int("value", value);
+        chunk
+    };
+    let queued = level.queue_terrain(&[chunk(pos, 1)], false);
+    let written = level.queue_terrain(&[chunk(other, 2)], false);
+    level.write_terrain(written).await.unwrap();
+    assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(1));
+
+    let config = LevelConfig::default();
+    let root = folder.path().to_path_buf();
+    let reopen =
+        || Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD).unwrap();
+    let on_disk = reopen();
+    let before = [pos, other].map(|pos| on_disk.chunk_saver_read(pos));
+    let [before, beside] = before;
+    assert_eq!(
+        (value(&*before.await), value(&*beside.await)),
+        (None, Some(2))
+    );
+    level.write_terrain(queued).await.unwrap();
+    assert_eq!(value(&*reopen().chunk_saver_read(pos).await), Some(1));
+}
+
+/// Two saves copy one chunk. The first writes its own copy: the newer one on the disk before the
+/// player files of the second save would not be one moment. A load reads the newest copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_save_writes_its_own_copy_of_a_chunk() {
+    let pos = Vector2::new(0, 0);
+    let (folder, level) = level_with_saved_area(pos).await;
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let (_, chunk) = saved_chunk(pos, None);
+    let copy = |value| {
+        chunk.custom_data.lock().unwrap().put_int("value", value);
+        chunk.mark_dirty(true);
+        level.queue_terrain(std::slice::from_ref(&chunk), false)
+    };
+    let config = LevelConfig::default();
+    let root = folder.path().to_path_buf();
+    let on_disk = async || {
+        let level = Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+        value(&*level.unwrap().chunk_saver_read(pos).await)
+    };
+    let first = copy(1);
+    let second = copy(2);
+    assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
+    level.write_terrain(first).await.unwrap();
+    assert_eq!(on_disk().await, Some(1));
+    assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
+    level.write_terrain(second).await.unwrap();
+    assert_eq!(on_disk().await, Some(2));
+}
+
+/// A save that ends without its write, as after a panic, leaves its copies to the next write.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_copies_of_a_dropped_save_are_written_later() {
+    let pos = Vector2::new(0, 0);
+    let (folder, level) = level_with_saved_area(pos).await;
+    let (_, chunk) = saved_chunk(pos, None);
+    chunk.custom_data.lock().unwrap().put_int("value", 1);
+    drop(level.queue_terrain(&[chunk], false));
+    level
+        .write_terrain(level.queue_terrain(&[], false))
+        .await
+        .unwrap();
+    let root = folder.path().to_path_buf();
+    let on_disk =
+        Level::from_root_folder(&LevelConfig::default(), root, 0, Dimension::OVERWORLD).unwrap();
+    let saved = on_disk.chunk_saver_read(pos).await;
+    assert_eq!(saved.custom_data.lock().unwrap().get_int("value"), Some(1));
+}
+
+/// The write of the older of two copies fails. The retry never puts it over the newer one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_older_copy_never_replaces_the_newer_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let pos = Vector2::new(0, 0);
+    let (folder, level) = level_with_saved_area(pos).await;
+    level.flush_all_regions().await;
+    let value = |chunk: &ChunkData| chunk.custom_data.lock().unwrap().get_int("value");
+    let (_, chunk) = saved_chunk(pos, None);
+    let copy = |value| {
+        chunk.custom_data.lock().unwrap().put_int("value", value);
+        chunk.mark_dirty(true);
+        level.queue_terrain(std::slice::from_ref(&chunk), false)
+    };
+    let (first, second) = (copy(1), copy(2));
+    let region = level.level_folder.region_folder.clone();
+    let files: Vec<_> = std::fs::read_dir(&region)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let set = |folder, file| {
+        for path in &files {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(file)).unwrap();
+        }
+        std::fs::set_permissions(&region, std::fs::Permissions::from_mode(folder)).unwrap();
+    };
+    set(0o555, 0o444);
+    let failed = level.write_terrain(first).await;
+    let read_after_failure = value(&*level.chunk_saver_read(pos).await);
+    set(0o755, 0o644);
+    level.write_terrain(second).await.unwrap();
+    level.flush_due_regions().await;
+    level.flush_all_regions().await;
+    let root = folder.path().to_path_buf();
+    let on_disk =
+        Level::from_root_folder(&LevelConfig::default(), root, 0, Dimension::OVERWORLD).unwrap();
+    let saved = value(&*on_disk.chunk_saver_read(pos).await);
+    assert!(
+        failed.is_err(),
+        "the write did not fail, so this proves nothing"
+    );
+    assert_eq!((read_after_failure, saved), (Some(2), Some(2)));
+}
+
+impl Level {
+    async fn chunk_saver_read(&self, pos: Vector2<i32>) -> SyncChunk {
+        let (sender, mut chunks) = tokio::sync::mpsc::channel(1);
+        self.chunk_saver
+            .fetch_chunks(&self.level_folder, &[pos], sender)
+            .await;
+        match chunks.recv().await {
+            Some(LoadedData::Loaded(chunk)) => chunk,
+            _ => panic!("chunk {pos:?} does not read"),
+        }
+    }
+}

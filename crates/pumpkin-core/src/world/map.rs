@@ -1,5 +1,6 @@
 use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
 use crate::entity::player::Player;
+use crate::world::snapshot::{SaveJob, all_of, guarded};
 use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
 use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl, MapIdImpl};
@@ -20,13 +21,10 @@ use pumpkin_world::{
         StructureSearch, find_nearest_structure, find_nearest_structure_start,
         structure_set_containing,
     },
-    world_info::{
-        WorldInfoError,
-        data_files::{
-            MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
-            NO_MAP_ID, highest_map_file, read_map_data, read_map_index, write_map_data,
-            write_map_index,
-        },
+    world_info::data_files::{
+        MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
+        NO_MAP_ID, highest_map_file, read_map_data, read_map_index, write_map_data,
+        write_map_index,
     },
 };
 use std::{
@@ -132,55 +130,49 @@ impl MapManager {
         map
     }
 
-    pub fn save_all(&self) -> Result<(), WorldInfoError> {
-        let mut first_err: Option<WorldInfoError> = None;
-
-        if self.index_dirty.swap(false, Ordering::AcqRel) {
-            let last_id = self.last_map_id.load(Ordering::Acquire);
-            if let Err(err) = write_map_index(&self.world_path, last_id) {
-                self.index_dirty.store(true, Ordering::Release);
-                first_err = Some(err);
-            }
-        }
-
-        let entries: Vec<(i32, Arc<Mutex<MapData>>)> = self
+    /// Copies the maps that changed since their last save, for their write.
+    pub(crate) fn copy_changed(self: &Arc<Self>) -> SaveJob {
+        let last_id = self
+            .index_dirty
+            .swap(false, Ordering::AcqRel)
+            .then(|| self.last_map_id.load(Ordering::Acquire));
+        let changed: Vec<_> = self
             .maps
             .iter()
             .filter_map(|entry| {
-                entry
-                    .value()
-                    .as_ref()
-                    .map(|map| (*entry.key(), map.clone()))
+                let map = entry.value().as_ref()?;
+                let mut data = map
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let changed = std::mem::take(&mut data.save_dirty);
+                changed.then(|| (*entry.key(), map.clone(), data.to_saved_data()))
             })
             .collect();
-
-        for (id, map_arc) in entries {
-            let snapshot = {
-                let mut map = map_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !map.save_dirty {
-                    continue;
+        let maps = self.clone();
+        Box::new(move || {
+            let mut results = Vec::new();
+            if let Some(last_id) = last_id {
+                let written = guarded("the map index", || {
+                    write_map_index(&maps.world_path, last_id).map_err(|err| err.to_string())
+                });
+                if written.is_err() {
+                    maps.index_dirty.store(true, Ordering::Release);
                 }
-                map.save_dirty = false;
-                map.to_saved_data()
-            };
-
-            if let Err(err) = write_map_data(&self.world_path, id, &snapshot) {
-                let mut map = map_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.save_dirty = true;
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
+                results.push(written.map_err(|err| format!("The map index: {err}")));
             }
-        }
-
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        Ok(())
+            for (id, map, copy) in changed {
+                let written = guarded("a map", || {
+                    write_map_data(&maps.world_path, id, &copy).map_err(|err| err.to_string())
+                });
+                if written.is_err() {
+                    map.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .save_dirty = true;
+                }
+                results.push(written.map_err(|err| format!("Map {id}: {err}")));
+            }
+            all_of(results)
+        })
     }
 }
 

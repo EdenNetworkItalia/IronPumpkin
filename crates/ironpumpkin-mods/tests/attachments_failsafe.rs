@@ -444,7 +444,10 @@ fn an_unknown_attachment_survives_on_a_player() {
     });
     let server = support::server();
     support::RUNTIME
-        .block_on(server.player_data_storage.handle_player_leave(&player))
+        .block_on(async {
+            let storage = &server.player_data_storage;
+            storage.handle_player_leave(server, &player)
+        })
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
     let data = server
@@ -629,7 +632,7 @@ fn an_unknown_attachment_survives_on_a_level() {
     world.attachments.level.replace(None);
     hooks::load_level(&world);
     assert!(!world.has_attachments());
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
     let root = read_gzip_compound_tag(std::fs::File::open(&path).unwrap()).unwrap();
     assert_eq!(root.get_compound("data"), Some(&unusable()));
     assert_eq!(root.get_compound(REPLACED), Some(&replaced_mana()));
@@ -646,7 +649,7 @@ fn a_broken_level_file_is_copied() {
     world.attachments.level.replace(None);
     world.set_data(mana(), 31);
     world.set_data(name(), "a value long enough to damage".repeat(8));
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
     let good = std::fs::read(&path).unwrap();
 
     let mut header = good.clone();
@@ -671,7 +674,7 @@ fn a_broken_level_file_is_copied() {
         world.attachments.level.replace(None);
         hooks::load_level(&world);
         world.set_data(mana(), 1);
-        hooks::save_level(&world);
+        hooks::save_level(&world).unwrap()().unwrap();
         assert!(
             corrupted_copies(&path)
                 .iter()
@@ -696,8 +699,8 @@ fn a_broken_level_file_reads_its_old_copy() {
     let path = level_file(&world);
     world.attachments.level.replace(None);
     world.set_data(mana(), 8);
-    hooks::save_level(&world);
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
+    hooks::save_level(&world).unwrap()().unwrap();
     std::fs::write(&path, b"broken").unwrap();
     world.attachments.level.replace(None);
     hooks::load_level(&world);

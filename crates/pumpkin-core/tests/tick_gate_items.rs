@@ -423,10 +423,7 @@ fn a_save_of_the_server_does_not_see_half_of_a_handler() {
             })
         }
     };
-    let save = || async {
-        let server = support::server();
-        server.player_data_storage.save_all_players(server).await
-    };
+    let save = || support::server().save_all();
     assert!(support::RUNTIME.block_on(save()).is_ok());
     assert_eq!(in_files(), [1, 0], "the files before the move");
     let (sender, result) = mpsc::channel();
@@ -492,8 +489,8 @@ fn a_thread_of_a_tick_has_a_runtime() {
 }
 
 /// The end of a game in an arena: a native plugin sends the last player home and closes the world.
-/// Returns whether that ends, with `call` around it.
-fn closes_an_arena(name: &'static str, call: fn(&mut dyn FnMut())) -> bool {
+/// Returns the result of the close with `call` around it, or `None` when it does not end.
+fn closes_an_arena(name: &'static str, call: fn(&mut dyn FnMut())) -> Option<Result<(), String>> {
     let _runtime = support::RUNTIME.enter();
     let home = support::world();
     let arena = support::server().create_world(name.to_owned(), Dimension::OVERWORLD);
@@ -513,15 +510,15 @@ fn closes_an_arena(name: &'static str, call: fn(&mut dyn FnMut())) -> bool {
             support::RUNTIME.block_on(async {
                 player.teleport_world(home.clone(), place, None, None).await;
                 let result = support::server().unload_world(name).await;
-                assert_eq!(result, Ok(()));
+                let _ = done.send(result);
             });
         });
-        let _ = done.send(());
     });
-    closed.recv_timeout(Duration::from_secs(30)).is_ok()
+    closed.recv_timeout(Duration::from_secs(30)).ok()
 }
 
-/// The close waits for the unloads of the player, and they wait for the gate that the call holds.
+/// The last save of the world comes from the end of a tick, so a call that holds the gate gets an
+/// error at once. The world then closes from outside the gate.
 #[test]
 fn a_plugin_closes_a_world_between_two_ticks() {
     let _serial = support::serial();
@@ -536,9 +533,14 @@ fn a_plugin_closes_a_world_between_two_ticks() {
     let between_ticks = closes_an_arena("arena_gate", |close| {
         support::server().run_between_ticks_blocking(close).unwrap();
     });
-    assert_eq!(
-        (without_the_gate, with_a_plugin_wait, between_ticks),
-        (true, true, true),
-        "the close ends (without the gate, in the gate with a `PluginWait`, in the gate)"
-    );
+    assert_eq!(without_the_gate, Some(Ok(())));
+    for (name, inside) in [
+        ("arena_wait", with_a_plugin_wait),
+        ("arena_gate", between_ticks),
+    ] {
+        let refused = inside.expect("the close inside the gate ends");
+        assert!(refused.is_err_and(|err| err.contains("The tick waits for the caller")));
+        let close = support::server().unload_world(name);
+        assert_eq!(support::RUNTIME.block_on(close), Ok(()), "{name}");
+    }
 }

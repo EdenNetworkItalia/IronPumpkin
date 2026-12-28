@@ -85,15 +85,11 @@ async fn review_a_waiting_ride_and_a_new_boat_have_one_copy_each() -> TestResult
     assert!(new.get_entity().add_passenger(new.clone(), player.clone()));
     let new = new.get_entity().entity_uuid;
     let mut seen = Vec::new();
-    for step in 0..3 {
-        match step {
-            0 => server.save_all().await?,
-            1 => save_players(&server).await?,
-            _ => {
-                leave(&server, &player).await;
-                server.save_all().await?;
-            }
+    for leaves in [false, false, true] {
+        if leaves {
+            leave(&server, &player).await;
         }
+        server.save_all().await?;
         seen.push([
             on_disk(&folder, id, waiting).await?,
             on_disk(&folder, id, new).await?,
@@ -119,7 +115,6 @@ async fn review_a_cancelled_passenger_that_dies_later_stays_dead() -> TestResult
     let boat = live_entity(&world, boat).ok_or("no boat")?;
     world.remove_entity(boat.as_ref());
     server.save_all().await?;
-    save_players(&server).await?;
     handler.1.store(false, SeqCst);
     let mut seen = Vec::new();
     unload(&server, &world).await;
@@ -314,7 +309,7 @@ async fn a_disk_error_in_a_save_does_not_stop_the_next_one() -> TestResult {
         boat.get_entity()
             .add_passenger(boat.clone(), player.clone())
     );
-    save_players(&server).await?;
+    server.save_all().await?;
 
     let folder = server.player_data_storage.data_path().to_path_buf();
     let path = folder.join(format!("{id}.dat"));
@@ -322,7 +317,7 @@ async fn a_disk_error_in_a_save_does_not_stop_the_next_one() -> TestResult {
     std::fs::rename(&path, &aside)?;
     std::fs::create_dir(&path)?;
     break_entity(Some(boat.get_entity().entity_uuid));
-    let _ = save_players(&server).await;
+    assert!(server.save_all().await.is_err());
     break_entity(None);
     assert!(path.is_dir());
     std::fs::remove_dir(&path)?;
@@ -330,7 +325,7 @@ async fn a_disk_error_in_a_save_does_not_stop_the_next_one() -> TestResult {
 
     player.get_entity().stop_riding();
     player.get_entity().set_pos(BEYOND);
-    save_players(&server).await?;
+    server.save_all().await?;
     let file = server
         .player_data_storage
         .load_data(&id)?

@@ -1,14 +1,17 @@
 //! The engine side of attachments: saving, the player clone, the initial syncs and the deferred
 //! block entity syncs.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use pumpkin_core::{
     block::entities::BlockEntity,
     entity::{Entity, EntityBase, player::Player},
     plugin::attachments::{
         ATTACHMENT_HOOKS, ATTACHMENTS_NBT_KEY, AttachmentHooks, AttachmentValue, Attachments,
-        REPLACED_NBT_KEY, new_cell,
+        REPLACED_NBT_KEY, SaveJob, new_cell,
     },
     world::World,
 };
@@ -24,7 +27,6 @@ use pumpkin_world::{
     chunk::ChunkData,
     data::safe_file::{keep_unreadable, read_gzip_or_old, try_exists_with_old, write_replacing},
 };
-use tracing::error;
 
 use super::{
     AttachmentHolder, SYNC_ATTACHMENTS_CHANNEL, sync,
@@ -224,7 +226,7 @@ impl AttachmentHooks for Hooks {
         }
     }
 
-    fn save_level(&self, world: &World) {
+    fn save_level(&self, world: &World) -> Option<SaveJob> {
         let path = level_file(world);
         let data = world
             .attachments
@@ -234,7 +236,7 @@ impl AttachmentHooks for Hooks {
         // `LevelAttachmentsSavedData` is always dirty; a level that never had a saved
         // attachment writes no file.
         if data.is_none() && replaced.is_none() && matches!(try_exists_with_old(&path), Ok(false)) {
-            return;
+            return None;
         }
         let mut root = NbtCompound::new();
         root.put(
@@ -245,16 +247,16 @@ impl AttachmentHooks for Hooks {
             root.put(REPLACED_NBT_KEY, replaced);
         }
         root.put_int("DataVersion", CURRENT_MC_DATA_VERSION);
-        let write = || -> std::io::Result<()> {
+        let write = move |path: &Path| -> std::io::Result<()> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let bytes = write_gzip_compound_tag_to_bytes(root).map_err(std::io::Error::other)?;
-            write_replacing(&path, &bytes)
+            write_replacing(path, &bytes)
         };
-        if let Err(err) = write() {
-            error!("Failed to save {}: {err}", path.display());
-        }
+        Some(Box::new(move || {
+            write(&path).map_err(|err| format!("{}: {err}", path.display()))
+        }))
     }
 
     fn clone_player(&self, player: &Player, was_death: bool, keep_dropped: bool) -> Attachments {

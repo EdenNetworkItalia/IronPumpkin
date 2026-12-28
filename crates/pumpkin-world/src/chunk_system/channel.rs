@@ -118,7 +118,6 @@ impl LevelChannel {
         while lock.0.is_none()
             && lock.1.is_none()
             && !level.should_unload.load(SeqCst)
-            && !level.should_save.load(SeqCst)
             && !level.shut_down_chunk_system.load(SeqCst)
         {
             let (new_lock, timeout_res) = self

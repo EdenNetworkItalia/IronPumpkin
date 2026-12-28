@@ -54,6 +54,7 @@ The table below contrasts a NeoForge 26.4 mod with an IronPumpkin native mod:
 - [Global loot modifiers](./loot-modifiers.md): `IGlobalLootModifier`, `LootModifier` and the `loot_modifiers` files against the `loot` module.
 - [Data maps](./data-maps.md): `DataMapType`, `AdvancedDataMapType`, the mergers, the removers and `RegisterDataMapTypesEvent` against the `data_maps` module, the file format and the sync.
 - [Data attachments](./attachments.md): `AttachmentType` and `IAttachmentHolder` against the `attachments` module, with saving, copy on death and the sync to NeoForge clients.
+- [Saved data and crashes](./saved-data.md): what one save holds, `LevelEvent.Save` and `LevelEvent.Unload` against `WorldSaveEvent` and `WorldUnloadEvent`, and how a mod or a plugin stores items without a copy or a loss.
 - [Block shapes](./shapes.md): `VoxelShape`, `Shapes` and the shape getters of `BlockBehaviour` against the `shapes` module and `BlockBuilder::shape`.
 - [Menus](./menus.md): `AbstractContainerMenu`, `MenuProvider`, slots and data slots against `MenuDefinition`, `MenuLogic` and `menus::open_menu`.
 - [Data packs](./data-packs.md): the `data/` folder of a mod jar against `NativeMod::data_pack` and `include_data_pack!`, and the order of the mod packs, the vanilla data and the world data packs.

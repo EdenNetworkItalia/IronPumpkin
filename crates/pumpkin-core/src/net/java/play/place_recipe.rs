@@ -56,6 +56,7 @@ impl JavaClient {
         if open_recipe_menu(player, packet).is_none() {
             return;
         }
+        // The ingredients can go into a furnace.
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),

@@ -28,6 +28,7 @@ pub mod format;
 pub mod io;
 pub mod palette;
 pub mod post_processing;
+mod save_copy;
 pub mod unread;
 
 // TODO

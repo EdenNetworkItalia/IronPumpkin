@@ -377,6 +377,16 @@ impl GuestCall for Recorder {
     fn defer(&self, _label: &str, run: Action) {
         self.0.lock().unwrap().push(run);
     }
+
+    fn plugin(&self) -> &'static str {
+        "recorder"
+    }
+
+    fn give_way(&self) {}
+
+    fn handler(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A Wasm guest that spawns an entity defers the bundle to the end of its call. The tick can

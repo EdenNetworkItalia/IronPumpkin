@@ -343,11 +343,13 @@ fn a_handler_inside_a_tick_moves_a_player_to_another_world() {
     });
     assert!(Arc::ptr_eq(&player.world(), &home));
 
-    // The world has the unloads of the player that left, and its close waits for them.
+    // The last save comes after the tick, so a handler cannot wait for it. A task can.
     import_inside_a_tick("the unload of the world", || async {
         let unloaded = support::server().unload_world("tick_gate_nether").await;
-        assert_eq!(unloaded, Ok(()));
+        assert!(unloaded.is_err_and(|err| err.contains("The tick waits for the caller")));
     });
+    let unloaded = support::RUNTIME.block_on(support::server().unload_world("tick_gate_nether"));
+    assert_eq!(unloaded, Ok(()));
     assert!(
         support::server()
             .get_world_by_name("tick_gate_nether")

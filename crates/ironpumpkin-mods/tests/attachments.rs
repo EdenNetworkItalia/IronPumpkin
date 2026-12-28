@@ -315,7 +315,10 @@ fn a_player_keeps_its_attachments_across_a_relog() {
     player.get_entity().set_data(combo(), 3);
     let server = support::server();
     support::RUNTIME
-        .block_on(server.player_data_storage.handle_player_leave(&player))
+        .block_on(async {
+            let storage = &server.player_data_storage;
+            storage.handle_player_leave(server, &player)
+        })
         .unwrap();
     support::RUNTIME.block_on(world.remove_player(&player, false));
     let data = server
@@ -431,7 +434,7 @@ fn a_level_saves_to_its_saved_data_file() {
     let world = started();
     world.set_data(mana(), 31);
     world.set_data(combo(), 8);
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
     let path = world
         .level
         .level_folder

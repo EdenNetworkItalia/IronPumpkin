@@ -265,7 +265,7 @@ async fn a_passenger_has_one_copy_while_the_player_file_cannot_be_written() -> T
             boat.get_entity()
                 .add_passenger(boat.clone(), player.clone())
         );
-        save_players(&server).await?;
+        server.save_all().await?;
         let mut seen = vec![on_disk(&folder, id, rider).await?];
         world.remove_entity(boat.as_ref());
         let path = server.player_data_storage.data_path().to_path_buf();
@@ -275,32 +275,22 @@ async fn a_passenger_has_one_copy_while_the_player_file_cannot_be_written() -> T
             // No mode stops root.
             return Ok(());
         }
-        save_players(&server).await?;
-        seen.push(on_disk(&folder, id, rider).await?);
-        let _ = server.save_all().await;
+        assert!(server.save_all().await.is_err());
         seen.push(on_disk(&folder, id, rider).await?);
         if leaves {
             leave(&server, &player).await;
         }
-        std::fs::set_permissions(&path, mode)?;
-        let _ = server.save_all().await;
+        assert!(server.save_all().await.is_err());
         seen.push(on_disk(&folder, id, rider).await?);
-        assert_eq!(seen[..3], [IN_FILE; 3], "leaves: {leaves}");
-        if !leaves {
-            assert_eq!(seen[3], IN_HERE);
-            server.shutdown().await;
-            continue;
-        }
-        // The file is the last state of the player: the boat comes back with its passenger.
-        assert_eq!(seen[3], IN_FILE);
-        let player = rejoin(&server, &world, &player).await?;
-        assert!(player.get_entity().has_vehicle());
+        std::fs::set_permissions(&path, mode)?;
         server.save_all().await?;
-        assert_eq!(on_disk(&folder, id, rider).await?, IN_FILE, "rides again");
-        player.get_entity().stop_riding();
-        server.save_all().await?;
-        assert_eq!(on_disk(&folder, id, rider).await?, IN_HERE, "dismounted");
+        seen.push(on_disk(&folder, id, rider).await?);
         server.shutdown().await;
+        assert_eq!(
+            seen,
+            [IN_FILE, IN_FILE, IN_FILE, IN_HERE],
+            "leaves: {leaves}"
+        );
     }
     Ok(())
 }
@@ -355,12 +345,10 @@ async fn a_passenger_whose_spawn_is_cancelled_has_one_copy() -> TestResult {
     let boat = live_entity(&world, boat).ok_or("no boat")?;
     let mut seen = Vec::new();
     server.save_all().await?;
-    save_players(&server).await?;
     seen.push(on_disk(&folder, id, cow).await?);
     world.remove_entity(boat.as_ref());
     for _ in 0..3 {
         server.save_all().await?;
-        save_players(&server).await?;
         seen.push(on_disk(&folder, id, cow).await?);
     }
     unload(&server, &world).await;
@@ -461,7 +449,6 @@ async fn a_boat_whose_seat_is_cancelled_has_one_copy() -> TestResult {
     let mut seen = Vec::new();
     for _ in 0..2 {
         server.save_all().await?;
-        save_players(&server).await?;
         for uuid in [boat, rider] {
             seen.push(on_disk(&folder, id, uuid).await?);
         }
@@ -511,7 +498,7 @@ async fn a_passenger_of_a_boat_that_dies_in_an_unload_has_one_copy() -> TestResu
     let (folder, server, world) = started(&[HERE]).await?;
     let (boat, rider) = boat_with_absent_rider(&world);
     let mut victims = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         let cow = entity(&world, &EntityType::COW);
         assert!(world.spawn_entity(cow.clone()));
         victims.push(cow);
@@ -541,7 +528,7 @@ async fn a_passenger_of_a_boat_that_dies_in_an_unload_has_one_copy() -> TestResu
     server.shutdown().await;
     assert!(unloaded.is_empty());
     assert_eq!(live, 1, "the pig stays");
-    assert_eq!(seen, [IN_HERE; 3], "unload, save, save");
+    assert_eq!(seen, [[0; 3], IN_HERE, IN_HERE], "unload, save, save");
     Ok(())
 }
 

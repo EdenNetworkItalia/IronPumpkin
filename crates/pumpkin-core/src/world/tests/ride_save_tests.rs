@@ -11,12 +11,18 @@ use crate::plugin::{
 };
 use crate::server::Server;
 use crate::world::World;
+use crate::world::snapshot::{Request, Wait};
+use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
 use pumpkin_data::{dimension::Dimension, entity::EntityType};
+use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
-use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+use pumpkin_world::chunk::{ChunkData, ChunkLight, io::Dirtiable};
+use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::data::player_data::PlayerDataStorage;
+use std::num::NonZero;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -137,10 +143,7 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
     let uuid = boat.get_entity().entity_uuid;
     let data = data_with_ride(&player, &boat, uuid);
     NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await?;
+    server.save_all().await?;
 
     let (entered_tx, entered_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -167,17 +170,30 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
     let live = live_copies(&world, uuid);
     let ghost = player.get_entity().is_removed() && player.get_entity().has_vehicle();
 
-    // The next session of the player saves newer data.
+    // The next session of the player has newer data.
     let storage = PlayerDataStorage::new(server.player_data_storage.data_path(), true);
-    let mut newer = NbtCompound::new();
-    newer.put_int("NextSession", 1);
-    storage.save_player_data(&id, newer)?;
+    let next = Arc::new(crate::entity::player::Player::new(
+        player.client.clone(),
+        player.gameprofile.clone(),
+        crate::net::PlayerConfig::default(),
+        &world,
+        pumpkin_util::GameMode::Survival,
+    ));
+    world.add_player(&next)?;
+    next.inventory()
+        .set_stack(0, ItemStack::new(7, &Item::DIRT));
+    let is_newer = |data: &NbtCompound| {
+        let slots = data.get_list("Inventory").unwrap_or_default();
+        slots
+            .iter()
+            .any(|slot| slot.extract_compound().and_then(|s| s.get_int("count")) == Some(7))
+    };
     world.save().await?;
     let (_, after) = storage.load_player_data(&id)?;
-    let kept = after.get_int("NextSession") == Some(1);
+    let kept = is_newer(&after);
     server.shutdown().await;
     let (_, last) = storage.load_player_data(&id)?;
-    let kept_after_shutdown = last.get_int("NextSession") == Some(1);
+    let kept_after_shutdown = is_newer(&last);
     assert!(
         !ghost && kept && kept_after_shutdown,
         "player that left still rides: {ghost}, live boats {live}, file of the next session kept \
@@ -275,10 +291,7 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     world.announce_player_join(&player, &server).await;
     let boats = live_copies(&world, boat.get_entity().entity_uuid);
     let cows = live_copies(&world, cow.get_entity().entity_uuid);
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&player)
-        .await?;
+    server.save_all().await?;
     let file = server
         .player_data_storage
         .load_data(&player.gameprofile.id)?
@@ -289,9 +302,10 @@ async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult
     Ok(())
 }
 
-/// A ride that the player file cannot hold stays in the world and in its chunk.
+/// A ride that the player file cannot hold is in its chunk while its player is online. At the leave
+/// it waits with the state of the player, until the file writes.
 #[tokio::test]
-async fn a_failed_player_write_keeps_the_ride_in_the_chunk() -> TestResult {
+async fn a_failed_player_write_keeps_the_ride() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -310,11 +324,18 @@ async fn a_failed_player_write_keeps_the_ride_in_the_chunk() -> TestResult {
     let while_riding = records_of(&chunk, uuid);
     player.remove(true).await;
     player.save_on_disconnect(&server).await;
-    let live = live_copies(&world, uuid);
-    world.save().await?;
-    let after = records_of(&chunk, uuid);
+    let failed = server.save_all().await;
+    let waits = (live_copies(&world, uuid), records_of(&chunk, uuid));
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
+    let saved = server.save_all().await;
+    let storage = PlayerDataStorage::new(&path, true);
+    let (_, file) = storage.load_player_data(&player.gameprofile.id)?;
     server.shutdown().await;
-    assert_eq!((while_riding, live, after), (1, 1, 1));
+    assert!(failed.is_err());
+    assert_eq!((while_riding, waits), (1, (0, 0)));
+    saved?;
+    assert!(saved_ride(&file).is_some_and(|ride| holds(ride, uuid)));
     Ok(())
 }
 
@@ -349,6 +370,7 @@ async fn a_shared_boat_moves_between_the_player_files() -> TestResult {
     );
     first.remove(true).await;
     first.save_on_disconnect(&server).await;
+    world.save().await?;
     let left = (rides(&first), rides(&second), live_copies(&world, uuid));
     second.remove(true).await;
     second.save_on_disconnect(&server).await;
@@ -463,7 +485,7 @@ fn copy_files(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<(
 }
 
 /// Copies the files of a running server and starts a server on them, as after a crash.
-async fn after_a_crash(
+pub(super) async fn after_a_crash(
     folder: &tempfile::TempDir,
 ) -> Result<(tempfile::TempDir, Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
     let image = tempfile::tempdir()?;
@@ -491,9 +513,8 @@ fn load_test_chunks(world: &Arc<World>, positions: &[Vector2<i32>]) {
 
 /// Runs the tick of an autosave and waits for the save it starts.
 async fn autosave(world: &Arc<World>) {
-    world.level_time.lock().unwrap().world_age = world.level.autosave_ticks as i64 - 1;
-    world.tick_environment();
-    world.level.wait_for_tasks().await;
+    let server = world.server.upgrade().unwrap();
+    server.run_autosave().await;
 }
 
 /// Vanilla `PersistentEntitySectionManager.autoSave` stores the entities of each loaded chunk, and
@@ -568,7 +589,7 @@ async fn a_save_writes_an_empty_chunk_only_after_its_last_entity_left() -> TestR
             .save_entities_by_chunk(chunks.into_iter().collect(), &mut unread, false)
             .await;
         dirty.push((used.is_dirty(), empty.is_dirty()));
-        world.level.save_dirty_entity_chunks(false).await?;
+        world.level.save_entity_chunks(&[HERE, THERE]).await?;
     }
     server.shutdown().await;
     assert_eq!(dirty, [(true, false), (true, false), (false, false)]);
@@ -598,7 +619,7 @@ async fn save_all_writes_live_entities_to_the_region_files() -> TestResult {
 }
 
 /// Vanilla `MinecraftServer.saveEverything` saves the chunks right after the players. A ride that a
-/// periodic player save takes into the player file leaves the region file of its chunk.
+/// save takes into the player file leaves the region file of its chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -620,9 +641,7 @@ async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> Te
         boat.get_entity()
             .add_passenger(boat.clone(), player.clone())
     );
-    if let Some(save) = server.player_data_storage.save_players(&server) {
-        save.await?;
-    }
+    server.save_all().await?;
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let records = records_on_disk(&crashed, pos, uuid).await;
     let file = crashed_server
@@ -640,13 +659,56 @@ async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> Te
     Ok(())
 }
 
-/// Prints the cost of an autosave. Run it alone:
+/// A chunk with the size of real terrain: eight sections of many blocks, and its light.
+fn terrain() -> Arc<ChunkData> {
+    use pumpkin_world::chunk::format::LightContainer;
+
+    let chunk = ChunkData::empty_sync(0, 0);
+    let blocks = [
+        &Block::STONE,
+        &Block::DEEPSLATE,
+        &Block::ANDESITE,
+        &Block::GRANITE,
+        &Block::DIORITE,
+        &Block::COAL_ORE,
+        &Block::IRON_ORE,
+        &Block::DIRT,
+        &Block::GRAVEL,
+        &Block::WATER,
+        &Block::AIR,
+    ];
+    let mut index = 0usize;
+    for y in -64..64 {
+        for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+            index = index.wrapping_mul(31).wrapping_add(7) % 1009;
+            let state = blocks[index % blocks.len()].default_state.id;
+            chunk.set_block_absolute_y(x, y, z, state);
+        }
+    }
+    let mut light = chunk.light_engine.lock().unwrap();
+    let ChunkLight {
+        sky_light,
+        block_light,
+    } = &mut *light;
+    for section in sky_light.iter_mut().chain(block_light.iter_mut()).take(16) {
+        *section = LightContainer::Full(vec![7; 2048].into());
+    }
+    drop(light);
+    chunk
+}
+
+/// Prints the pause of an autosave at the end of a tick. Run it alone in an optimized build:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
+#[expect(clippy::too_many_lines, reason = "one scenario")]
 async fn autosave_cost_with_many_entities() -> TestResult {
     const SIDE: i32 = 16;
+    const ENTITIES: usize = 5_000;
+    const PLAYERS: usize = 50;
+    const CHANGED: usize = 200;
+    const ROUNDS: usize = 15;
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -656,66 +718,164 @@ async fn autosave_cost_with_many_entities() -> TestResult {
         .map(|i| Vector2::new(i % SIDE, i / SIDE))
         .collect();
     load_test_chunks(&world, &chunks);
+    let terrain = terrain();
+    for pos in &chunks {
+        let mut chunk = terrain.copy_for_save();
+        (chunk.x, chunk.z) = (pos.x, pos.y);
+        world.level.loaded_chunks.insert(*pos, Arc::new(chunk));
+    }
     world.level.wait_for_tasks().await;
-    let mut total = 0;
-    for target in [1_000, 5_000, 10_000] {
-        while total < target {
-            let chunk = chunks[total % chunks.len()];
-            let cow = entity(&world, &EntityType::COW);
-            cow.get_entity().set_pos(Vector3::new(
-                f64::from(chunk.x * 16) + 8.5,
-                64.0,
-                f64::from(chunk.y * 16) + 8.5,
-            ));
-            assert!(world.spawn_entity(cow));
-            total += 1;
-        }
-        let mut times = [const { Vec::new() }; 4];
-        for _ in 0..7 {
-            let time = |f: &dyn Fn()| {
-                let start = std::time::Instant::now();
-                f();
-                start.elapsed()
-            };
-            let tick = |world_age| {
-                time(&|| {
-                    world.level_time.lock().unwrap().world_age = world_age;
-                    world.tick_environment();
-                })
-            };
-            times[0].push(tick(0));
-            server.saves.serve();
-            let whole = std::time::Instant::now();
-            times[1].push(tick(world.level.autosave_ticks as i64 - 1));
-            while !server.saves.has_waiting_job() {
-                tokio::task::yield_now().await;
+    let center = |chunk: &Vector2<i32>| {
+        let block = |chunk: i32| f64::from(chunk * 16) + 8.5;
+        Vector3::new(block(chunk.x), 64.0, block(chunk.y))
+    };
+    let mut cows = Vec::new();
+    for index in 0..ENTITIES {
+        let cow = entity(&world, &EntityType::COW);
+        let chunk = &chunks[index % chunks.len()];
+        cow.get_entity().set_pos(center(chunk));
+        assert!(world.spawn_entity(cow.clone()));
+        cows.push(cow);
+    }
+    let join = || -> Result<_, Box<dyn std::error::Error>> {
+        let (mut peers, mut players) = (Vec::new(), Vec::new());
+        for (index, chunk) in chunks.iter().take(PLAYERS).enumerate() {
+            let name = format!("Player{index}");
+            let (player, peer) = test_support::java_sound_recipient(&server, &world, &name)?;
+            player.get_entity().set_pos(center(chunk));
+            for slot in 0..36 {
+                let dirt = ItemStack::new(64, &Item::DIRT);
+                player.inventory().set_stack(slot, dirt);
             }
-            // The pause at the end of the tick.
-            times[3].push(time(&|| {
-                server.simulation_pool.install(|| server.saves.serve());
-            }));
-            world.level.wait_for_tasks().await;
-            times[2].push(whole.elapsed());
+            peers.push(peer);
+            players.push(player);
         }
+        Ok((peers, players))
+    };
+    let (mut _peers, mut players) = join()?;
+    let mark = |count: usize| {
+        for pos in &chunks[..count] {
+            let chunk = world.level.loaded_chunks.get(pos).unwrap();
+            chunk.mark_dirty(true);
+        }
+    };
+    let pool = |f: &(dyn Fn() + Sync)| {
+        let start = std::time::Instant::now();
+        server.simulation_pool.install(f);
+        start.elapsed()
+    };
+    let mut times = [const { Vec::new() }; 5];
+    let save = async |request: Request| {
+        let saves = server.saves.clone();
+        let whole = std::time::Instant::now();
+        let save = tokio::spawn(async move { saves.save(request, Wait::ForTick).await });
+        while !server.saves.has_waiting_job() {
+            tokio::task::yield_now().await;
+        }
+        let pause = pool(&|| server.saves.serve());
+        assert!(save.await.unwrap().result().is_ok());
+        (pause, whole.elapsed())
+    };
+    for round in 0..ROUNDS {
+        // One of ten walks to another chunk, so its record moves.
+        for (index, cow) in cows.iter().enumerate().skip(round % 10).step_by(10) {
+            let chunk = &chunks[(index + round + 1) % chunks.len()];
+            cow.get_entity().set_pos(center(chunk));
+        }
+        times[1].push(save(Request::of_server(&server)).await.0);
+        mark(CHANGED);
+        let (pause, whole) = save(Request::of_server(&server)).await;
+        times[0].push(pause);
+        times[2].push(whole);
+        mark(CHANGED);
+        times[3].push(pool(&|| drop(world.copy_terrain(true))));
+        times[4].push(pool(&|| drop((world.copy_files(), server.copy_files()))));
+    }
+    println!(
+        "{ENTITIES} entities, {PLAYERS} players, {CHANGED} changed chunks of {}, load {}",
+        chunks.len(),
+        std::fs::read_to_string("/proc/loadavg")
+            .unwrap_or_default()
+            .trim()
+    );
+    for (name, times) in [
+        "pause of a save",
+        "pause without a changed chunk",
+        "whole save with the disk",
+        "copy of the changed chunks alone",
+        "copy of the other files alone",
+    ]
+    .iter()
+    .zip(&mut times)
+    {
+        times.sort_unstable();
+        let (min, median, max) = (times[0], times[ROUNDS / 2], times[ROUNDS - 1]);
+        println!("  {name}: min {min:?}, median {median:?}, max {max:?}");
+    }
+
+    // All players leave in one tick, as when a proxy restarts.
+    let level = &world.level;
+    // As a player that stays.
+    level.mark_chunks_as_newly_watched(&chunks);
+    for (what, rides, unloads) in [
+        ("others stay", false, false),
+        ("others stay", false, false),
+        ("each in a boat", true, false),
+        ("nobody stays", false, true),
+    ] {
+        if unloads {
+            let _ = level.mark_chunks_as_not_watched(&chunks);
+        }
+        for player in &players {
+            let pos = player.get_entity().pos.load();
+            let center = Vector2::new(pos.x as i32 >> 4, pos.z as i32 >> 4);
+            let view = Cylindrical::new(center, NonZero::new(5).unwrap());
+            player.watched_section.store(view);
+            level.mark_chunks_as_newly_watched(&view.all_chunks_within().collect::<Vec<_>>());
+            if rides {
+                let boat = entity(&world, &EntityType::OAK_BOAT);
+                boat.get_entity().set_pos(pos);
+                assert!(world.spawn_entity(boat.clone()));
+                let boarded = boat
+                    .get_entity()
+                    .add_passenger(boat.clone(), player.clone());
+                assert!(boarded);
+            }
+        }
+        let start = std::time::Instant::now();
+        let leaves: Vec<_> = std::mem::take(&mut players)
+            .into_iter()
+            .map(|player| {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    player.remove(true).await;
+                    player.save_on_disconnect(&server).await;
+                    server.remove_player(&player);
+                })
+            })
+            .collect();
+        let mut pauses = Vec::new();
+        while !leaves.iter().all(tokio::task::JoinHandle::is_finished) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if server.saves.has_waiting_job() {
+                pauses.push(pool(&|| server.saves.serve()));
+            }
+        }
+        for leave in leaves {
+            leave.await?;
+        }
+        pauses.sort_unstable();
         println!(
-            "{total} entities in {} chunks, load {}",
-            chunks.len(),
-            std::fs::read_to_string("/proc/loadavg")
-                .unwrap_or_default()
-                .trim()
+            "  {PLAYERS} leaves in one tick, {what}: longest pause {:?}, {} ticks with a pass, all left after {:?}",
+            pauses.last(),
+            pauses.len(),
+            start.elapsed()
         );
-        for (name, times) in [
-            "tick without a save",
-            "tick with the autosave",
-            "whole save, off the tick",
-            "snapshot at the end of the tick",
-        ]
-        .iter()
-        .zip(&mut times)
-        {
-            times.sort_unstable();
-            println!("  {name}: median {:?}, max {:?}", times[3], times[6]);
-        }
+        println!(
+            "    pause of the save after them: {:?}",
+            save(Request::of_server(&server)).await.0
+        );
+        (_peers, players) = join()?;
     }
     server.shutdown().await;
     Ok(())
@@ -1121,15 +1281,15 @@ async fn a_ride_that_leaves_during_a_save_is_not_written_to_the_chunk() -> TestR
     Ok(())
 }
 
-/// A player save that takes a ride writes the chunk that held it, and no other chunk.
+/// A save that takes a ride writes the chunk that held it, also when only the file knows this chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
+async fn a_ride_change_writes_the_old_chunk_of_the_ride() -> TestResult {
     let (folder, server, world, boat) = restarted_with(&EntityType::OAK_BOAT).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
     let cow = entity(&world, &EntityType::COW);
     assert!(world.spawn_entity(cow.clone()));
     cow.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
-    // The boat left its chunk before the player entered it: only the file knows the old chunk.
+    // The boat left its chunk before the player entered it.
     boat.get_entity().set_pos(Vector3::new(25.5, 64.0, 8.5));
     player.get_entity().set_pos(Vector3::new(40.5, 64.0, 8.5));
     boat.get_entity().set_pos(Vector3::new(40.5, 64.0, 8.5));
@@ -1138,9 +1298,7 @@ async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
             .add_passenger(boat.clone(), player.clone())
     );
     let [boat, cow] = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
-    if let Some(save) = server.player_data_storage.save_players(&server) {
-        save.await?;
-    }
+    server.save_all().await?;
     let (_image, next_server, next) = after_a_crash(&folder).await?;
     let records = [
         records_on_disk(&next, HERE, boat).await,
@@ -1150,7 +1308,7 @@ async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
     server.shutdown().await;
     assert_eq!(
         records,
-        [0, 0],
+        [0, 1],
         "[boat in its old chunk, cow in another chunk]"
     );
     Ok(())
@@ -1171,7 +1329,7 @@ async fn a_dirty_chunk_that_goes_live_keeps_its_records_for_the_write() -> TestR
     load_test_chunks(&world, &[HERE]);
     world.level.wait_for_tasks().await;
     let live = live_copies(&world, uuid);
-    world.level.save_dirty_entity_chunks(false).await?;
+    world.level.save_entity_chunks(&[HERE]).await?;
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let records = records_on_disk(&crashed, HERE, uuid).await;
     crashed_server.shutdown().await;
@@ -1227,22 +1385,34 @@ async fn an_unreadable_entity_chunk_is_not_overwritten_by_an_empty_one() -> Test
             }
         })
     }
-    let (folder, server, _world, _cow) = restarted_with(&EntityType::COW).await?;
+    /// The place and the sectors of the chunk `HERE`, the first one of the header. The generation
+    /// around the forced chunk can add other chunks with animals to the file.
+    fn record(region: &[u8]) -> Option<(&[u8], &[u8])> {
+        let place = region.get(..4)?;
+        let sectors = u32::from_be_bytes(place.try_into().ok()?) as usize;
+        let (start, count) = ((sectors >> 8) * 4096, (sectors & 0xFF) * 4096);
+        Some((place, region.get(start..start + count)?))
+    }
+    let (folder, server, _world, cow) = restarted_with(&EntityType::COW).await?;
+    let uuid = cow.get_entity().entity_uuid;
     server.shutdown().await;
     let path = region_file(folder.path()).ok_or("no region file of entities")?;
     let mut broken = std::fs::read(&path)?;
     // After the two header sectors: the length and the compression, then the data.
     broken[8192 + 5..8192 + 37].fill(0xA5);
     std::fs::write(&path, &broken)?;
+    let stored = record(&broken).ok_or("the chunk is not in the file")?;
+    assert_eq!(stored.1[5..37], [0xA5; 32], "the chunk is in another place");
 
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     load_test_chunks(&world, &[HERE]);
     world.level.wait_for_tasks().await;
-    let live = world.entities.load().len();
+    let live = live_copies(&world, uuid);
     server.save_all().await?;
     server.shutdown().await;
     assert_eq!(live, 0);
-    assert!(std::fs::read(&path)? == broken, "the file changed");
+    let after = std::fs::read(&path)?;
+    assert!(record(&after) == Some(stored), "the stored chunk changed");
     Ok(())
 }

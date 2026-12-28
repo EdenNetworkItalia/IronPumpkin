@@ -174,7 +174,11 @@ impl PlayerDataStorage {
 
         let state = self.unreadable().get(uuid).copied();
         match state {
-            Some(Unreadable::Broken) => return Err(PlayerDataError::Unreadable),
+            // An administrator can have repaired it. No join reads the file while a newer state waits
+            // in memory.
+            Some(Unreadable::Broken) => {
+                self.read(uuid).map_err(|_| PlayerDataError::Unreadable)?;
+            }
             Some(Unreadable::Disk) => {
                 self.read(uuid)?;
             }

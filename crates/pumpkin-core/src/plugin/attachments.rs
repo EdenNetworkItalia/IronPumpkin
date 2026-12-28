@@ -27,9 +27,15 @@ pub use pumpkin_world::attachments::{
 };
 use rustc_hash::{FxHashMap, FxHasher};
 
+pub use crate::world::snapshot::SaveJob;
+
 use crate::{block::entities::BlockEntity, entity::Entity, entity::player::Player, world::World};
 
 /// The attachment host of `ironpumpkin-mods`.
+///
+/// The writes and the copies run inside the snapshot of a save, on the thread of the tick. A save, a
+/// world unload or a leave that they wait for never starts, so `Server::save_all` and
+/// `Server::unload_world` return an error there.
 pub trait AttachmentHooks: Send + Sync {
     /// Writes the attachments of `entity` into its NBT.
     ///
@@ -68,10 +74,10 @@ pub trait AttachmentHooks: Send + Sync {
     ///
     /// `NeoForge`: `LevelAttachmentsSavedData.init`.
     fn load_level(&self, world: &World);
-    /// Saves the attachments of `world`.
+    /// Copies the attachments of `world` for their write. `None` when there is nothing to write.
     ///
     /// `NeoForge`: the save of `LevelAttachmentsSavedData`.
-    fn save_level(&self, world: &World);
+    fn save_level(&self, world: &World) -> Option<SaveJob>;
     /// Applies the copy rules of `PlayerEvent.Clone` to `player`, which is both the original
     /// and the new player in Pumpkin. With `keep_dropped`, returns a slot that holds the
     /// attachments that a death dropped from the old player, so a handler of the event can still
@@ -362,10 +368,8 @@ pub fn load_level(world: &World) {
 }
 
 /// See [`AttachmentHooks::save_level`].
-pub fn save_level(world: &World) {
-    if let Some(hooks) = hooks() {
-        hooks.save_level(world);
-    }
+pub fn save_level(world: &World) -> Option<SaveJob> {
+    hooks()?.save_level(world)
 }
 
 /// See [`AttachmentHooks::clone_player`].

@@ -34,7 +34,6 @@ use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, flui
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
@@ -48,6 +47,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 use uuid::Uuid;
+
+mod saves;
+pub use saves::QueuedTerrain;
 // use tokio::runtime::Handle;
 use tokio::{
     select,
@@ -65,7 +67,9 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 /// Flushes world-owned chunk state (such as live block entities) into `chunk`
 /// immediately before it is persisted or unloaded.
 pub trait ChunkSaveHook: Send + Sync {
-    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
+    /// Takes the dirty mark of the chunk before it reads anything, so that a change meanwhile marks
+    /// the chunk again. Returns whether the chunk has something to save.
+    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) -> bool;
 }
 
 #[derive(Clone)]
@@ -159,13 +163,10 @@ pub struct Level {
     refused_retries: ArcSwap<CancellationToken>,
 
     pub shut_down_chunk_system: AtomicBool,
-    pub should_save: AtomicBool,
+    /// The copies of the chunks that unloaded since the last save, oldest first. Locked while a save
+    /// copies chunks and queues the copies.
+    waiting_terrain: Mutex<Vec<(Vector2<i32>, SyncChunk)>>,
     pub should_unload: AtomicBool,
-    /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
-    /// a manual `/save-all` still saves while this is `false`.
-    pub save_enabled: AtomicBool,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
-    pub autosave_ticks: u64,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
     /// The entity chunks that a disk read fetches now, with the fetches that wait for it: one
@@ -292,6 +293,16 @@ impl LevelFolder {
         chunk_config: &ChunkConfig,
     ) -> Result<Self, ChunkConversionError> {
         let dim_folder = Level::dimension_folder(&root_folder, dimension);
+        if let Some(unused) = Level::legacy_dimension_folder(&root_folder, dimension)
+            && unused != dim_folder
+        {
+            warn!(
+                "The world has two folders for {}: {} is used, and the chunks in {} are not",
+                dimension.minecraft_name,
+                dim_folder.display(),
+                unused.join("region").display()
+            );
+        }
         let region_folder = dim_folder.join("region");
         let entities_folder = dim_folder.join("entities");
         let poi_folder = dim_folder.join("poi");
@@ -431,21 +442,26 @@ impl Level {
         // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
         if canonical_dim_folder.exists() {
             canonical_dim_folder
-        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-            && root_folder.join("region").exists()
-        {
+        } else {
+            Self::legacy_dimension_folder(root_folder, dimension).unwrap_or(canonical_dim_folder)
+        }
+    }
+
+    /// The folder of the dimension in the layout before 26.2, when it has regions.
+    fn legacy_dimension_folder(
+        root_folder: &std::path::Path,
+        dimension: &Dimension,
+    ) -> Option<PathBuf> {
+        let folder = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
             root_folder.to_path_buf()
-        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-            && root_folder.join("DIM-1").join("region").exists()
-        {
+        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name {
             root_folder.join("DIM-1")
-        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
-            && root_folder.join("DIM1").join("region").exists()
-        {
+        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name {
             root_folder.join("DIM1")
         } else {
-            canonical_dim_folder
-        }
+            return None;
+        };
+        folder.join("region").exists().then_some(folder)
     }
 
     /// Starts the chunk scheduler with the resolved generator and storage.
@@ -518,10 +534,8 @@ impl Level {
             refused_retries: ArcSwap::from_pointee(cancel_token.child_token()),
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
-            should_save: AtomicBool::new(false),
+            waiting_terrain: Mutex::default(),
             should_unload: AtomicBool::new(false),
-            save_enabled: AtomicBool::new(true),
-            autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
             pending_entity_loads: Arc::new(DashMap::new()),
             level_channel: level_channel.clone(),
@@ -753,78 +767,48 @@ impl Level {
             .contains_key(&chunk)
     }
 
+    /// Takes the entity chunks out of memory that nobody watches and whose records are on the disk.
+    /// The other ones stay for the next save.
     pub fn clean_entity_chunks(
-        self: &Arc<Self>,
+        &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
-        let chunks_to_process: Vec<_> = chunks
-            .into_iter()
-            .filter_map(|pos_borrow| {
-                let pos = pos_borrow.borrow();
-                let watchers = self.chunk_watchers.entry(*pos);
-                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
-                    return None;
-                }
+        for pos in chunks {
+            let pos = *pos.borrow();
+            let watchers = self.chunk_watchers.entry(pos);
+            if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
+                continue;
+            }
 
-                let loading = self
-                    .chunk_loading
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(pos) {
-                    return None;
-                }
+            let loading = self
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if loading.ticket.contains_key(&pos) {
+                continue;
+            }
 
-                self.loaded_entity_chunks
-                    .get(pos)
-                    .map(|chunk| (*pos, chunk.clone()))
-            })
-            .collect();
-
-        if chunks_to_process.is_empty() {
-            return;
-        }
-
-        let level = self.clone();
-        self.spawn_task(async move {
-            debug!("Writing {} entity chunks to disk", chunks_to_process.len());
-            level.write_entity_chunks(chunks_to_process.clone()).await;
-
-            for (pos, saved_chunk) in chunks_to_process {
-                let watchers = level.chunk_watchers.entry(pos);
-                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
-                    continue;
-                }
-
-                let loading = level
-                    .chunk_loading
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(&pos) {
-                    continue;
-                }
-
-                if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
-                    && Arc::ptr_eq(entry.get(), &saved_chunk)
+            if let Entry::Occupied(entry) = self.loaded_entity_chunks.entry(pos) {
+                let chunk = entry.get().clone();
+                // An activation holds the data lock until it claims the chunk or its
+                // entities are live.
+                let _data = match chunk.data.try_lock() {
+                    Ok(data) => data,
+                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(TryLockError::WouldBlock) => continue,
+                };
+                if !chunk.live.load(Ordering::Acquire)
+                    && chunk.activation.load(Ordering::Acquire) == 0
+                    && !chunk.is_dirty()
+                    && !chunk.stored.is_writing()
+                    // The unload of these entities still has to rebuild their records.
+                    && !chunk.has_snapshot()
                 {
-                    // An activation holds the data lock until it claims the chunk or its
-                    // entities are live.
-                    let _data = match saved_chunk.data.try_lock() {
-                        Ok(data) => data,
-                        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                        Err(TryLockError::WouldBlock) => continue,
-                    };
-                    if !saved_chunk.live.load(Ordering::Acquire)
-                        && saved_chunk.activation.load(Ordering::Acquire) == 0
-                        && !saved_chunk.is_dirty()
-                        // The unload of these entities still has to rebuild their records.
-                        && !saved_chunk.has_snapshot()
-                    {
-                        saved_chunk.evicted.store(true, Ordering::Relaxed);
-                        entry.remove();
-                    }
+                    chunk.evicted.store(true, Ordering::Relaxed);
+                    entry.remove();
                 }
             }
-        });
+        }
     }
 
     /// Advances the level tick and fills `ticks` (cleared first) with the random ticks of
@@ -1577,51 +1561,6 @@ impl Level {
         .unwrap_or(Block::VOID_AIR.default_state.id)
     }
 
-    /// Persist loaded terrain and entity records before publishing dependent dimension data.
-    pub async fn save_chunk_snapshot(
-        &self,
-        positions: &[Vector2<i32>],
-    ) -> Result<(), crate::chunk::ChunkWritingError> {
-        let hook = self.chunk_save_hook();
-        let mut terrain = Vec::new();
-        let mut entities = Vec::new();
-        for &pos in positions {
-            if let Some(chunk) = self
-                .loaded_chunks
-                .get(&pos)
-                .map(|entry| entry.value().clone())
-            {
-                if let Some(hook) = &hook {
-                    hook.before_chunk_save(&chunk, false);
-                }
-                terrain.push((pos, chunk));
-            } else if self
-                .io_lock
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&pos)
-            {
-                // The unload hook or writer still owns the only copy. A later save can retry.
-                return Err(crate::chunk::ChunkWritingError::IoError(
-                    std::io::Error::new(
-                        std::io::ErrorKind::WouldBlock,
-                        "Arena chunk is being saved",
-                    ),
-                ));
-            }
-            if let Some(chunk) = self.get_entity_chunk_sync(&pos) {
-                entities.push((pos, chunk));
-            }
-        }
-        self.save_terrain(terrain).await?;
-        self.chunk_saver.sync_regions(positions).await?;
-        self.entity_saver
-            .save_chunks(&self.level_folder, entities)
-            .await?;
-        self.entity_saver.sync_regions(positions).await
-    }
-
     /// The loaded entity chunks with records of entities that are in the world, see
     /// [`ChunkEntityData::has_snapshot`].
     #[must_use]
@@ -1633,36 +1572,19 @@ impl Level {
             .collect()
     }
 
-    /// The entities that the region file of each loaded entity chunk holds, or gets with the next
-    /// write.
+    /// The loaded entity chunks with records that no region file has.
     #[must_use]
-    pub fn entity_chunk_contents(&self) -> Vec<(Vector2<i32>, Vec<Uuid>)> {
-        let chunks: Vec<_> = self
-            .loaded_entity_chunks
+    pub fn changed_entity_chunks(&self) -> Vec<Vector2<i32>> {
+        self.loaded_entity_chunks
             .iter()
-            .map(|chunk| (*chunk.key(), chunk.value().clone()))
-            .collect();
-        chunks
-            .into_iter()
-            .map(|(pos, chunk)| {
-                let mut uuids = chunk.stored.uuids();
-                if chunk.is_dirty() {
-                    for record in chunk
-                        .data
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .iter()
-                    {
-                        entity_record_uuids(record, &mut uuids);
-                    }
-                }
-                (pos, uuids)
-            })
+            .filter(|chunk| chunk.is_dirty())
+            .map(|chunk| *chunk.key())
             .collect()
     }
 
-    /// Writes the changed entity chunks at `positions`. Their region files are on the disk when it
-    /// returns.
+    /// Writes the changed entity chunks at `positions`, and what earlier saves could not write.
+    /// Their region files are on the disk when it returns. A chunk that fails stays queued for the
+    /// next save.
     pub async fn save_entity_chunks(
         &self,
         positions: &[Vector2<i32>],
@@ -1674,77 +1596,7 @@ impl Level {
         self.entity_saver
             .save_chunks(&self.level_folder, chunks)
             .await?;
-        self.entity_saver.sync_regions(positions).await
-    }
-
-    /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
-    /// loaded entity chunks are on the disk when it returns. A chunk that fails stays queued for
-    /// the next save.
-    pub async fn save_dirty_entity_chunks(
-        &self,
-        sync: bool,
-    ) -> Result<(), crate::chunk::ChunkWritingError> {
-        let chunks: Vec<_> = self
-            .loaded_entity_chunks
-            .iter()
-            .map(|chunk| (*chunk.key(), chunk.value().clone()))
-            .collect();
-        let positions: Vec<_> = chunks.iter().map(|(pos, _)| *pos).collect();
-        self.entity_saver
-            .save_chunks(&self.level_folder, chunks)
-            .await?;
-        if sync {
-            self.entity_saver.sync_regions(&positions).await?;
-        }
-        Ok(())
-    }
-
-    /// Every save of terrain goes through here, because a full chunk needs its neighbours to
-    /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
-    /// left `loaded_chunks` already. Generation computes them, so here they are only missing in a
-    /// chunk from an older layout, from the pump format, or generated next to a chunk that failed.
-    /// If a neighbour is missing, the file asks for them (`retrogen`) and nothing wrong is stored.
-    pub(crate) async fn save_terrain(
-        &self,
-        chunks: Vec<(Vector2<i32>, SyncChunk)>,
-    ) -> Result<(), crate::chunk::ChunkWritingError> {
-        if !matches!(*self.chunk_saver, ChunkSaver::Pump(_)) {
-            let saving: FxHashMap<_, _> = chunks.iter().cloned().collect();
-            let loaded_chunks = self.loaded_chunks.clone();
-            let biome_zoom_seed = self.biome_zoom_seed;
-            let filled = run_cpu(move || {
-                let neighbour = |pos| {
-                    saving
-                        .get(&pos)
-                        .cloned()
-                        .or_else(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
-                };
-                saving
-                    .par_iter()
-                    .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
-                    .for_each(|(_, chunk)| {
-                        chunk.ensure_exact_block_biomes(neighbour, biome_zoom_seed);
-                    });
-            })
-            .await;
-            if let Err(err) = filled {
-                error!("Failed to compute the block biomes of saved chunks: {err}");
-            }
-        }
-        self.chunk_saver
-            .save_chunks(&self.level_folder, chunks)
-            .await
-    }
-
-    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
-        if chunks_to_write.is_empty() {
-            return;
-        }
-
-        trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = self.save_terrain(chunks_to_write).await {
-            error!("Failed writing Chunk to disk {error}");
-        }
+        self.entity_saver.sync_regions(positions, true).await
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {

@@ -8,6 +8,7 @@ use crate::plugin::guest_call::{GuestCall, InGuestCall};
 use crate::server::{PluginWait, waiting_handler};
 use std::time::{Duration, Instant};
 
+mod duplication_tests;
 mod fault_tests;
 mod unread_copies_tests;
 
@@ -71,11 +72,44 @@ fn save_live(world: &Arc<World>) -> impl Future<Output = Result<(), String>> + S
     async move { world.save_live_entities().await }
 }
 
-async fn save_players(server: &Arc<Server>) -> TestResult {
-    if let Some(save) = server.player_data_storage.save_players(server) {
-        save.await?;
-    }
-    Ok(())
+/// Requests a full save, which waits for the end of the tick and for the writer.
+fn start_save(server: &Arc<Server>) -> tokio::task::JoinHandle<Result<(), String>> {
+    let server = server.clone();
+    tokio::spawn(async move {
+        let request = Request::of_server(&server);
+        server.saves.save(request, Wait::ForTick).await.result()
+    })
+}
+
+/// Runs a tick after a leave or an unload, and the save that it starts for them.
+async fn asked_save(server: &Arc<Server>) {
+    server.tick_saves();
+    assert!(server.saves.runs_background(), "nothing asked for a save");
+    server.end_autosave().await;
+}
+
+type Counted<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// What `count` finds in the files after a crash now.
+async fn crashed<T>(
+    folder: &tempfile::TempDir,
+    count: impl AsyncFnOnce(Arc<Server>, Arc<World>) -> Counted<T>,
+) -> Counted<T> {
+    let (_image, server, world) = after_a_crash(folder).await?;
+    let counted = count(server.clone(), world).await;
+    server.shutdown().await;
+    counted
+}
+
+/// The same, and after a crash that follows the next save.
+async fn around_a_save<T>(
+    folder: &tempfile::TempDir,
+    server: &Arc<Server>,
+    count: impl AsyncFn(Arc<Server>, Arc<World>) -> Counted<T>,
+) -> Counted<[T; 2]> {
+    let before = crashed(folder, &count).await?;
+    server.save_all().await?;
+    Ok([before, crashed(folder, &count).await?])
 }
 
 /// The copies of the entity after a crash now: in the player file, in the chunk `HERE`.
@@ -127,7 +161,7 @@ async fn a_cow_that_enters_or_leaves_a_player_ride_during_a_save_has_one_copy() 
         save.await??;
         let (id, uuid) = (player.gameprofile.id, cow.get_entity().entity_uuid);
         let after_save = copies_after_a_crash(&folder, id, uuid).await?;
-        save_players(&server).await?;
+        server.save_all().await?;
         let after_player_save = copies_after_a_crash(&folder, id, uuid).await?;
         server.shutdown().await;
         seen.push((mounted, after_save, after_player_save));
@@ -277,11 +311,7 @@ async fn a_save_of_the_ride_chunks_keeps_the_entities_of_the_next_chunk() -> Tes
             let server = server.clone();
             hold_at(
                 &pause,
-                async move {
-                    if let Some(save) = server.player_data_storage.save_players(&server) {
-                        save.await.unwrap();
-                    }
-                },
+                async move { server.save_all().await.unwrap() },
                 || walker.get_entity().set_pos(beyond),
             )
         };
@@ -308,13 +338,13 @@ async fn a_boat_that_left_the_player_file_has_one_copy_after_an_autosave() -> Te
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
     let boat = board_boat(&world, &player);
     let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
-    save_players(&server).await?;
+    server.save_all().await?;
     let riding = copies_after_a_crash(&folder, id, uuid).await?;
     boat.get_entity()
         .remove_passenger_on_disconnect(player.entity_id());
     autosave(&world).await;
     let autosaved = copies_after_a_crash(&folder, id, uuid).await?;
-    save_players(&server).await?;
+    server.save_all().await?;
     let saved = copies_after_a_crash(&folder, id, uuid).await?;
     server.shutdown().await;
     assert_eq!(
@@ -390,7 +420,7 @@ async fn a_cow_on_its_way_to_another_world_is_saved() -> TestResult {
 }
 
 /// A chunk that is not live and holds the record of a live entity leaves the cache after the
-/// unload of the entity, and the entity lives once when the chunk is full.
+/// unload of the entity and a save, and the entity lives once when the chunk is full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dormant_chunk_with_a_saved_live_entity_is_evicted_and_loads_again() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
@@ -403,12 +433,13 @@ async fn a_dormant_chunk_with_a_saved_live_entity_is_evicted_and_loads_again() -
     let after_save = cached();
     // Without the unload of the entity the chunk stays.
     world.level.clean_entity_chunks([THERE]);
-    world.level.wait_for_tasks().await;
     let kept = cached();
     let chunks = world.entity_chunks_to_clean();
     world.remove_entities_in_chunks(&chunks).await;
     world.level.clean_entity_chunks(&chunks);
-    world.level.wait_for_tasks().await;
+    let waits = cached();
+    server.save_all().await?;
+    world.level.clean_entity_chunks(&chunks);
     let evicted = !cached();
     let unloaded = live_copies(&world, uuid);
     let chunk = world.level.get_entity_chunk(THERE).await;
@@ -420,20 +451,20 @@ async fn a_dormant_chunk_with_a_saved_live_entity_is_evicted_and_loads_again() -
     let records = records_on_disk(&crashed, THERE, uuid).await;
     crashed_server.shutdown().await;
     server.shutdown().await;
-    assert_eq!((after_save, kept, evicted), (true, true, true));
+    assert_eq!((after_save, kept, waits, evicted), (true, true, true, true));
     assert_eq!((unloaded, live, records), (0, 1, 1));
     Ok(())
 }
 
-/// The leave reads its chunks while an earlier save, which found the boat without its player,
-/// still waits for the disk.
+/// The leave takes the boat while an earlier save, which found it without its player, still waits
+/// for the disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_behind_an_unwritten_save_has_one_copy() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
     let boat = board_boat(&world, &player);
     let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
-    save_players(&server).await?;
+    server.save_all().await?;
 
     boat.get_entity()
         .remove_passenger_on_disconnect(player.entity_id());
@@ -460,8 +491,10 @@ async fn a_leave_behind_an_unwritten_save_has_one_copy() -> TestResult {
     save.await??;
     leave.await?;
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
+    server.save_all().await?;
+    let saved = copies_after_a_crash(&folder, id, uuid).await?;
     server.shutdown().await;
-    assert_eq!(copies, (1, 0), "(file, chunk)");
+    assert_eq!([copies, saved], [(0, 1), (1, 0)], "(file, chunk)");
     Ok(())
 }
 
@@ -533,7 +566,7 @@ async fn a_player_save_writes_the_chunk_of_the_ride_to_the_disk_with_linear() ->
             boat.get_entity()
                 .add_passenger_silently(boat.clone(), player.clone());
         }
-        save_players(&server).await?;
+        server.save_all().await?;
         let image = tempfile::tempdir()?;
         copy_files(folder.path(), image.path())?;
         let crashed = start(&image).await?;
@@ -663,8 +696,8 @@ async fn two_boats_that_ride_each_other_have_one_copy_each() -> TestResult {
     Ok(())
 }
 
-/// A proxy waits 10 s for the unregister of a leave. A tick that does not end delays the four
-/// jobs of the leave together, not each of them.
+/// A proxy waits 10 s for the unregister of a leave. A tick that does not end delays all jobs of the
+/// leave together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leave_does_not_wait_for_a_stuck_tick() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
@@ -688,8 +721,10 @@ async fn a_leave_does_not_wait_for_a_stuck_tick() -> TestResult {
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
     drop(release);
     ticker.join().unwrap();
+    server.save_all().await?;
+    let saved = copies_after_a_crash(&folder, id, uuid).await?;
     server.shutdown().await;
-    assert_eq!(copies, (1, 0), "(file, chunk)");
+    assert_eq!([copies, saved], [(0, 0), (1, 0)], "(file, chunk)");
     assert!(time < Duration::from_secs(8), "the leave took {time:?}");
     Ok(())
 }
@@ -717,10 +752,10 @@ impl GuestCall for Guest {
     }
 }
 
-/// A command that waits for a plugin holds the next tick back. So a save that this plugin starts on
-/// another thread, as a Wasm guest does, does not wait for the end of a tick.
+/// A command that waits for a plugin holds the next tick back. So a leave or an unload that this
+/// plugin starts on another thread, as a Wasm guest does, does not wait for the end of a tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_save_of_a_plugin_during_a_command_does_not_wait_for_the_tick() -> TestResult {
+async fn a_leave_of_a_plugin_during_a_command_does_not_wait_for_the_tick() -> TestResult {
     let (_folder, server, _world) = started(&[HERE]).await?;
     let left_waiting = std::thread::scope(|scope| {
         scope
@@ -747,39 +782,45 @@ async fn a_save_of_a_plugin_during_a_command_does_not_wait_for_the_tick() -> Tes
             .unwrap()
     });
     server.shutdown().await;
-    assert!(!left_waiting, "the save waited for a tick");
+    assert!(!left_waiting, "the job waited for a tick");
     Ok(())
 }
 
-/// The last save of a world comes after its last tick.
+/// A world that closes does not tick, so its last snapshot is its last state. After a failed close it
+/// ticks on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_closing_world_lets_its_tick_end_and_does_not_tick_again() -> TestResult {
+async fn a_closing_world_does_not_tick() -> TestResult {
     let (_folder, server, world) = started(&[HERE]).await?;
-    let tick = world.start_tick().ok_or("the world does not tick")?;
-    let closes = tokio::spawn({
-        let world = world.clone();
-        async move { world.prepare_to_close().await }
-    });
-    tokio::time::sleep(PAUSE).await;
-    assert!(!closes.is_finished(), "it closes during its tick");
-    drop(tick);
-    closes.await??;
-    let age = world.get_world_age();
-    world.tick(&server);
-    assert_eq!(world.get_world_age(), age, "it ticks again");
+    let ages = tokio::task::spawn_blocking({
+        let (server, world) = (server.clone(), world.clone());
+        move || {
+            let tick = || {
+                let before = world.get_world_age();
+                server.tick();
+                world.get_world_age() - before
+            };
+            let open = tick();
+            server.runtime.block_on(world.prepare_to_close());
+            let closing = tick();
+            world.stay_open();
+            [open, closing, tick()]
+        }
+    })
+    .await?;
     server.shutdown().await;
+    assert_eq!(ages, [1, 0, 1], "ticks [open, closing, open again]");
     Ok(())
 }
 
-/// The handler of one plugin can move an item in two steps. So a save that does not come from this
-/// handler waits for the end of the tick. The save of a guest lets the other guests run meanwhile:
-/// the tick can wait for one of them.
+/// The handler of one plugin can move an item in two steps. So a leave or an unload that does not
+/// come from this handler waits for the end of the tick. A guest lets the other guests run
+/// meanwhile: the tick can wait for one of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_save_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> TestResult {
+async fn a_leave_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> TestResult {
     let (_folder, server, _world) = started(&[HERE]).await?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ticker = ticker_of(&server, &stop, |_| {});
-    let save = || {
+    let leave = || {
         let saves = server.saves.clone();
         Box::pin(async move {
             let start = Instant::now();
@@ -788,8 +829,11 @@ async fn a_save_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> 
         })
     };
     let guest = Arc::new(Guest::default());
-    let of_guest = InGuestCall::new(guest.clone(), save());
-    let (of_guest, of_server) = (server.runtime.spawn(of_guest), server.runtime.spawn(save()));
+    let of_guest = InGuestCall::new(guest.clone(), leave());
+    let (of_guest, of_server) = (
+        server.runtime.spawn(of_guest),
+        server.runtime.spawn(leave()),
+    );
     std::thread::scope(|scope| {
         scope.spawn(|| {
             server.run_alone_blocking(|| {
@@ -812,19 +856,27 @@ async fn a_save_of_another_plugin_waits_while_the_tick_waits_for_a_handler() -> 
     Ok(())
 }
 
-/// A plugin handler that saves the server is part of the tick, so it cannot wait for its end. A
-/// job that waits when the ticker stops runs then.
+/// A plugin handler that saves the server is part of the tick, so it cannot wait for its end: it gets
+/// an error, and the save runs after the tick. What waits when the ticker stops runs then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_save_inside_the_tick_and_a_job_at_the_stop_of_the_ticker_run() -> TestResult {
-    let (_folder, server, _world) = started(&[HERE]).await?;
-    let (first, second) = std::thread::scope(|scope| {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let cow = entity(&world, &EntityType::COW);
+    assert!(world.spawn_entity(cow.clone()));
+    let saves =
+        |server: &Arc<Server>| (server.saves.has_waiting_job(), server.saves.queued_writes());
+    let writes = server.saves.hold_writes().await;
+    let (saved, inside, after, waited, job) = std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let serves = server.saves.start_serving(server.simulation_pool.clone());
-                let saved = server
-                    .simulation_pool
-                    .install(|| server.runtime.block_on(server.save_all()));
-                let first = (saved, server.saves.has_waiting_job());
+                let (saved, inside) = server.simulation_pool.install(|| {
+                    let saved = server.runtime.block_on(server.save_all());
+                    let inside = saves(&server);
+                    server.saves.serve();
+                    (saved, inside)
+                });
+                let after = saves(&server);
                 let job = {
                     let saves = server.saves.clone();
                     server
@@ -834,16 +886,20 @@ async fn a_save_inside_the_tick_and_a_job_at_the_stop_of_the_ticker_run() -> Tes
                 std::thread::sleep(PAUSE);
                 let waited = !job.is_finished();
                 drop(serves);
-                (first, (waited, server.runtime.block_on(job)))
+                (saved, inside, after, waited, server.runtime.block_on(job))
             })
             .join()
             .unwrap()
     });
+    drop(writes);
+    server.save_all().await?;
+    let copies = copies_after_a_crash(&folder, Uuid::nil(), cow.get_entity().entity_uuid).await?;
     server.shutdown().await;
-    first.0?;
-    assert!(!first.1, "the save waited for the end of its own tick");
-    assert!(second.0, "the job did not wait for the tick");
-    second.1??;
+    assert!(saved.is_err_and(|err| err.contains("end of the tick")));
+    assert_eq!((inside, after), ((true, 0), (false, 1)), "(waits, writes)");
+    assert!(waited, "the job did not wait for the tick");
+    job??;
+    assert_eq!(copies, (0, 1));
     Ok(())
 }
 
@@ -861,12 +917,12 @@ async fn two_waiting_saves_of_a_player_are_written_in_their_order() -> TestResul
             boat.get_entity()
                 .remove_passenger_on_disconnect(player.entity_id());
         }
-        saves.extend(server.player_data_storage.save_players(&server));
+        saves.push(start_save(&server));
         wait_for_snapshots(&server, saves.len()).await;
     }
     drop(writes);
     for save in saves {
-        save.await?;
+        save.await??;
     }
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
     server.shutdown().await;
@@ -874,14 +930,13 @@ async fn two_waiting_saves_of_a_player_are_written_in_their_order() -> TestResul
     Ok(())
 }
 
-/// Three riders leave while the writer waits, so their saves are one write. The file of the last one
-/// cannot be written: its boat stays in the world and goes to the chunk.
+/// Three riders leave and nothing is written. The file of the last one does not write at the next
+/// save: its state stays in memory with its boat, and the save after that writes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
     let (folder, server, world) = started(&[HERE]).await?;
     let cow = entity(&world, &EntityType::COW);
     assert!(world.spawn_entity(cow.clone()));
-    world.save_live_entities().await?;
     let mut riders = Vec::new();
     for name in ["First", "Second", "Third"] {
         let (player, peer) = test_support::java_sound_recipient(&server, &world, name)?;
@@ -890,7 +945,8 @@ async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
     }
     let blocked = riders[2].0.gameprofile.id;
     let path = server.player_data_storage.data_path();
-    for name in [format!("{blocked}.dat"), format!("{blocked}.dat_old")] {
+    let in_the_way = [format!("{blocked}.dat"), format!("{blocked}.dat_old")];
+    for name in &in_the_way {
         // No file replaces a directory with content.
         std::fs::create_dir_all(path.join(name).join("in_the_way"))?;
     }
@@ -903,32 +959,45 @@ async fn riders_that_leave_together_have_one_copy_each() -> TestResult {
             tokio::spawn(async move { leave(&server, &player).await })
         })
         .collect();
-    wait_for_snapshots(&server, 3).await;
-    let joined = server.saves.joined_writes();
-    drop(writes);
     for leave in leaves {
         leave.await?;
     }
-    let live = riders.iter().map(|(_, boat, _)| live_copies(&world, *boat));
-    let live: Vec<_> = live.collect();
-    let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
-    let mut copies = Vec::new();
-    for (player, boat, _) in &riders {
-        let file = crashed_server
-            .player_data_storage
-            .load_data(&player.gameprofile.id);
-        let in_file = file
-            .ok()
-            .flatten()
-            .is_some_and(|data| saved_ride(&data).is_some_and(|ride| holds(ride, *boat)));
-        copies.push((in_file, records_on_disk(&crashed, HERE, *boat).await));
+    let queued = server.saves.queued_writes();
+    drop(writes);
+    let live: Vec<_> = riders
+        .iter()
+        .map(|(_, boat, _)| live_copies(&world, *boat))
+        .collect();
+    let copies = async || {
+        crashed(&folder, async |server: Arc<Server>, world: Arc<World>| {
+            let mut copies = Vec::new();
+            for (player, boat, _) in &riders {
+                let file = server.player_data_storage.load_data(&player.gameprofile.id);
+                let in_file = file
+                    .ok()
+                    .flatten()
+                    .is_some_and(|data| saved_ride(&data).is_some_and(|ride| holds(ride, *boat)));
+                copies.push((in_file, records_on_disk(&world, HERE, *boat).await));
+            }
+            let cows = records_on_disk(&world, HERE, cow.get_entity().entity_uuid).await;
+            Ok((copies, cows))
+        })
+        .await
+    };
+    let before = copies().await?;
+    let failed = server.save_all().await;
+    let first = copies().await?;
+    for name in &in_the_way {
+        std::fs::remove_dir_all(path.join(name))?;
     }
-    let cows = records_on_disk(&crashed, HERE, cow.get_entity().entity_uuid).await;
-    crashed_server.shutdown().await;
+    server.save_all().await?;
+    let second = copies().await?;
     server.shutdown().await;
-    assert_eq!(joined, 3, "saves in one write");
-    assert_eq!(copies, [(true, 0), (true, 0), (false, 1)], "(file, chunk)");
-    assert_eq!((live, cows), (vec![0, 0, 1], 1));
+    assert_eq!((queued, live), (0, vec![0; 3]), "writes, live boats");
+    assert_eq!(before, (vec![(false, 0); 3], 0), "(file, chunk), cows");
+    assert!(failed.is_err());
+    assert_eq!(first, (vec![(true, 0), (true, 0), (false, 0)], 1));
+    assert_eq!(second, (vec![(true, 0); 3], 1));
     Ok(())
 }
 
@@ -975,15 +1044,15 @@ async fn failed_player_file(earlier_save: bool) -> TestResult {
     let writes = server.saves.hold_writes().await;
     let mut saves = Vec::new();
     if earlier_save {
-        saves.extend(server.player_data_storage.save_players(&server));
+        saves.push(start_save(&server));
         wait_for_snapshots(&server, 1).await;
     }
     boat.get_entity().set_pos(beyond);
-    saves.extend(server.player_data_storage.save_players(&server));
+    saves.push(start_save(&server));
     wait_for_snapshots(&server, saves.len()).await;
     drop(writes);
     for save in saves {
-        save.await?;
+        assert!(save.await?.is_err());
     }
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let mut records = Vec::new();
@@ -1036,6 +1105,7 @@ async fn entities_stay_live_while_the_stored_ones_of_their_chunk_do_not_load() -
     let refused = [unload().await?, unload().await?];
     std::fs::set_permissions(&region, mode)?;
     let unloaded = unload().await?;
+    server.save_all().await?;
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
     let mut records = Vec::new();
     for uuid in uuids {
@@ -1057,10 +1127,10 @@ async fn wait_for_snapshots(server: &Arc<Server>, count: usize) {
 }
 
 /// No player file takes a boat with two players. The unload of its chunk leaves it in the world,
-/// and takes the cow.
+/// and takes the cow. The next save writes both into the chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_boat_with_two_players_stays_live_when_its_chunk_unloads() -> TestResult {
-    let (_folder, server, world) = started(&[HERE]).await?;
+    let (folder, server, world) = started(&[HERE]).await?;
     let (first, _first_peer) = test_support::java_sound_recipient(&server, &world, "First")?;
     let (second, _second_peer) = test_support::java_sound_recipient(&server, &world, "Second")?;
     let boat = board_boat(&world, &first);
@@ -1072,9 +1142,17 @@ async fn a_boat_with_two_players_stays_live_when_its_chunk_unloads() -> TestResu
     let unloaded = server.saves.unload(&world, chunks).await;
     let live = [&boat, &cow].map(|entity| live_copies(&world, entity.get_entity().entity_uuid));
     let chunk = world.level.get_entity_chunk(HERE).await;
-    let records = [&boat, &cow].map(|entity| copies_in(&chunk, entity.get_entity().entity_uuid));
+    let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+    let records = uuids.map(|uuid| copies_in(&chunk, uuid));
+    server.save_all().await?;
+    let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
+    let mut on_disk = Vec::new();
+    for uuid in uuids {
+        on_disk.push(records_on_disk(&crashed, HERE, uuid).await);
+    }
+    crashed_server.shutdown().await;
     server.shutdown().await;
     assert_eq!((live, unloaded.len()), ([1, 0], 1), "boat, cow");
-    assert_eq!(records, [1, 1], "boat, cow");
+    assert_eq!((records, on_disk), ([0, 1], vec![1, 1]), "boat, cow");
     Ok(())
 }

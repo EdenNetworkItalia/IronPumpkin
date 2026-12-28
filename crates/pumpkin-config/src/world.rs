@@ -15,7 +15,8 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().lighting)]
     pub lighting: LightingEngineConfig,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
+    /// Number of ticks between two autosaves of the players and the worlds. If 0, only `/save-all`,
+    /// the stop, a leave and the unload of a chunk or a world save.
     #[serde(default = "default_autosave_ticks")]
     #[toml(default = Self::default().autosave_ticks)]
     pub autosave_ticks: u64,

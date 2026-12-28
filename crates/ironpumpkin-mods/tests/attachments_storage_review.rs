@@ -286,7 +286,7 @@ fn a_neoforge_level_file_loads() {
     // `world_version`; `SavedDataStorage.encodeUnchecked` calls `NbtUtils.addCurrentDataVersion`),
     // not the 5023 of the older file that was read.
     world.remove_data(mana());
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
     let root = read_gzip_compound_tag(std::fs::File::open(&path).unwrap()).unwrap();
     assert_eq!(root.get_int("DataVersion"), Some(5141));
     assert!(root.get_compound("data").unwrap().is_empty());

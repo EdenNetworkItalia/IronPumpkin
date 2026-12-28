@@ -1,6 +1,6 @@
-//! The saved data that the server holds in memory. A save takes an owned copy, and one writer
-//! thread writes the copies in the order in which they were taken, as vanilla
-//! `SavedDataStorage.scheduleSave`: the tick does not wait for the disk.
+//! The saved data that the server holds in memory. The snapshot of a save takes an owned copy, and
+//! its writer writes it, as vanilla `SavedDataStorage.scheduleSave`: the tick does not wait for the
+//! disk.
 //!
 //! Fail-safe data: a file keeps what the server does not use (see [`overlay`]), and a file that
 //! does not read is copied before anything replaces it.
@@ -16,7 +16,7 @@ mod stopwatches;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
@@ -27,8 +27,7 @@ use pumpkin_world::world_info::data_files::{
 };
 use pumpkin_world::world_info::old_data::prepare_saved_data;
 use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError};
-use tokio::sync::oneshot;
-use tracing::{error, warn};
+use tracing::warn;
 
 use self::bossbars::BossbarsFile;
 use self::command_storage::StorageFiles;
@@ -40,17 +39,13 @@ use super::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
 use crate::world::scoreboard::Scoreboard;
+use crate::world::snapshot::{SaveJob, all_of, guarded};
 use crate::world::stopwatches::Stopwatches;
 
 const STORAGE_FILE: &str = "command_storage.dat";
 
 /// The files that a write could not save.
 pub type SaveResult = Result<(), String>;
-
-type Job = (
-    Box<dyn FnOnce(&mut Written) -> SaveResult + Send>,
-    oneshot::Sender<SaveResult>,
-);
 
 /// The state that the files gave at the start.
 pub struct Loaded {
@@ -62,6 +57,10 @@ pub struct Loaded {
     pub command_storage: HashMap<String, NbtCompound>,
 }
 
+/// The file whose write panics.
+#[cfg(test)]
+pub static BREAKS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// A saved data file and the `data` compound that it holds. It is written only for new content.
 struct DataFile {
     path: PathBuf,
@@ -70,6 +69,8 @@ struct DataFile {
 
 impl DataFile {
     fn write(&mut self, data: NbtCompound) -> SaveResult {
+        #[cfg(test)]
+        assert!(lock(&BREAKS).as_ref() != Some(&self.path), "a test");
         if data == self.written {
             return Ok(());
         }
@@ -262,28 +263,37 @@ struct Copies {
 }
 
 impl Copies {
-    /// Writes each file. One that fails does not stop the others.
+    /// Writes each file. One that fails or panics keeps its old content and does not stop the others.
     fn write(self, written: &mut Written) -> SaveResult {
+        let sequences = self.sequences;
+        let mut results = vec![guarded("random_sequences.dat", || {
+            written.write_sequences(sequences.into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION))
+        })];
         let (kept, file) = &mut written.scoreboard;
-        let scoreboard = file.write(kept.content(&self.scoreboard));
+        results.push(guarded("scoreboard.dat", || {
+            file.write(kept.content(&self.scoreboard))
+        }));
         let (kept, file) = &mut written.bossbars;
-        let bossbars = file.write(kept.content(&self.bossbars.0, &self.bossbars.1));
+        results.push(guarded("custom_boss_events.dat", || {
+            file.write(kept.content(&self.bossbars.0, &self.bossbars.1))
+        }));
         let (kept, file) = &mut written.events;
-        let events = file.write(kept.content(&self.events.0, &self.events.1));
+        results.push(guarded("scheduled_events.dat", || {
+            file.write(kept.content(&self.events.0, &self.events.1))
+        }));
         let (kept, file) = &mut written.stopwatches;
-        let stopwatches = file.write(kept.content(&self.stopwatches.0, &self.stopwatches.1));
-
-        let mut results = vec![
-            written.write_sequences(
-                self.sequences
-                    .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
-            ),
-            scoreboard,
-            bossbars,
-            events,
-            stopwatches,
-        ];
-        for (namespace, data) in written.storage.content(self.command_storage) {
+        results.push(guarded("stopwatches.dat", || {
+            file.write(kept.content(&self.stopwatches.0, &self.stopwatches.1))
+        }));
+        let storage = &mut written.storage;
+        let contents = guarded("the command storage", || {
+            Ok(storage.content(self.command_storage))
+        });
+        let contents = contents.unwrap_or_else(|err| {
+            results.push(Err(err));
+            Vec::new()
+        });
+        for (namespace, data) in contents {
             let file = written
                 .storage_files
                 .entry(namespace)
@@ -295,59 +305,19 @@ impl Copies {
                         .join(STORAGE_FILE),
                     written: NbtCompound::new(),
                 });
-            results.push(file.write(data));
+            results.push(guarded("a command storage", || file.write(data)));
         }
-        let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
-        if failed.is_empty() {
-            Ok(())
-        } else {
-            Err(failed.join("; "))
-        }
+        all_of(results)
     }
 }
 
-/// The queue of the writer thread. The thread ends when the last sender drops.
-pub struct SavedData {
-    /// Held from the copy to the send, so that the queue has the order of the copies.
-    queue: Mutex<mpsc::Sender<Job>>,
-}
+/// What the files hold, for the write of the next copy.
+pub struct SavedData(Arc<Mutex<Written>>);
 
-/// Reads the saved data of the world and starts the writer.
+/// Reads the saved data of the world.
 pub fn load(world: &Path) -> Result<(SavedData, Loaded), WorldInfoError> {
-    let (mut written, loaded) = Written::load(world)?;
-    let (queue, jobs) = mpsc::channel::<Job>();
-    std::thread::Builder::new()
-        .name("Saved-Data".to_string())
-        .spawn(move || {
-            for (write, done) in jobs {
-                let result = write(&mut written);
-                if let Err(err) = &result {
-                    error!("Failed to save {err}");
-                }
-                // The autosave does not wait for the result.
-                let _ = done.send(result);
-            }
-        })
-        .map_err(WorldInfoError::IoError)?;
-    Ok((
-        SavedData {
-            queue: Mutex::new(queue),
-        },
-        loaded,
-    ))
-}
-
-impl SavedData {
-    fn send<W>(&self, copy: impl FnOnce() -> W) -> oneshot::Receiver<SaveResult>
-    where
-        W: FnOnce(&mut Written) -> SaveResult + Send + 'static,
-    {
-        let (done, result) = oneshot::channel();
-        let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        // A dead writer drops `done`, which the waiter reports.
-        let _ = queue.send((Box::new(copy()), done));
-        result
-    }
+    let (written, loaded) = Written::load(world)?;
+    Ok((SavedData(Arc::new(Mutex::new(written))), loaded))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -355,36 +325,25 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Server {
-    /// Takes the saved data of this moment and queues its write. It does not wait for the disk.
-    pub fn queue_saved_data(&self) -> oneshot::Receiver<SaveResult> {
-        self.saved_data.send(|| {
-            // One statement for each copy: the guard of a temporary lives to the end of its
-            // statement, and two locks at once can close a cycle with a command.
-            let sequences = lock(&self.random_sequences).snapshot();
-            let scoreboard = lock(&self.scoreboard).save_copy();
-            let bossbars = lock(&self.bossbars).save_copy();
-            let events = self.scheduled_functions.save_copy();
-            let stopwatches = lock(&self.stopwatches).save_copy();
-            let command_storage = lock(&self.command_storage).clone();
-            let copies = Copies {
-                sequences,
-                scoreboard,
-                bossbars,
-                events,
-                stopwatches,
-                command_storage,
-            };
-            move |written: &mut Written| copies.write(written)
-        })
-    }
-
-    /// Saves the saved data and waits until it and all earlier saves are on the disk.
-    ///
-    /// # Errors
-    /// Names the files that could not be written.
-    pub async fn save_saved_data(&self) -> SaveResult {
-        self.queue_saved_data()
-            .await
-            .unwrap_or_else(|_| Err("The writer of the saved data stopped".to_string()))
+    /// A copy of the saved data, for its write. The error names the files that did not write.
+    pub(crate) fn copy_saved_data(&self) -> SaveJob {
+        // One statement for each copy: the guard of a temporary lives to the end of its
+        // statement, and two locks at once can close a cycle with a command.
+        let sequences = lock(&self.random_sequences).snapshot();
+        let scoreboard = lock(&self.scoreboard).save_copy();
+        let bossbars = lock(&self.bossbars).save_copy();
+        let events = self.scheduled_functions.save_copy();
+        let stopwatches = lock(&self.stopwatches).save_copy();
+        let command_storage = lock(&self.command_storage).clone();
+        let copies = Copies {
+            sequences,
+            scoreboard,
+            bossbars,
+            events,
+            stopwatches,
+            command_storage,
+        };
+        let written = self.saved_data.0.clone();
+        Box::new(move || copies.write(&mut lock(&written)))
     }
 }
