@@ -615,12 +615,14 @@ fn read_sign_messages(list: &[NbtTag]) -> Option<[Cow<'static, str>; 4]> {
     {
         left_out(|| "a sign line past the text bounds".to_owned());
     }
-    Some([
-        read_sign_line(a)?,
-        read_sign_line(b)?,
-        read_sign_line(c)?,
-        read_sign_line(d)?,
-    ])
+    let line = |tag: &NbtTag| {
+        let Some(sent) = crate::item_stack::partial::text_for_client(tag) else {
+            return read_sign_line(tag);
+        };
+        left_out(|| "leaving out a part of a sign line".to_owned());
+        read_sign_line(&sent)
+    };
+    Some([line(a)?, line(b)?, line(c)?, line(d)?])
 }
 
 fn write_sign_text(

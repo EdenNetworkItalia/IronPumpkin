@@ -127,6 +127,14 @@ impl BlockEntity for BannerBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         self.write_nbt(&mut nbt);
+        if let Some(name) = &self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
+        {
+            nbt.put("CustomName", name.client_tag());
+        }
         Some(nbt)
     }
 

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_inventory::inventory::Clearable;
 use pumpkin_nbt::snbt::to_snbt;
@@ -51,6 +52,19 @@ fn saved_line(sign: &NbtCompound, side: &str, line: usize) -> NbtTag {
         .get_list("messages")
         .unwrap()[line]
         .clone()
+}
+
+/// The save of the sign that the picked `item` of `sign` places, as vanilla `BlockItem.place`
+/// with the block entity data of the pick.
+fn place_sign(sign: &SignBlockEntity, item: &ItemStack) -> NbtCompound {
+    let mut data = NbtCompound::new();
+    sign.write_nbt(&mut data);
+    sign.remove_components_from_tag(&mut data);
+    let placed = SignBlockEntity::from_nbt(&data, BlockPos::new(2, 64, 2));
+    placed.apply_item_components(item);
+    let mut saved = NbtCompound::new();
+    placed.write_nbt(&mut saved);
+    saved
 }
 
 fn plain_text(message: &str) -> String {
@@ -280,4 +294,28 @@ fn a_client_gets_an_empty_line_for_a_kept_line() {
         sign.write_nbt(&mut saved);
         assert_eq!(saved_line(&saved, "front_text", 0), unread);
     }
+}
+
+/// A client does not decode the style, so it gets the line without it. The save and a picked sign
+/// keep it.
+#[test]
+fn a_sign_line_with_a_bad_style_goes_to_no_client() {
+    let position = BlockPos::new(1, 64, 2);
+    let bad =
+        pumpkin_nbt::snbt::parse_snbt(r#"{text:"a",click_event:{action:"open_file",path:"a"}}"#)
+            .unwrap();
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, bad.clone()));
+    let sign = SignBlockEntity::from_nbt(&nbt, position);
+    let sent = sign.chunk_data_nbt().unwrap();
+    let line = saved_line(&sent, "front_text", 0);
+    assert!(!to_snbt(&line).contains("open_file"), "{}", to_snbt(&line));
+    assert_eq!(TextComponent::from_nbt(&line).get_text(), "a");
+
+    let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+    sign.collect_item_components(&mut item);
+    let sent = for_client(|| item.to_nbt()).unwrap();
+    assert!(!format!("{sent:?}").contains("open_file"), "{sent:?}");
+    let placed = place_sign(&sign, &item);
+    assert_eq!(saved_line(&placed, "front_text", 0), bad);
 }

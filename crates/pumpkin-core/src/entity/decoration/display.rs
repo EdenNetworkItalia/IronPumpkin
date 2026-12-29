@@ -1,3 +1,4 @@
+use crate::saved_name::read_legacy_text;
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
@@ -933,6 +934,8 @@ impl EntityBase for ItemDisplayEntity {
 pub struct TextDisplayEntity {
     pub display: DisplayEntity,
     pub text: Mutex<TextComponent>,
+    /// A saved `text` that did not load in full, written back while the text stays.
+    kept_text: Mutex<Option<NbtTag>>,
     pub line_width: AtomicI32,
     pub background: AtomicI32,
     pub text_opacity: AtomicI8,
@@ -944,6 +947,7 @@ impl TextDisplayEntity {
         Arc::new(Self {
             display: DisplayEntity::new(entity),
             text: Mutex::new(TextComponent::text("")),
+            kept_text: Mutex::new(None),
             line_width: AtomicI32::new(200),
             background: AtomicI32::new(1_073_741_824),
             text_opacity: AtomicI8::new(-1),
@@ -959,6 +963,10 @@ impl TextDisplayEntity {
     }
 
     pub fn set_text(&self, text: TextComponent) {
+        *self
+            .kept_text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *self
             .text
             .lock()
@@ -1091,13 +1099,14 @@ impl EntityBase for TextDisplayEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
-        let text_json_res = pumpkin_util::serde_json::to_string(
-            &*self
-                .text
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        if let Ok(text_json) = text_json_res {
+        let kept = self
+            .kept_text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(kept) = kept {
+            nbt.put("text", kept);
+        } else if let Ok(text_json) = pumpkin_util::serde_json::to_string(&self.get_text()) {
             nbt.put_string("text", text_json);
         }
         nbt.put_int("line_width", self.line_width.load(Ordering::Relaxed));
@@ -1120,13 +1129,16 @@ impl EntityBase for TextDisplayEntity {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
-        if let Some(text_json) = nbt.get_string("text")
-            && let Ok(component) = pumpkin_util::serde_json::from_str(text_json)
-        {
+        if let Some(tag) = nbt.get("text") {
+            let (text, saved) = read_legacy_text("text display", tag);
             *self
                 .text
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = component;
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = text;
+            *self
+                .kept_text
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = saved;
         }
         if let Some(lw) = nbt.get_int("line_width") {
             self.line_width.store(lw, Ordering::Relaxed);

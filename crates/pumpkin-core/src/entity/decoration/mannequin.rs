@@ -1,3 +1,4 @@
+use crate::saved_name::read_saved_text;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -296,7 +297,7 @@ impl EntityBase for MannequinEntity {
         let hide_description = nbt.get_bool("hide_description").unwrap_or(false);
         let (description, kept) = nbt.get("description").map_or_else(
             || (default_description(), None),
-            TextComponent::from_saved_nbt,
+            |tag| read_saved_text("mannequin", tag),
         );
         self.set_description_state(description, hide_description);
         *self

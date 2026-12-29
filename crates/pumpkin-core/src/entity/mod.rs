@@ -2,6 +2,7 @@ use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::saved_name::read_legacy_text;
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -8000,21 +8001,9 @@ impl Entity {
             // Vanilla stores a text component tag; a string is literal text. Older
             // Pumpkin saves hold a JSON string (same data version, so it can't be told
             // apart by version); the writer never emits a literal starting with '{'.
-            let component = match name {
-                NbtTag::String(json) if json.starts_with('{') => {
-                    pumpkin_util::serde_json::from_str(json).ok()
-                }
-                _ => None,
-            }
-            .or_else(|| TextComponent::try_from_nbt(name));
-            let kept = component.is_none();
-            // set_custom_name also updates the synced tracked data
-            self.set_custom_name(component.unwrap_or_else(TextComponent::empty));
-            *self
-                .kept_custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                kept.then(|| Box::new((self.custom_name.load_full(), name.clone())));
+            let (component, saved) = read_legacy_text("entity", name);
+            // It also updates the synced tracked data.
+            self.set_saved_custom_name(component, saved);
         } else {
             self.clear_custom_name();
             *self

@@ -1553,6 +1553,20 @@ impl TextComponent {
         )
     }
 
+    /// The saved text component `tag` without the style that
+    /// [`Self::from_saved_nbt_with`] leaves out. `None` when it has no such style.
+    #[must_use]
+    pub fn without_bad_style(
+        tag: &pumpkin_nbt::tag::NbtTag,
+        is_known: &dyn Fn(&pumpkin_nbt::compound::NbtCompound) -> bool,
+    ) -> Option<pumpkin_nbt::tag::NbtTag> {
+        if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
+            return None;
+        }
+        let mut readable = tag.clone();
+        saved::remove_bad_style(&mut readable, is_known).then_some(readable)
+    }
+
     /// Creates a new text component with plain text content.
     ///
     /// # Arguments

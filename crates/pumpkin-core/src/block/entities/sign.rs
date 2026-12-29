@@ -20,6 +20,7 @@ use crate::entity::player::Player;
 use crate::world::World;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{read_sign_line, write_sign_line};
+use pumpkin_data::item_stack::partial;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
@@ -106,8 +107,8 @@ fn is_readable_line(tag: &NbtTag) -> bool {
     })
 }
 
-/// Takes the lines of `key` that the server cannot hold as JSON out of `text`. An empty line
-/// replaces each, so `SignTextFrontImpl::read_data` still reads the other lines.
+/// Takes the lines of `key` that the server cannot hold as JSON, or that a client does not
+/// decode, out of `text`. The line that the server shows replaces each.
 fn take_unreadable_lines(
     text: &mut Cow<'_, NbtTag>,
     key: &str,
@@ -116,20 +117,34 @@ fn take_unreadable_lines(
     let Some(lines) = text
         .extract_compound()
         .and_then(|text| text.get_list(key))
-        .filter(|lines| lines.len() == SignText::LINES && !lines.iter().all(is_readable_line))
+        .filter(|lines| lines.len() == SignText::LINES)
     else {
         return kept;
     };
     let mut lines = lines.to_vec();
     for (line, kept) in lines.iter_mut().zip(&mut kept) {
-        if !is_readable_line(line) {
-            *kept = Some(KeptMessage {
-                tag: std::mem::replace(line, NbtTag::String("".into())),
-                json: component_to_json(&TextComponent::empty()),
-            });
-        }
+        let shown = if is_readable_line(line) {
+            let Some(shown) = partial::text_for_client(line) else {
+                continue;
+            };
+            shown
+        } else {
+            NbtTag::String("".into())
+        };
+        let json = read_sign_line(&shown)
+            .filter(|json| !json.is_empty())
+            .map_or_else(
+                || component_to_json(&TextComponent::empty()),
+                |json| json.into_owned().into_boxed_str(),
+            );
+        *kept = Some(KeptMessage {
+            tag: std::mem::replace(line, shown),
+            json,
+        });
     }
-    if let NbtTag::Compound(text) = text.to_mut() {
+    if kept.iter().any(Option::is_some)
+        && let NbtTag::Compound(text) = text.to_mut()
+    {
         text.put_list(key, lines);
     }
     kept

@@ -257,6 +257,12 @@ pub fn text(tag: &NbtTag) -> Option<TextComponent> {
     Some(text)
 }
 
+/// The saved text `tag` as a client decodes it, when that differs from `tag`.
+#[must_use]
+pub fn text_for_client(tag: &NbtTag) -> Option<NbtTag> {
+    TextComponent::without_bad_style(tag, &is_known_event)
+}
+
 /// The most items inside each other, through the hover events of texts in the data of a holder, that
 /// a client gets. The check of each one reads all that is in it again.
 const MAX_HOVER_ITEMS: u32 = 4;

@@ -748,3 +748,25 @@ fn a_sign_line_past_the_text_bounds_stays_on_the_item() {
     let front = stack.get_data_component::<SignTextFrontImpl>().unwrap();
     assert_eq!(front.messages[1], "");
 }
+
+/// A client does not decode the style, so it gets the sign line without it.
+#[test]
+fn a_sign_line_with_a_bad_style_stays_off_the_client() {
+    frozen();
+    let mut side = compound(r#"{color:"red",has_glowing_text:0b}"#);
+    let line = NbtTag::Compound(compound(
+        r#"{text:"a",click_event:{action:"open_file",path:"a"}}"#,
+    ));
+    let mut lines = vec![NbtTag::String("".into()); 4];
+    lines[0] = line;
+    side.put_list("messages", lines);
+    let value = NbtTag::Compound(side);
+    let name = "minecraft:sign_text_front";
+    let stack = ItemStack::read_item_stack(&item("minecraft:stone", name, value.clone())).unwrap();
+    let sent = for_client(|| stack.to_nbt()).unwrap();
+    let sent = sent.get_compound("components").unwrap();
+    assert!(!to_snbt(sent.get(name).unwrap()).contains("open_file"));
+    let saved = stack.to_nbt().unwrap();
+    let saved = saved.get_compound("components").unwrap();
+    assert_eq!(saved.get(name), Some(&value));
+}

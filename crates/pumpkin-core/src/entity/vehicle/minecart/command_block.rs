@@ -1,3 +1,4 @@
+use crate::saved_name::read_saved_text;
 use std::sync::{
     Arc, Mutex as StdMutex,
     atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering},
@@ -279,7 +280,7 @@ impl CommandBlockMinecart {
             .store(nbt.get_int("SuccessCount").unwrap_or(0), Ordering::Relaxed);
         let (custom_name, kept_custom_name) = nbt
             .get("CustomName")
-            .map(TextComponent::from_saved_nbt)
+            .map(|tag| read_saved_text("command block minecart", tag))
             .unzip();
         *self
             .custom_name
@@ -295,7 +296,7 @@ impl CommandBlockMinecart {
         self.track_output.store(track_output, Ordering::Relaxed);
         let (last_output, kept_last_output) = if track_output {
             nbt.get("LastOutput")
-                .map(TextComponent::from_saved_nbt)
+                .map(|tag| read_saved_text("command block minecart output", tag))
                 .unzip()
         } else {
             (None, None)
@@ -319,5 +320,44 @@ impl CommandBlockMinecart {
         self.last_execution.store(last_exec, Ordering::Relaxed);
 
         self.on_updated(entity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestServer;
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    #[tokio::test]
+    async fn a_command_block_minecart_sends_no_undecodable_text_after_a_load() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let entity = Entity::new(
+            world,
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COMMAND_BLOCK_MINECART,
+        );
+        let bad = pumpkin_nbt::snbt::parse_snbt(
+            r#"{text:"x",hover_event:{action:"show_item",id:"gone:item",count:1}}"#,
+        )
+        .unwrap();
+        let mut nbt = NbtCompound::new();
+        nbt.put("CustomName", bad.clone());
+        nbt.put("LastOutput", bad.clone());
+        let minecart = CommandBlockMinecart::new();
+        minecart.read_nbt(&entity, &nbt);
+        let plain = NbtTag::String("x".into());
+        let sent =
+            |text: &TextComponent| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4);
+        assert_eq!(sent(&minecart.get_last_output_or_empty()), plain);
+        let name = minecart.custom_name.lock().unwrap().clone().unwrap();
+        assert_eq!(sent(&name), plain);
+        let mut saved = NbtCompound::new();
+        minecart.write_nbt(&mut saved);
+        assert_eq!(saved.get("CustomName"), Some(&bad));
+        assert_eq!(saved.get("LastOutput"), Some(&bad));
     }
 }
