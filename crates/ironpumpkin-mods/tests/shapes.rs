@@ -1,4 +1,4 @@
-//! Scenarios of the spec `neoforge-shapes` (`openspec/changes/neoforge-shaped-plugin-api`) on a
+//! Scenarios of the spec `neoforge-shapes` (`openspec/specs`) on a
 //! real server: the shape reads of vanilla blocks, the collision tests, and the declared shapes of
 //! mod blocks in entity collision, ray traces and support checks. The content registry freezes
 //! once per process, so this file is its own test binary.

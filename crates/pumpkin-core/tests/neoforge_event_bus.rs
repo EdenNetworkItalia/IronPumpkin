@@ -1,4 +1,4 @@
-//! The `NeoForge` event bus as Pumpkin events (`openspec/changes/neoforge-shaped-plugin-api`,
+//! The `NeoForge` event bus as Pumpkin events (`openspec/specs`,
 //! spec `neoforge-event-bus`): the dispatch order, receive-canceled, the parent events, the
 //! guardrail of no event without a handler, and one test per event row of the first slice of the
 //! catalogue, against a server of the support module.

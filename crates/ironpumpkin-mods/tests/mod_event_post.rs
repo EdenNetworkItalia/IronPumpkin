@@ -1,4 +1,4 @@
-//! `IEventBus#post` and `ModList#get` on a real server (`openspec/changes/neoforge-shaped-plugin-api`,
+//! `IEventBus#post` and `ModList#get` on a real server (`openspec/specs`,
 //! spec `neoforge-event-bus`): the mod `poster` defines its own event type and posts it with
 //! `PluginManager::fire_blocking`, the mod `listener` handles it, and `ModList::get` lists both
 //! mods after `init_mods`. This file is its own test binary: the mod list is set once per process.

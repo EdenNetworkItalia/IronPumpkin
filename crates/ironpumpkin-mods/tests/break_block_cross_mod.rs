@@ -1,5 +1,5 @@
 //! Scenario "A mod cancels the break of another mod's block" of the spec `neoforge-event-bus`
-//! (`openspec/changes/neoforge-shaped-plugin-api`), with two native mods on a real server: mod A
+//! (`openspec/specs`), with two native mods on a real server: mod A
 //! registers the block `moda:ore`, mod B cancels `BlockBreakEvent` (`NeoForge` `BreakBlockEvent`)
 //! for it. The content registry freezes once per process, so this file is its own test binary.
 #![expect(

@@ -1,5 +1,5 @@
 //! The `NeoForge` entity, mob and spawn events (`event.entity` and the mob and spawn events of
-//! `event.entity.living`, task 2.15 of `openspec/changes/neoforge-shaped-plugin-api`) as Pumpkin
+//! `event.entity.living`, task 2.15 of `openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api`) as Pumpkin
 //! events: one test per row that fires from its `NeoForge` fire site, with the cancel or the
 //! write-back of the row, against a server of the support module.
 //!

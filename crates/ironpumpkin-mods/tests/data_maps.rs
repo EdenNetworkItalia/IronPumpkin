@@ -1,5 +1,5 @@
 //! The scenarios of the spec `neoforge-data-maps`
-//! (`openspec/changes/neoforge-shaped-plugin-api`) that need a server: a mod registers a data map
+//! (`openspec/specs`) that need a server: a mod registers a data map
 //! type and `/reload` reads the files of the world data packs. The types register once per
 //! process, so this file is its own test binary.
 #![expect(

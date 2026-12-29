@@ -1,5 +1,5 @@
 //! The `NeoForge` player events (`event.entity.player`, task 2.12 of
-//! `openspec/changes/neoforge-shaped-plugin-api`) as Pumpkin events: one test per row that
+//! `openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api`) as Pumpkin events: one test per row that
 //! fires from its `NeoForge` fire site, the cancel and write-back tests of the player family and
 //! the concrete parent `PlayerContainerEvent`, against a server of the support module.
 //!

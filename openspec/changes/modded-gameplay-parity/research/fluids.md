@@ -396,7 +396,7 @@ This is the largest cost and the one place where option choice changes performan
 
 ## 5. Demand
 
-Source: `openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md` (414 mods; "Mods (srv)" counts
+Source: `docs/neoforge-inventory/modpack-usage.md` (414 mods; "Mods (srv)" counts
 mods with a server or mixed class that references the class) and `mapping-table.md` section "Modpack coverage".
 
 | Item | Mods (srv) | Refs | Source line |

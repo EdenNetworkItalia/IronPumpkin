@@ -51,7 +51,7 @@ use bindings::pumpkin::plugin::{
 };
 
 /// The events of the table "Mutators and their events" of
-/// `openspec/changes/neoforge-shaped-plugin-api/design.md`, with the name that the log shows. An
+/// `openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api/design.md`, with the name that the log shows. An
 /// event without an event type registers with that name on `neoforge-events`.
 
 const EVENTS: [(Option<EventType>, &str); 33] = [

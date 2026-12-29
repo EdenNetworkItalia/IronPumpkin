@@ -1,4 +1,4 @@
-//! The one event pipeline (`openspec/changes/neoforge-shaped-plugin-api`, spec
+//! The one event pipeline (`openspec/specs`, spec
 //! `neoforge-event-bus`, requirement "One event pipeline"): a world mutation that a mod performs
 //! through the Pumpkin types fires the Pumpkin event of the vanilla action, with the cause
 //! resolved to its owner, and a cancel leaves the world as it was. The table "Mutators and their

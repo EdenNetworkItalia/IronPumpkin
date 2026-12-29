@@ -1,4 +1,4 @@
-//! The mod network API (`openspec/changes/neoforge-shaped-plugin-api`, spec `neoforge-network`)
+//! The mod network API (`openspec/specs`, spec `neoforge-network`)
 //! against a server of the support module: the payload registration step, the negotiation of a
 //! required channel, the per-channel dispatch in play and in configuration, the payload context,
 //! the send helpers and the finish request of a mod task.

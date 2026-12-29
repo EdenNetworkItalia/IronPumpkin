@@ -1,5 +1,5 @@
 //! The scenarios of the spec `neoforge-capabilities`
-//! (`openspec/changes/neoforge-shaped-plugin-api`) that need a server: its world loads and unloads
+//! (`openspec/specs`) that need a server: its world loads and unloads
 //! chunks.
 #![expect(
     clippy::unwrap_used,

@@ -1,5 +1,5 @@
 //! `RegisterEvent` through the event bus of a real server, and the registry and tag lookups over
-//! the frozen tables (`openspec/changes/neoforge-shaped-plugin-api`, spec
+//! the frozen tables (`openspec/specs`, spec
 //! `neoforge-registration`). The server runs `init_mods` as its startup hook and freezes the
 //! content registry once per process, so this file is its own test binary. The server lives in a
 //! directory of the process under `CARGO_TARGET_TMPDIR`, runs no ticker and binds no port.

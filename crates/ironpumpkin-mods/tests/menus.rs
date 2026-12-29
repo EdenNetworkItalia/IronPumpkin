@@ -1,4 +1,4 @@
-//! The scenarios of the spec `neoforge-menus` (`openspec/changes/neoforge-shaped-plugin-api`) on a
+//! The scenarios of the spec `neoforge-menus` (`openspec/specs`) on a
 //! real server: menus of vanilla menu types over the four slot sources, the menu callbacks, the
 //! data slots and the close from a callback.
 #![expect(

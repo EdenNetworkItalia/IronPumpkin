@@ -1,5 +1,5 @@
 //! Data component types, sound events, mob effects and attributes of a native mod on a real
-//! server (`openspec/changes/neoforge-shaped-plugin-api`, spec `neoforge-registration`,
+//! server (`openspec/specs`, spec `neoforge-registration`,
 //! requirements "Data components, sound events, mob effects and attributes" and "Access to mod
 //! components, effects and attributes"). The server runs `init_mods` as its startup hook and
 //! freezes the registries once per process, so this file is its own test binary. It uses the

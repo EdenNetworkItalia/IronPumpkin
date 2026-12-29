@@ -1,4 +1,4 @@
-//! Scenarios of the spec `neoforge-loot` (`openspec/changes/neoforge-shaped-plugin-api`) on a real
+//! Scenarios of the spec `neoforge-loot` (`openspec/specs`) on a real
 //! server: a mod registers a modifier type, a world data pack ships the modifier files, and the
 //! rolls of the server see them, after startup and after `/reload`. A loot table of the same pack
 //! checks the table lookup of the loot context. The modifier types freeze once

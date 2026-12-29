@@ -1,5 +1,5 @@
 //! The `NeoForge` registration events and the behaviour by type of a native mod, on the live
-//! registries of a real server (`openspec/changes/neoforge-shaped-plugin-api`, spec
+//! registries of a real server (`openspec/specs`, spec
 //! `neoforge-registration`, requirements "Registration events" and "Behaviour by type"). The
 //! server runs `init_mods` as its startup hook and freezes the content registry once per process,
 //! so this file is its own test binary. It reuses the server and player support of the

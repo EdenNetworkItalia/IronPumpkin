@@ -69,7 +69,7 @@ codegen only. The server binary does not read it at run time for generation.
 
 ## 2. What the reference modpack needs
 
-Demand (`openspec/changes/neoforge-shaped-plugin-api/`):
+Demand (`openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api/`):
 
 - `mapping-table.md:993` section 15 "World generation": 72 rows, `Heightmap` 58 mods,
   `Feature` 24, `GenerationStep` 21. `mapping-table.md:1161-1163` `BiomeModifier` gap.

@@ -1,4 +1,4 @@
-//! The scenarios of the spec `neoforge-attachments` (`openspec/changes/neoforge-shaped-plugin-api`)
+//! The scenarios of the spec `neoforge-attachments` (`openspec/specs`)
 //! on a real server: saving on every holder, copy on death and the sync to `NeoForge` clients.
 #![expect(
     clippy::unwrap_used,

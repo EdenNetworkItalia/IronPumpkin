@@ -1,6 +1,6 @@
 # Mapping table
 
-This table maps the NeoForge 26.4.1 API to its counterpart in `ironpumpkin-mods` (the native API for mods) or in Pumpkin. It is the porting guide: a mod author looks up the NeoForge class and finds what to use. IronPumpkin takes the semantics and the catalogue of NeoForge, not its shape (`openspec/changes/neoforge-shaped-plugin-api/design.md`, section "NeoForge semantics, Pumpkin shape"). It has two parts: every server-side row of the inventory in design.md (#34), and the modpack coverage section, which ranks the gaps of the reference modpack scan (`modpack-usage.md`, #46) with a verdict each and maps the Minecraft, NeoForge and Mojang classes outside the inventory that mods use.
+This table maps the NeoForge 26.4.1 API to its counterpart in `ironpumpkin-mods` (the native API for mods) or in Pumpkin. It is the porting guide: a mod author looks up the NeoForge class and finds what to use. IronPumpkin takes the semantics and the catalogue of NeoForge, not its shape (`openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api/design.md`, section "NeoForge semantics, Pumpkin shape"). It has two parts: every server-side row of the inventory in design.md (#34), and the modpack coverage section, which ranks the gaps of the reference modpack scan (`modpack-usage.md`, #46) with a verdict each and maps the Minecraft, NeoForge and Mojang classes outside the inventory that mods use.
 
 How to read it:
 

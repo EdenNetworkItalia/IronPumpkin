@@ -1,4 +1,4 @@
-//! Task 2.18 of `openspec/changes/neoforge-shaped-plugin-api`: v0.2 Wasm plugins and native mods
+//! Task 2.18 of `openspec/changes/archive/2026-12-29-neoforge-shaped-plugin-api`: v0.2 Wasm plugins and native mods
 //! share the one dispatch of `PluginManager::fire_dyn` for every event of the table "Mutators and
 //! their events" of `design.md`, and the scenarios "One dispatch for native and Wasm handlers" and
 //! "One event pipeline" of the spec `neoforge-event-bus`.
