@@ -10,8 +10,11 @@
 use std::sync::LazyLock;
 
 use pumpkin_data::dynamic::{self, BlockDefinition, BlockPropertyDefinition};
-use pumpkin_data::{Block, BlockStateId, Mirror, Rotation};
+use pumpkin_data::{Block, BlockState, BlockStateId, Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
 use pumpkin_world::generation::structure::template::{
     BlockStateResolver, PaletteEntry, StructureProcessor, StructureTemplate,
     register_dynamic_processor_list,
@@ -183,4 +186,36 @@ fn a_rule_output_keeps_mod_properties() {
         panic!("one rule processor")
     };
     assert_eq!(rules[0].output_state.id, blue);
+}
+
+/// `BlockStateMatchTest.test` and `RandomBlockStateMatchTest.test` compare the whole state.
+#[test]
+fn rule_predicates_compare_every_mod_property() {
+    let blue = state(&[("color", "blue")]);
+    let old_blue = state(&BLUE);
+    let processors = register_dynamic_processor_list(
+        "test:matching",
+        r#"[{"processor_type":"minecraft:rule","rules":[
+            {"input_predicate":{"predicate_type":"minecraft:blockstate_match",
+                "block_state":{"id":"test:sprout","properties":{"color":"blue"}}},
+             "output_state":"minecraft:stone"},
+            {"input_predicate":{"predicate_type":"minecraft:random_blockstate_match",
+                "probability":1.0,
+                "block_state":{"id":"test:sprout","properties":{"color":"blue"}}},
+             "output_state":"minecraft:stone"}]}]"#,
+    )
+    .unwrap();
+    let [StructureProcessor::Rule(rules)] = processors.as_ref() else {
+        panic!("one rule processor")
+    };
+    let mut random = LegacyRand::from_seed(0);
+    for rule in rules {
+        let mut matches = |id| {
+            rule.input_predicate
+                .test(BlockState::from_id(id), &mut random)
+        };
+        assert!(matches(blue));
+        assert!(!matches(old_blue));
+        assert!(!matches(SPROUT.default_state.id));
+    }
 }
