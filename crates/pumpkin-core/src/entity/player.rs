@@ -4442,10 +4442,10 @@ impl Player {
             self.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::Location,
             );
-            self.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
-            );
         }
+        self.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
+        );
         if let Ok(mut adv) = self.advancements.try_lock() {
             adv.flush_dirty(self, true);
         }

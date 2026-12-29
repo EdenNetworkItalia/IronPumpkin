@@ -3428,3 +3428,25 @@ fn the_progress_notes_of_a_handler_that_left_are_dropped() {
 
     assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
 }
+
+/// Vanilla `ServerPlayer.tick` fires `CriteriaTriggers.TICK` in each tick, so the recipe of the
+/// crafting table does not wait for the 20th tick.
+#[test]
+fn the_tick_criterion_fires_in_the_first_tick() {
+    let _serial = support::serial();
+    let player = support::player("TickCriterion");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let recipe = pumpkin_data::advancement::Advancement::RECIPES_DECORATIONS_CRAFTING_TABLE;
+    let done =
+        || {
+            let advancements = player.advancements.lock().unwrap();
+            advancements.progress.map.get(recipe).is_some_and(
+                pumpkin_core::entity::player::advancement::AdvancementProgress::is_done,
+            )
+        };
+    assert!(!done());
+
+    player.tick(support::server());
+
+    assert!(done());
+}
