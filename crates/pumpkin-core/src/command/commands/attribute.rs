@@ -4,10 +4,13 @@ use crate::command::argument_types::client_parsed::IdStringArgumentType;
 use crate::command::argument_types::core::double::DoubleArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::attributes::ModifierOperation;
+use crate::entity::EntityBase;
+use crate::entity::attributes::{AttributeInstance, ModifierOperation};
+use crate::entity::living::LivingEntity;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
@@ -44,12 +47,34 @@ const NO_MODIFIER_ERROR: CommandErrorType<3> = CommandErrorType::new(
     translation::java::COMMANDS_ATTRIBUTE_FAILED_NO_MODIFIER,
 );
 
+/// The description id: `NeoForgeMod` names its attributes `neoforge.<path>`. A mod attribute has
+/// no description id in its registration, so it takes the vanilla form with its namespace.
 fn attribute_translation_key(attribute: &Attributes) -> String {
-    let path = attribute
-        .name
-        .strip_prefix("minecraft:")
-        .unwrap_or(attribute.name);
-    format!("attribute.name.{path}")
+    match attribute.name.split_once(':') {
+        Some(("neoforge", path)) => format!("neoforge.{path}"),
+        Some((namespace, path)) if namespace != "minecraft" => {
+            format!("attribute.name.{namespace}.{path}")
+        }
+        _ => format!(
+            "attribute.name.{}",
+            attribute.name.trim_start_matches("minecraft:")
+        ),
+    }
+}
+
+/// Vanilla `AttributeCommand.getEntityWithAttribute`.
+fn check_attribute(
+    target: &dyn EntityBase,
+    living: &LivingEntity,
+    attribute: &Attributes,
+) -> Result<(), CommandSyntaxError> {
+    if living.lacks_attribute(attribute) {
+        return Err(NO_ATTRIBUTE_ERROR.create_without_context(
+            target.get_name(),
+            TextComponent::translate(attribute_translation_key(attribute), []),
+        ));
+    }
+    Ok(())
 }
 
 struct GetExecutor {
@@ -71,17 +96,7 @@ impl CommandExecutor for GetExecutor {
             1.0
         };
 
-        let has_attr = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&attribute.id);
-        if !has_attr {
-            return Err(NO_ATTRIBUTE_ERROR.create_without_context(
-                target.get_name(),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-            ));
-        }
+        check_attribute(target.as_ref(), living, &attribute)?;
 
         if self.is_base {
             let base_value = living.get_attribute_base(&attribute);
@@ -135,17 +150,7 @@ impl CommandExecutor for BaseSetExecutor {
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
         let value = DoubleArgumentType::get(context, ARG_VALUE)?;
 
-        let has_attr = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&attribute.id);
-        if !has_attr {
-            return Err(NO_ATTRIBUTE_ERROR.create_without_context(
-                target.get_name(),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-            ));
-        }
+        check_attribute(target.as_ref(), living, &attribute)?;
 
         living.set_attribute_base(&attribute, value);
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -181,12 +186,7 @@ impl CommandExecutor for BaseResetExecutor {
 
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
 
-        if living.lacks_attribute(&attribute) {
-            return Err(NO_ATTRIBUTE_ERROR.create_without_context(
-                target.get_name(),
-                TextComponent::translate(attribute_translation_key(&attribute), []),
-            ));
-        }
+        check_attribute(target.as_ref(), living, &attribute)?;
 
         // Vanilla `AttributeMap#resetBaseValue`: the base value of the entity type.
         let default_val = crate::content::attributes::default_attributes(living.entity.entity_type)
@@ -230,18 +230,17 @@ impl CommandExecutor for ModifierAddExecutor {
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
         let modifier_id = IdStringArgumentType::get(context, ARG_ID)?.to_owned();
         let value = DoubleArgumentType::get(context, ARG_VALUE)?;
+        check_attribute(target.as_ref(), living, &attribute)?;
 
         let res = {
             let mut map = living
                 .attributes
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let inst = map.get_mut(&attribute.id).ok_or_else(|| {
-                NO_ATTRIBUTE_ERROR.create_without_context(
-                    target.get_name(),
-                    TextComponent::translate(attribute_translation_key(&attribute), []),
-                )
-            })?;
+            // Only an attribute that `NeoForge` gives has no instance here.
+            let inst = map
+                .entry(attribute.id)
+                .or_insert_with(|| AttributeInstance::new(attribute.default_value));
 
             if inst.modifiers.iter().any(|m| m.id == modifier_id) {
                 Err(MODIFIER_ALREADY_PRESENT_ERROR.create_without_context(
@@ -294,33 +293,22 @@ impl CommandExecutor for ModifierRemoveExecutor {
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
         let modifier_id = IdStringArgumentType::get(context, ARG_ID)?.to_owned();
 
-        let res = {
-            let mut map = living
-                .attributes
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let inst = map.get_mut(&attribute.id).ok_or_else(|| {
-                NO_ATTRIBUTE_ERROR.create_without_context(
-                    target.get_name(),
-                    TextComponent::translate(attribute_translation_key(&attribute), []),
-                )
-            })?;
+        check_attribute(target.as_ref(), living, &attribute)?;
 
-            inst.modifiers
-                .iter()
-                .find(|m| m.id == modifier_id)
-                .ok_or_else(|| {
-                    NO_MODIFIER_ERROR.create_without_context(
-                        TextComponent::translate(attribute_translation_key(&attribute), []),
-                        target.get_name(),
-                        TextComponent::text(modifier_id.clone()),
-                    )
-                })?;
-
-            inst.remove_modifier(&modifier_id);
-            Ok(())
-        };
-        res?;
+        let removed = living
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(&attribute.id)
+            .filter(|instance| instance.modifiers.iter().any(|m| m.id == modifier_id))
+            .map(|instance| instance.remove_modifier(&modifier_id));
+        if removed.is_none() {
+            return Err(NO_MODIFIER_ERROR.create_without_context(
+                TextComponent::translate(attribute_translation_key(&attribute), []),
+                target.get_name(),
+                TextComponent::text(modifier_id),
+            ));
+        }
 
         crate::entity::attributes::send_attribute_updates_for_living(
             living,
@@ -356,32 +344,22 @@ impl CommandExecutor for ModifierGetExecutor {
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
         let modifier_id = IdStringArgumentType::get(context, ARG_ID)?.to_owned();
 
-        let val = {
-            let map = living
-                .attributes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let inst = map.get(&attribute.id).ok_or_else(|| {
-                NO_ATTRIBUTE_ERROR.create_without_context(
-                    target.get_name(),
+        check_attribute(target.as_ref(), living, &attribute)?;
+
+        let val = living
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&attribute.id)
+            .and_then(|instance| instance.modifiers.iter().find(|m| m.id == modifier_id))
+            .map(|modifier| modifier.amount)
+            .ok_or_else(|| {
+                NO_MODIFIER_ERROR.create_without_context(
                     TextComponent::translate(attribute_translation_key(&attribute), []),
+                    target.get_name(),
+                    TextComponent::text(modifier_id.clone()),
                 )
             })?;
-
-            let modifier = inst
-                .modifiers
-                .iter()
-                .find(|m| m.id == modifier_id)
-                .ok_or_else(|| {
-                    NO_MODIFIER_ERROR.create_without_context(
-                        TextComponent::translate(attribute_translation_key(&attribute), []),
-                        target.get_name(),
-                        TextComponent::text(modifier_id.clone()),
-                    )
-                })?;
-
-            modifier.amount
-        };
         // `getAttributeModifier`: the feedback shows the value, the result
         // is it times the optional scale.
         let scale = DoubleArgumentType::get(context, ARG_SCALE).unwrap_or(1.0);
