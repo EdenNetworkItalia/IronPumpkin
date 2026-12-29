@@ -123,7 +123,7 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.83 (#132) Merge upstream/master at 44d881c32 (typed block properties, pump chunk format, 26.3 blocks)
 - [x] 2.84 (#133) Typed property paths drop the custom properties of mod blocks after the upstream merge
 - [x] 2.85 (#134) Chunk saves write DataVersion 5023 with the 26.2 palette keys: vanilla 26.3 cannot read them
-- [ ] 2.86 (#135) Structure template palette drops custom properties of mod blocks (parked, label `later`)
+- [x] 2.86 (#135) Structure template palette drops custom properties of mod blocks
 - [x] 2.87 (#140) Merge upstream/master at e9dc12e9a
 - [x] 2.88 (#141) Align with upstream: block predicates, bare-name palette, dimension argument
 - [x] 2.89 (#145) Native mods across several servers in one process
@@ -165,11 +165,11 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.125 (#265) Death drops that differ from vanilla: pillager and piglin inventories, the player drop delay and position, a spectator's drops
 - [x] 2.126 (#266) A player may survive /kill in a test, the thrower of an item is not found for a player, and two message argument differences
 - [x] 2.127 (#267) The advancements file and the JSON config files are overwritten after a read error, and level.dat_old is never tried
-- [ ] 2.128 (#268) An item name or lore that the server cannot decode is lost on save (parked, label `later`)
+- [x] 2.128 (#268) An item name or lore that the server cannot decode is lost on save
 - [x] 2.129 (#269) Merge upstream/master 80104db70: the port to Minecraft 26.4.1 and 132 more commits
 - [x] 2.130 (#270) Chunks are written with DataVersion 5136 but in the pre-26.4 layout, so vanilla 26.4 regenerates them
 - [x] 2.131 (#271) The nightly full CI fails: a /proc test off Linux, two stale doc examples, a noisy timing test, a stack overflow on ARM64
-- [ ] 2.132 (#272) Align the API inventory, two events and the captures with NeoForge 26.4.1
+- [x] 2.132 (#272) Align the API inventory, two events and the captures with NeoForge 26.4.1
 - [x] 2.133 (#274) The trial spawner fires events while it holds its own lock
 - [x] 2.134 (#275) The chest of an ocean ruin gets a loot seed that is not the vanilla one
 - [x] 2.135 (#276) The autosave does not write live entities, so a crash loses them
@@ -189,6 +189,11 @@ The acceptance criteria and the evidence of each item are in its issue.
 - [x] 2.149 (#290) World border, weather and clocks do not survive a restart
 - [x] 2.150 (#291) world: folders of an old world layout are ignored without a message
 - [x] 2.151 (#294) Merge upstream 3b66305cb: World method moves, the plugin API compiler and 40 commits
+- [x] 2.152 (#297) Containers other than chests lose their loot table on load, and four smaller keys
+- [x] 2.153 (#298) Close the drift between the M4 specification and the code: trade offers, six fire sites, the patch check
+- [x] 2.154 (#299) Close the drift between the M4 specs and the mod API: menu close, config backup, attachments, chest caches
+- [x] 2.155 (#300) An attribute of a mod gives the Wasm host an enum value that does not exist
+- [x] 2.156 (#301) Entities lose the block state of an absent mod
 
 ## Workflow follow-up
 
