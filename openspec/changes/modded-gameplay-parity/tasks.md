@@ -29,12 +29,12 @@ At most four lanes build at once. The three long chains start first, each in its
 
 A task starts when its start condition is true and a lane is free. "Needs done" means that each task in the column "Needs" is on master. A lane whose next task waits takes the next task of lane 4, or a small task.
 
-The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30, 6.32, 6.33, 6.34 and 6.35 are open. Compare the files of these tasks with the running tasks before the start.
+The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30, 6.33, 6.34 and 6.35 are open. Compare the files of these tasks with the running tasks before the start.
 
 | Task | Needs | Shares a file with | Start condition |
 |:--|:--|:--|:--|
 | 6.2 Id table and run-time sync rows | nothing | none | now, first in lane 1 |
-| 6.4 Mod block entity types | 6.2 | 6.7, 6.13, 6.16, 6.25, 6.41, 6.44, 6.47, 6.48, 6.49 | needs done |
+| 6.4 Mod block entity types | 6.2 | 6.7, 6.13, 6.16, 6.25, 6.32, 6.41, 6.44, 6.47, 6.48, 6.49, 6.55, 6.56 | needs done |
 | 6.18 Fluid content kind | 6.2, 6.4, 6.41 | 6.13, 6.44 | needs done |
 | 6.19 Mod fluid flow and contact rules | 6.17, 6.18, 6.47 | none | needs done |
 | 6.21 Entities in mod fluids | 6.19, 6.23 | 6.5, 6.6, 6.36, 6.44, 6.48 | needs done |
@@ -46,29 +46,38 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.9 Data conditions | 6.3, 6.41 | 6.6, 6.36, 6.37, 6.43 | needs done |
 | 6.10 Mod recipe types and the recipe snapshot | 6.2, 6.9 | 6.23 | needs done; the bench can land before |
 | 6.11 Custom ingredients, recipe sync and recipe rows | 6.10, 6.47 | none | needs done |
-| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
+| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.32, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49, 6.52, 6.55 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
 | 6.14 Decoder registry use sites | 6.3, 6.9 | 6.6, 6.36 | needs done; the part in `pumpkin-util` needs only 6.3 |
 | 6.37 Enchantment effect registries | 6.3, 6.36 | 6.9 | needs done |
 | 6.25 Feature overlay | nothing | 6.4 | now, first in lane 3 |
 | 6.26 Runtime JSON reader and differential test | 6.8, 6.9, 6.25 | 6.36, 6.43, 6.45 | needs done; the reader and its test need only 6.8 and 6.25 |
 | 6.28 Biome modifiers | 6.3, 6.26 | 6.36, 6.43, 6.44, 6.45, 6.49 | needs done |
-| 6.31 The last world generation design pass | nothing | 6.1 | now, on paper, without a lane |
-| 6.32 Implement the route of task 6.31 | 6.28, 6.31 | open | needs done |
-| 6.27 Mod world generation types | 6.3, 6.26 | none | needs done |
+| 6.31 The last world generation design pass | nothing | 6.1 | done, on paper |
+| 6.32 Mod biomes at run time | 6.28, 6.31, 6.41, 6.45 | 6.4, 6.36, 6.43, 6.44, 6.49 | needs done |
+| 6.55 Mod structures and structure sets | 6.26, 6.32 | 6.4, 6.36, 6.49, 6.51, 6.52, 6.53, 6.54 | needs done |
+| 6.56 Mod structure types, pieces and placements | 6.27, 6.55 | 6.4 | needs done |
+| 6.51 Carver lists per biome and mod carver types | 6.3, 6.28, 6.32 | 6.52, 6.53, 6.54, 6.55, 6.58 | needs done |
+| 6.52 Mod dimensions | 6.32 | 6.15, 6.16, 6.36, 6.43, 6.51, 6.55, 6.58 | needs done |
+| 6.53 Mod chunk generators and biome sources | 6.3, 6.45, 6.52 | 6.15, 6.51, 6.55 | needs done |
+| 6.54 Noise settings and density functions at run time | 6.3, 6.45, 6.53 | 6.51, 6.55, 6.58 | needs done; the reader and its differential test can start now |
+| 6.57 Mod structure processors and pool elements | 6.27, 6.55 | none | needs done |
+| 6.58 Structure modifiers | 6.28, 6.55 | 6.51, 6.52, 6.54 | needs done |
+| 6.59 Replaced vanilla features | 6.26 | 6.27 | needs done |
+| 6.27 Mod world generation types | 6.3, 6.26 | 6.59 | needs done |
 | 6.17 Shared flow code | nothing | none | now, first in lane 4 |
 | 6.3 Decoder registries | nothing | 6.6 | now; 6.9 waits for it |
 | 6.47 Fluid resources with components | nothing | 6.4, 6.36, 6.48 | now; 6.19 waits for it |
-| 6.16 Chunk tickets per mod | nothing | 6.4, 6.7, 6.15, 6.41, 6.46, 6.49 | now |
+| 6.16 Chunk tickets per mod | nothing | 6.4, 6.7, 6.15, 6.41, 6.46, 6.49, 6.52 | now |
 | 6.6 Item abilities | nothing | 6.3, 6.9, 6.14, 6.15, 6.21, 6.36, 6.41, 6.44 | now |
 | 6.7 Special plantables and farmland water | nothing | 6.4, 6.16, 6.36, 6.38, 6.41, 6.46, 6.49 | now, and 6.38 is not in work (both edit `is_water_nearby`) |
 | 6.5 Mod menu types and data slots | 6.2 | 6.21, 6.36, 6.44, 6.48 | needs done |
-| 6.15 Mod game rules | 6.2 | 6.6, 6.16, 6.36 | needs done, and 6.36 is not in work (both edit `handle_dyn`) |
-| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48 | needs done |
+| 6.15 Mod game rules | 6.2 | 6.6, 6.16, 6.36, 6.52, 6.53 | needs done, and 6.36 is not in work (both edit `handle_dyn`) |
+| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.32, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48, 6.52 | needs done |
 | 6.12 `command_argument_type` | 6.2 | none | needs done |
-| 6.44 Block sound sets of mod blocks | nothing | 6.4, 6.5, 6.6, 6.13, 6.18, 6.21, 6.28, 6.36, 6.41, 6.43, 6.45, 6.48, 6.49 | now |
+| 6.44 Block sound sets of mod blocks | nothing | 6.4, 6.5, 6.6, 6.13, 6.18, 6.21, 6.28, 6.32, 6.36, 6.41, 6.43, 6.45, 6.48, 6.49 | now |
 | 6.13 Mod-defined registries | 6.2, 6.3 | 6.4, 6.18, 6.29, 6.44, 6.49 | needs done |
 | 6.48 Custom holder sets | 6.2, 6.41 | 6.4, 6.5, 6.21, 6.36, 6.38, 6.43, 6.44, 6.47 | needs done |
-| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.36, 6.44, 6.46 | needs done |
+| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.32, 6.36, 6.44, 6.46, 6.55 | needs done |
 | 6.45 Mod datapack registries | 6.9, 6.13 | 6.26, 6.28, 6.36, 6.43, 6.44 | needs done |
 | 6.29 Extension interface hooks, first group | 6.1, 6.4, 6.44 | 6.13, 6.49 | needs done |
 | 6.30 Extension interface hooks, next groups | 6.29 | open | needs done; one task per group |
@@ -272,7 +281,7 @@ The chain 6.41, 6.9, 6.10, 6.11 comes first. 6.36 needs 6.41 and 6.23, so a free
 
 ### Lane 3: world generation
 
-The chain 6.25, 6.26, 6.28, 6.32 comes first. The design pass 6.31 needs no build, so it starts at once beside the lane.
+The chain 6.25, 6.26, 6.28, 6.32, 6.55, 6.56 comes first. The section "The last world generation design pass" of design.md gives the decisions for 6.32 and 6.51 to 6.59. A line "Size" estimates the changed lines without generated files: S is up to 500, M up to 1500, L more. The commit of a task with a codegen change holds the generated files.
 
 - [ ] 6.25 Feature overlay
   - Needs: nothing.
@@ -316,19 +325,113 @@ The chain 6.25, 6.26, 6.28, 6.32 comes first. The design pass 6.31 needs no buil
   - Verify: scenario "A mod ore" of requirement "JSON is the registration contract" of `neoforge-worldgen`.
   - Verify: requirement "Server-only content and cost" of `neoforge-worldgen`.
   - Verify: `cargo bench -p pumpkin-world` shows no significant regression without a biome modifier.
-- [ ] 6.31 The last world generation design pass
+- [x] 6.31 The last world generation design pass
   - Needs: nothing.
-  - Files: `openspec/changes/modded-gameplay-parity/design.md`.
-  - This is a design pass on paper. It uses the builder of the biome modifiers from design.md, so it can run before 6.28 lands.
-  - Cover `add_carvers`, `carver_type`, `chunk_generator`, `biome_source`, `density_function_type`, mod biomes, mod structures, `structure_modifier` and `structure_modifier_serializers`.
-  - Choose option S1 or the source patch route. Record the choice and the reason in design.md.
+  - Files: `openspec/changes/modded-gameplay-parity/design.md`, `tasks.md` and `specs/neoforge-worldgen/spec.md` of the same folder, `docs/neoforge-inventory/inventory.md`, `docs/neoforge-inventory/mapping-table.md`.
+  - The section "The last world generation design pass" of design.md has the result: the engine change for every row, and the tasks 6.32 and 6.51 to 6.59.
   - Verify: requirement "The last design pass" of `neoforge-worldgen`.
-  - Close the open question: option S1 or the source patch route.
-- [ ] 6.32 Implement the route of task 6.31
-  - Needs: 6.28, 6.31.
-  - Files: named by the design pass.
-  - Open the tasks of the chosen route in the issue.
-  - Verify: the scenarios of requirement "The last design pass" of `neoforge-worldgen`.
+- [ ] 6.32 Mod biomes at run time
+  - Size: L.
+  - Needs: 6.28, 6.31, 6.41, 6.45.
+  - Files: `data/dynamic_biomes.rs` (new), `data/loaded_tags.rs`, `tools/pumpkin-codegen/src/biome.rs`, `data/generated/biome.rs` (by codegen), `world/biome/custom.rs`, `world/biome/mod.rs`, `world/chunk/format/mod.rs`, `world/generation/biome_reader.rs` (new), `world/generation/biome_modifiers.rs`, `world/generation/feature_order.rs`, `world/generation/generator/mod.rs`, `world/generation/generator/biome_finder.rs`, `world/generation/generator/flat.rs`, `world/generation/proto_chunk.rs` (the feature step), `core/data/datapack/worldgen_registry_loader.rs` (new), `core/data/datapack/mod.rs`, `core/data/datapack/dynamic_registry_manager.rs`, `core/net/java/login/known_packs.rs`, `core/command/argument_types/resource_key.rs`, `core/command/commands/locate.rs`, `crates/pumpkin-command/src/argument_types/resource_or_tag.rs`, `mods/data_maps/consumers.rs`, `crates/pumpkin-plugin-host/src/world.rs`, `mods/worldgen_biomes.rs` (new).
+  - Create `worldgen_registry_loader.rs` with the name pass, the order of the kinds and the freeze of design.md. Call it once from `load_all_hooked_with_dimensions`, after the mod data pack registries and before the feature overlay freezes. Log each ignored `minecraft` file once.
+  - Read the biome files of mods with the full content of the 26.4.1 form. Take the JSON values of mod code through `mods/worldgen_biomes.rs`. Leak the values at the freeze.
+  - Let `Biome::from_id` and `Biome::from_name` fall through to the table in the codegen. Give the table and `apply_custom_registries` one list, so the ids agree. Fail the freeze above 256 biomes with `RegistryError::RangeExceeded`. Keep the ids on a reload.
+  - Add `Biome::full_name()`. Use it at each site that writes `minecraft:` in front of `registry_id`. Pass the full name at each site that looks a biome up by `id.path()`.
+  - Resolve a mod biome in a biome tag. Read the spawn costs of a mod biome through the accessor of 6.28.
+  - Take the feature order from the generator. Compute it from the possible biomes for a biome source with other biomes than the three vanilla lists.
+  - Leave an attribute that names a mod sound event or a mod particle out of the biome and the dimension type entries for a `Display` connection.
+  - Verify: requirements "Mod biomes", "Biome ids", "Mod biomes on the client" and "Biomes of an absent mod" of `neoforge-worldgen`.
+  - Verify: scenario "A replaced biome file" of requirement "Vanilla content of a data pack" of `neoforge-worldgen`.
+  - Verify: a differential test reads each vanilla biome file and compares it with the generated biome.
+  - Verify: requirement "Generation without mods" of `neoforge-worldgen`.
+- [ ] 6.51 Carver lists per biome and mod carver types
+  - Size: M.
+  - Needs: 6.3, 6.28, 6.32.
+  - Files: `world/generation/carver/mod.rs`, `world/generation/carver/mod_carver.rs` (new), `world/generation/carver/json_reader.rs` (new), `world/generation/carver/biome_cache.rs` (new), `world/generation/generator/mod.rs` (`uniform_carvers`), `world/generation/biome_modifiers.rs`, `data/dynamic_carvers.rs` (new), `tools/pumpkin-codegen/src/carver.rs`, `data/generated/carver.rs` (by codegen), `core/data/datapack/worldgen_registry_loader.rs`, `crates/pumpkin-world/benches/chunk_gen.rs`, `mods/carvers.rs` (new).
+  - Compare the effective carver lists of the possible biomes by content. Keep `uniform_carvers` when all are equal.
+  - Add the cache of 4096 `AtomicU64` slots for a generator with different lists only. Test it against the sampled biome with two positions that share a slot.
+  - Add the variant `Mod(u16)` to `CarverAdditionalConfig` and the trait `ModCarver` with `is_start_chunk` and `carve`. Register the types in a decoder registry.
+  - Read carver files of the types `minecraft:cave` and `minecraft:canyon` and of the mod types.
+  - Add `neoforge:add_carvers` and `neoforge:remove_carvers` to the built-in biome modifier types.
+  - Verify: requirements "Carver lists per biome" and "Mod carvers" of `neoforge-worldgen`.
+  - Verify: a differential test compares each vanilla carver file with the generated carver.
+  - Verify: the bench `carvers_generation_two_lists` exists, and requirement "Generation without mods" of `neoforge-worldgen` holds.
+- [ ] 6.52 Mod dimensions
+  - Size: L.
+  - Needs: 6.32.
+  - Files: `tools/pumpkin-codegen/src/dimension.rs`, `data/generated/dimension.rs` (by codegen), `data/dynamic_dimensions.rs` (new), `crates/pumpkin-protocol/src/java/client/play/login.rs`, `player_spawn_data.rs` of the same folder, `core/data/datapack/dimension_type.rs`, `core/data/datapack/mod.rs` (`resolve_dimensions`), `core/data/datapack/worldgen_registry_loader.rs`, `core/server/mod.rs`, `core/server/mod_dimensions.rs` (new), `core/block/blocks/fire/fire.rs` (the infiniburn tag), `world/level.rs` (`configured_generator`), `world/world_info/data_files.rs`, `mods/dimensions.rs` (new).
+  - Split the network id of the type from the identity: `id` (`u16`), `type_id` and `type_name`. Write `type_id` in the login and the respawn packets. Test two dimensions of one type: they are not equal.
+  - Let `Dimension::from_name` fall through to the table of the mod dimensions.
+  - Load the dimension files and the dimension types of mods. Open each mod dimension at the start with the generators `minecraft:flat` and `minecraft:noise`. The pack wins over `world_gen_settings.dat`.
+  - Treat an unknown generator type, biome source, biome or noise settings name as an error. Log it and do not open the dimension.
+  - Add the function that creates a dimension at run time. Save it in `world_gen_settings.dat` before its first chunk generates.
+  - Verify: requirements "Mod dimensions", "Dimension identity", "Dimensions at run time" and "Dimensions of an absent mod" of `neoforge-worldgen`.
+  - Verify: the section "Migration" of design.md (dimensions).
+- [ ] 6.53 Mod chunk generators and biome sources
+  - Size: M.
+  - Needs: 6.3, 6.45, 6.52.
+  - Files: `world/generation/mod_generators.rs` (new), `world/biome/mod.rs` (`ActiveBiomeSupplier`), `world/world_info/mod.rs` (`BiomeSource`), `world/generation/generator/mod.rs`, `core/server/mod_dimensions.rs`, `mods/chunk_generators.rs` (new).
+  - Add a decoder registry for the chunk generators. A decoder returns an `Arc<dyn CustomChunkGenerator>`.
+  - Add a decoder registry for the biome sources, with the trait `ModBiomeSource`, and the arm `Mod` of `ActiveBiomeSupplier`.
+  - Keep the fields of an unknown generator or biome source type when the settings are saved.
+  - Verify: requirements "Mod chunk generators" and "Mod biome sources" of `neoforge-worldgen`.
+- [ ] 6.54 Noise settings and density functions at run time
+  - Size: L.
+  - Needs: 6.3, 6.45, 6.53.
+  - Files: `world/generation/noise/router/json_reader.rs` (new), `world/generation/noise/router/mod_function.rs` (new), `world/generation/noise/router/proto_noise_router.rs`, `chunk_noise_router.rs` of the same folder, `world/generation/surface/json_reader.rs` (new), `world/generation/generator/mod.rs` (`new_with_all_settings`), `tools/pumpkin-codegen/src/noise_router.rs`, `data/generated/noise_router.rs` (by codegen), the derives in the codegen of `noise_settings.rs` and `material_rule.rs` with their generated files, `data/dynamic_noise.rs` (new), `core/data/datapack/worldgen_registry_loader.rs`, `mods/density_functions.rs` (new).
+  - Start with the reader and its differential test: they need only the generated values.
+  - Build `BaseNoiseRouters`, `NoiseSettings` and `MaterialRule` from the JSON, in the component order of the codegen.
+  - Add the component `Mod` with the trait `ModDensityFunction` and a decoder registry.
+  - Reject an unknown noise name and an unknown material rule type.
+  - Verify: requirements "Noise settings and density functions" and "Mod density functions" of `neoforge-worldgen`.
+  - Verify: the differential test compares each vanilla noise settings file with the generated values, and the samples at 1000 positions bit for bit.
+  - Verify: requirement "Generation without mods" of `neoforge-worldgen`.
+- [ ] 6.55 Mod structures and structure sets
+  - Size: L.
+  - Needs: 6.26, 6.32.
+  - Files: `tools/pumpkin-codegen/src/structures.rs`, `data/generated/structures.rs` (by codegen), `data/dynamic_structures.rs` (new), `data/loaded_tags.rs`, `world/generation/structure/json_reader.rs` (new), `world/generation/structure/mod.rs`, `start.rs`, `placement.rs` and `structures/jigsaw.rs` of the same folder, `world/generation/proto_chunk.rs`, `world/generation/proto_chunk_ironpumpkin.rs`, `world/generation/proto_chunk_test/structure_saves.rs`, `world/generation/generator/mod.rs`, `world/generation/generator/structure_finder.rs`, `core/command/commands/locate.rs`, `core/command/commands/place.rs`, `core/entity/passive/dolphin/goals.rs`, `core/world/map.rs`, `crates/pumpkin-command/src/argument_types/registry_id.rs`, `resource_or_tag.rs` of the same folder, `core/data/datapack/worldgen_registry_loader.rs`, `mods/structures.rs` (new).
+  - Add the variant `Mod(u16)` to `StructureKeys` and `full_name()`, and let `from_name`, `to_name` and `Structure::get` fall through to the overlay.
+  - Add `StructureSet::all()` and use it at each site that reads `ALL` or `NAMES`. Keep the indices of the vanilla sets.
+  - Read structures of the type `minecraft:jigsaw` and sets with `minecraft:random_spread`. Accept a biome id, a list and a tag in `biomes`.
+  - Sort the structures of a step by the file path with `.json`, then by the namespace.
+  - Write the full name in `starts` and `References`.
+  - Accept mod names in `/locate`, `/place`, the structure tags and the suggestions. Compare the full name, so `examplemod:igloo` is not the igloo.
+  - Verify: requirements "Mod structures", "Structure order" and "Structure save keys" of `neoforge-worldgen`.
+  - Verify: scenario "Unknown structure data" of requirement "The last design pass" of `neoforge-worldgen`, in `structure_saves.rs`: save with the mod, load without it, save, load with it.
+  - Verify: a differential test compares each vanilla jigsaw structure and each vanilla `random_spread` set with the generated values.
+  - Verify: requirement "Generation without mods" of `neoforge-worldgen`.
+- [ ] 6.56 Mod structure types, pieces and placements
+  - Size: M.
+  - Needs: 6.27, 6.55.
+  - Files: `world/generation/structure/mod_types.rs` (new), `world/generation/structure/mod.rs`, `piece.rs`, `placement.rs` and `structures/mod.rs` of the same folder, `world/generation/proto_chunk.rs` (`structure_references_in_chunk`), `world/generation/generator/structure_finder.rs`, `core/command/commands/locate.rs`, `tools/pumpkin-codegen/src/structures.rs`, `data/generated/structures.rs` (by codegen), `mods/structure_types.rs` (new).
+  - Add one enum arm that calls a trait object for `structure_type`, `structure_piece` and `structure_placement`, with one decoder registry for the types and one for the placements.
+  - Show the world to a piece through the facade over `GenerationCache` of 6.27.
+  - State in the documentation that a structure type gives the same pieces for the same seed, position and terrain.
+  - Ask a mod placement for each of the 17 x 17 chunks around a chunk, only for a set with such a placement.
+  - Verify: requirements "Mod structure types", "Mod structure pieces" and "Mod structure placements" of `neoforge-worldgen`.
+- [ ] 6.57 Mod structure processors and pool elements
+  - Size: S.
+  - Needs: 6.27, 6.55.
+  - Files: `world/generation/structure/template/processor.rs`, `world/generation/structure/template/mod_processor.rs` (new), `world/generation/structure/structures/jigsaw.rs`, `world/generation/structure/structures/mod_pool_element.rs` (new), `mods/structure_processors.rs` (new).
+  - Add the arm `Mod` to `StructureProcessor` and to `PoolElementKind`, each with a decoder registry. Show the world to both through the facade of 6.27.
+  - Verify: requirement "Mod processors and pool elements" of `neoforge-worldgen`.
+- [ ] 6.58 Structure modifiers
+  - Size: M.
+  - Needs: 6.28, 6.55.
+  - Files: `world/generation/structure_modifiers.rs` (new), `data/dynamic_structures.rs`, `core/data/datapack/worldgen_registry_loader.rs`, `core/world/spawner/natural_spawner.rs` (`structure_spawn_override_at`), `mods/structure_modifiers.rs` (new).
+  - Add the trait, the builder and the decoder registry, with the built-in types `neoforge:add_spawns`, `neoforge:remove_spawns` and `neoforge:clear_spawns`.
+  - Run the phases after the biome modifiers. Hold one effective structure per changed structure and return it from `Structure::get`.
+  - Read the fortress override through `Structure::get`.
+  - Verify: requirements "Structure modifiers" and "Structure modifier types" of `neoforge-worldgen`.
+- [ ] 6.59 Replaced vanilla features
+  - Size: S.
+  - Needs: 6.26.
+  - Files: `core/data/datapack/worldgen_feature_loader.rs`, `world/generation/feature/mod_features.rs`, `world/generation/feature/placed_features.rs`.
+  - Load a `minecraft` file of `worldgen/feature` and `worldgen/placed_feature` that is not from the vanilla pack as the new value of that key. Replace the feature in each placed feature that names it. Keep the index of the placed feature.
+  - Check one flag in the lookup when no file replaces a feature.
+  - Verify: scenario "A replaced feature" of requirement "Vanilla content of a data pack" of `neoforge-worldgen`.
+  - Verify: requirement "Generation without mods" of `neoforge-worldgen`.
 - [ ] 6.27 Mod world generation types
   - Needs: 6.3, 6.26.
   - Files: `world/generation/mod_types.rs` (new), `world/generation/feature/configured_features.rs`, `world/generation/feature/placed_features.rs`, `world/generation/feature/json_reader.rs`, `world/generation/feature/features/tree/`, `world/generation/rule/mod.rs`, `world/generation/height_provider.rs`, `world/generation/block_state_provider.rs`, `crates/pumpkin-util/src/math/int_provider.rs`, `mods/worldgen_types.rs` (new).
