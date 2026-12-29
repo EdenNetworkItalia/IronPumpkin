@@ -1,8 +1,10 @@
-//! Saved entities whose block state names a block of an absent mod.
+//! Saved entities whose block state names a block of an absent mod, or a property that this
+//! server does not have.
 
 use super::*;
 use crate::entity::Entity;
 use crate::entity::ai::goal::{Goal, pick_up_block::PickUpBlockGoal};
+use crate::entity::decoration::display::BlockDisplayEntity;
 use crate::entity::mob::{Mob, enderman::EndermanEntity};
 use crate::entity::r#type::load_entity_from_nbt;
 use pumpkin_nbt::tag::NbtTag;
@@ -212,6 +214,60 @@ async fn a_falling_block_and_a_minecart_read_a_bare_block_name() -> TestResult {
     ] {
         let entity = load(&world, &record(kind, key, gravel.clone()).0)?;
         assert_eq!(saved(&entity).get(key), Some(&written), "{kind}");
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+/// Vanilla drops the property at the load. The save keeps it until the block of the entity changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entity_keeps_the_unknown_property_of_a_known_block() -> TestResult {
+    let mut properties = NbtCompound::new();
+    properties.put_string("axis", "x".to_owned());
+    properties.put_string("gone", "1".to_owned());
+    let mut log = NbtCompound::new();
+    log.put_string("id", "minecraft:oak_log".to_owned());
+    log.put_compound("properties", properties);
+    let log = NbtTag::Compound(log);
+    let stone = Block::STONE.default_state.id;
+    let stone_tag = NbtTag::Compound(block_state_to_nbt(stone));
+
+    let (_folder, server, world) = started(&[HERE]).await?;
+    for (kind, key) in [
+        ("minecraft:falling_block", "BlockState"),
+        ("minecraft:block_display", "block_state"),
+        ("minecraft:enderman", "carriedBlockState"),
+        ("minecraft:minecart", "DisplayState"),
+        ("minecraft:tnt", "block_state"),
+        ("minecraft:arrow", "inBlockState"),
+        ("minecraft:trident", "inBlockState"),
+    ] {
+        let entity = load(&world, &record(kind, key, log.clone()).0)?;
+        assert_eq!(saved(&entity).get(key), Some(&log), "{kind}");
+        let again = load(&world, &saved(&entity))?;
+        assert_eq!(saved(&again).get(key), Some(&log), "{kind}");
+
+        if let Some(enderman) = entity.cast_any().downcast_ref::<EndermanEntity>() {
+            assert!(enderman.get_carried_block().is_some());
+            enderman.set_carried_block(Some(stone));
+            assert_eq!(saved(&entity).get(key), Some(&stone_tag), "{kind}");
+        }
+        if let Some(display) = entity.cast_any().downcast_ref::<BlockDisplayEntity>() {
+            display.set_block_state(i32::from(stone.as_u16()));
+            assert_eq!(saved(&entity).get(key), Some(&stone_tag), "{kind}");
+        }
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arrow_keeps_the_block_of_an_absent_mod() -> TestResult {
+    const KEY: &str = "inBlockState";
+    let (_folder, server, world) = started(&[HERE]).await?;
+    for kind in ["minecraft:arrow", "minecraft:trident"] {
+        let entity = load(&world, &record(kind, KEY, lamp()).0)?;
+        assert_eq!(saved(&entity).get(KEY), Some(&lamp()), "{kind}");
     }
     server.shutdown().await;
     Ok(())

@@ -7,7 +7,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_world::block::state_nbt::unregistered_block_name;
+use pumpkin_world::block::state_nbt::{
+    palette_entry_name, read_palette_entry, unregistered_block_name,
+};
 use tracing::warn;
 
 use super::{Entity, living::LivingEntity};
@@ -36,12 +38,51 @@ pub fn warn_kept(kind: &str, id: &str, holder: impl Display) {
     }
 }
 
-/// The saved block state `key` of an entity that acts without it, because its block is not
-/// registered. The entity writes it back until its block changes.
-pub fn read_unread_block(entity: &Entity, nbt: &NbtCompound, key: &str) -> Option<NbtTag> {
-    let tag = nbt.get(key)?;
-    warn_kept("block", unregistered_block_name(tag)?, holder(entity));
-    Some(tag.clone())
+/// The saved block state of an entity that says more than the state the entity acts with: its
+/// block is not registered, or it has a property that this server does not know. A save writes it
+/// back until the block of the entity changes.
+#[derive(Default)]
+pub struct KeptBlockState(Mutex<Option<NbtTag>>);
+
+impl KeptBlockState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// Keeps the saved block state `key` if no live state holds all of it, and forgets the one
+    /// before. Call it after the live state is set from `nbt`.
+    pub fn keep(&self, entity: &Entity, nbt: &NbtCompound, key: &str) {
+        let kept = nbt.get(key).filter(|tag| !read_palette_entry(tag).1);
+        if let Some(tag) = kept {
+            let (kind, name) = unregistered_block_name(tag).map_or_else(
+                || ("saved state of block", palette_entry_name(tag)),
+                |name| ("block", Some(name)),
+            );
+            warn_kept(kind, name.unwrap_or_default(), holder(entity));
+        }
+        *self.lock() = kept.cloned();
+    }
+
+    pub fn forget(&self) {
+        *self.lock() = None;
+    }
+
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Puts the kept state in place of the live one that the caller wrote to `key`.
+    pub fn write_over(&self, nbt: &mut NbtCompound, key: &str) {
+        if let Some(tag) = self.lock().clone() {
+            nbt.put(key, tag);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<NbtTag>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn entry_id(entry: &NbtTag) -> Option<&str> {

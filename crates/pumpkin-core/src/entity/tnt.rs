@@ -1,4 +1,5 @@
 use super::{Entity, EntityBase, living::LivingEntity, projectile::owner::EntityReference};
+use crate::entity::unread::KeptBlockState;
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
@@ -7,7 +8,6 @@ use pumpkin_data::Block;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -15,7 +15,7 @@ use pumpkin_world::block::state_nbt::{block_state_from_nbt, block_state_to_nbt};
 use std::{
     f64::consts::TAU,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{
             AtomicU32,
             Ordering::{self, Relaxed},
@@ -35,8 +35,7 @@ pub struct TNTEntity {
     pub owner: EntityReference,
     /// Vanilla `PrimedTnt.getBlockState`, the block that the client draws.
     block_state: AtomicCell<BlockStateId>,
-    /// A saved `block_state` of a block that is not here. It is written back unchanged.
-    unread_block_state: Mutex<Option<NbtTag>>,
+    saved_block: KeptBlockState,
 }
 
 impl TNTEntity {
@@ -53,7 +52,7 @@ impl TNTEntity {
             fuse: AtomicU32::new(fuse),
             owner: EntityReference::none(),
             block_state: AtomicCell::new(Block::TNT.default_state.id),
-            unread_block_state: Mutex::new(None),
+            saved_block: KeptBlockState::new(),
         }
     }
 
@@ -110,16 +109,8 @@ impl EntityBase for TNTEntity {
             nbt.put_float("explosion_power", power);
         }
         self.owner.write_nbt(nbt, "owner");
-        let unread = self
-            .unread_block_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        nbt.put(
-            "block_state",
-            unread
-                .clone()
-                .unwrap_or_else(|| NbtTag::Compound(block_state_to_nbt(self.block_state.load()))),
-        );
+        nbt.put_compound("block_state", block_state_to_nbt(self.block_state.load()));
+        self.saved_block.write_over(nbt, "block_state");
     }
 
     /// Vanilla `PrimedTnt.readAdditionalSaveData`.
@@ -134,14 +125,10 @@ impl EntityBase for TNTEntity {
                 .clamp(0.0, 128.0),
         );
         self.owner.read_nbt(nbt, "owner");
-        let saved = nbt.get("block_state");
-        let state = saved.and_then(block_state_from_nbt);
+        let state = nbt.get("block_state").and_then(block_state_from_nbt);
         self.block_state
             .store(state.unwrap_or(Block::TNT.default_state.id));
-        *self
-            .unread_block_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = saved.filter(|_| state.is_none()).cloned();
+        self.saved_block.keep(&self.entity, nbt, "block_state");
     }
 
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
@@ -243,6 +230,7 @@ mod tests {
     use super::*;
     use crate::test_support::TestServer;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::tag::NbtTag;
 
     fn tnt(world: &Arc<World>) -> TNTEntity {
         let entity = Entity::new(

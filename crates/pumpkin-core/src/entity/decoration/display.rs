@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
 };
 
+use crate::entity::unread::KeptBlockState;
 use pumpkin_data::{BlockStateId, damage::DamageType, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
@@ -688,6 +689,7 @@ fn read_block_state(nbt: &NbtCompound) -> Option<i32> {
 pub struct BlockDisplayEntity {
     pub display: DisplayEntity,
     pub block_state: AtomicI32,
+    saved_block: KeptBlockState,
 }
 
 impl BlockDisplayEntity {
@@ -695,6 +697,7 @@ impl BlockDisplayEntity {
         Arc::new(Self {
             display: DisplayEntity::new(entity),
             block_state: AtomicI32::new(0),
+            saved_block: KeptBlockState::new(),
         })
     }
 
@@ -704,6 +707,7 @@ impl BlockDisplayEntity {
 
     pub fn set_block_state(&self, block_state: i32) {
         self.block_state.store(block_state, Ordering::Relaxed);
+        self.saved_block.forget();
         self.display.entity.set_synced_data(
             pumpkin_data::tracked_data::block_display::BLOCK_STATE,
             VarInt(block_state),
@@ -719,12 +723,15 @@ impl EntityBase for BlockDisplayEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         write_block_state(nbt, self.block_state.load(Ordering::Relaxed));
+        self.saved_block.write_over(nbt, BLOCK_STATE);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
         if let Some(state) = read_block_state(nbt) {
             self.set_block_state(state);
+            self.saved_block
+                .keep(&self.display.entity, nbt, BLOCK_STATE);
         }
     }
 

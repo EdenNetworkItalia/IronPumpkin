@@ -585,7 +585,7 @@ impl EntityBase for TridentEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        let in_ground = self.flight.read_nbt(nbt);
+        let in_ground = self.flight.read_nbt(&self.entity, nbt);
         self.set_in_ground(in_ground);
         let mut pickup = nbt
             .get_byte("pickup")

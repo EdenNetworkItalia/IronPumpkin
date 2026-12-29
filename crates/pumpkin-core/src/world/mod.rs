@@ -4198,6 +4198,8 @@ impl World {
         // Restore health last so pickups only resume at the respawn position.
         // A player that comes back from the End did not die, so it keeps its inactive data.
         let unread = alive.then(|| player.living_entity.take_unread());
+        // Before the reset: it sets the health to the maximum without the dropped modifiers.
+        player.living_entity.restore_attribute_modifiers(alive);
         player.living_entity.reset_state();
         if let Some(unread) = unread {
             player.living_entity.restore_unread(unread);

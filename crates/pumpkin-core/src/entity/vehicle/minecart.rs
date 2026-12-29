@@ -11,8 +11,8 @@ mod spawner;
 mod tnt;
 
 use crate::saved_name::SavedName;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
@@ -23,18 +23,17 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{BlockDirection, BlockStateId, HorizontalFacingExt, tracked_data};
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::MinecartStep;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::block::BlockStateCodec;
-use pumpkin_world::block::state_nbt::block_state_from_nbt;
+use pumpkin_world::block::state_nbt::{block_state_from_nbt, unregistered_block_name};
 use rand::RngExt;
 use uuid::Uuid;
 
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
-use crate::entity::unread::read_unread_block;
+use crate::entity::unread::KeptBlockState;
 use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
@@ -215,8 +214,7 @@ pub struct AbstractMinecart {
     on_rails: AtomicBool,
     flipped: AtomicBool,
     custom_display_block: AtomicCell<Option<BlockStateId>>,
-    /// The saved display block of an absent mod, until the display block changes.
-    unread_display: Mutex<Option<NbtTag>>,
+    saved_display: KeptBlockState,
     display_offset: AtomicI32,
 }
 
@@ -243,7 +241,7 @@ impl AbstractMinecart {
             on_rails: AtomicBool::new(false),
             flipped: AtomicBool::new(false),
             custom_display_block: AtomicCell::new(None),
-            unread_display: Mutex::new(None),
+            saved_display: KeptBlockState::new(),
             display_offset: AtomicI32::new(kind.default_display_offset()),
         }
     }
@@ -431,15 +429,9 @@ impl AbstractMinecart {
         }
     }
 
-    fn unread_display(&self) -> MutexGuard<'_, Option<NbtTag>> {
-        self.unread_display
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn set_custom_display_block(&self, state: Option<BlockStateId>) {
         self.custom_display_block.store(state);
-        *self.unread_display() = None;
+        self.saved_display.forget();
         let value = state.map_or(VarInt(0), |id| VarInt(i32::from(id.as_u16())));
         self.vehicle.entity.set_synced_data(
             tracked_data::abstract_minecart::DATA_ID_CUSTOM_DISPLAY_BLOCK,
@@ -540,9 +532,8 @@ impl EntityBase for AbstractMinecart {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         if let Some(state) = self.custom_display_block.load() {
             nbt.put_compound("DisplayState", BlockStateCodec::state_to_nbt(state));
-        } else if let Some(tag) = self.unread_display().clone() {
-            nbt.put("DisplayState", tag);
         }
+        self.saved_display.write_over(nbt, "DisplayState");
         let offset = self.display_offset.load(Ordering::Relaxed);
         if offset != self.minecart_type().default_display_offset() {
             nbt.put_int("DisplayOffset", offset);
@@ -566,15 +557,15 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        let unread = read_unread_block(&self.vehicle.entity, nbt, "DisplayState");
         let display = nbt
             .get("DisplayState")
-            .filter(|_| unread.is_none())
+            .filter(|tag| unregistered_block_name(tag).is_none())
             .and_then(block_state_from_nbt);
         if display.is_some() || self.custom_display_block.load().is_some() {
             self.set_custom_display_block(display);
         }
-        *self.unread_display() = unread;
+        self.saved_display
+            .keep(&self.vehicle.entity, nbt, "DisplayState");
         let default_offset = self.minecart_type().default_display_offset();
         let offset = nbt.get_int("DisplayOffset").unwrap_or(default_offset);
         if offset != self.display_offset.load(Ordering::Relaxed) {

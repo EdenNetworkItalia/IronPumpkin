@@ -1098,17 +1098,25 @@ impl LivingEntity {
         }
     }
 
-    /// Whether the entity type does not have this vanilla attribute. Vanilla
-    /// `AttributeMap#getInstance` is null then, so it takes no modifier, and the client does not
-    /// receive it. The generated data does not list the attributes that `NeoForge` gives every
-    /// living entity.
+    /// Whether the entity type does not have this attribute. Vanilla `AttributeMap#getInstance` is
+    /// null then, so it takes no modifier, and the client does not receive it. A mod gives an
+    /// attribute to a type with `EntityAttributeModificationEvent`: the map has it from the start.
     pub(crate) fn lacks_attribute(&self, attribute: &Attributes) -> bool {
-        attribute.name.starts_with("minecraft:")
+        !self.neoforge_gives(attribute)
             && !self
                 .attributes
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(&attribute.id)
+    }
+
+    /// Whether `NeoForge` gives this attribute to the entity, in `LivingEntity#createLivingAttributes`
+    /// or `Player#createAttributes`. The generated data does not list these.
+    pub(crate) fn neoforge_gives(&self, attribute: &Attributes) -> bool {
+        attribute.id == Attributes::NEOFORGE_SWIM_SPEED.id
+            || attribute.id == Attributes::NEOFORGE_GLIDING_FLIGHT.id
+            || (attribute.id == Attributes::NEOFORGE_CREATIVE_FLIGHT.id
+                && self.entity.entity_type == &EntityType::PLAYER)
     }
 
     /// Applies the held item's attack attribute modifiers to this entity's
@@ -1895,27 +1903,10 @@ impl LivingEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let inst = map.entry(attribute.id).or_insert_with(|| {
-            let base = self
-                .entity
-                .entity_type
-                .attributes
-                .iter()
-                .find(|a| a.0.id == attribute.id)
-                .map_or_else(
-                    || {
-                        tracing::debug!(
-                            "Entity type {} has no base value for attribute {}; falling back to default {}",
-                            self.entity.entity_type.resource_name,
-                            attribute.name,
-                            attribute.default_value,
-                        );
-                        attribute.default_value
-                    },
-                    |a| a.1,
-                );
-            AttributeInstance::new(base)
-        });
+        // Only an attribute that `NeoForge` gives has no instance here.
+        let inst = map
+            .entry(attribute.id)
+            .or_insert_with(|| AttributeInstance::new(attribute.default_value));
 
         f(inst);
         inst.mark_dirty();
@@ -2076,8 +2067,12 @@ impl LivingEntity {
     }
 
     /// Update or insert the base value for an attribute on this entity.
-    /// If the attribute doesn't exist locally yet, it will be inserted.
+    /// If the attribute doesn't exist locally yet, it will be inserted, unless the entity type
+    /// lacks it: see [`Self::lacks_attribute`].
     pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
+        if self.lacks_attribute(attribute) {
+            return;
+        }
         let mut map = self
             .attributes
             .write()
@@ -2118,6 +2113,42 @@ impl LivingEntity {
     /// [`Self::reset_attributes`] for one attribute.
     pub fn reset_attribute(&self, attribute: &Attributes) {
         self.reset_attributes_where(|id| id == attribute.id);
+    }
+
+    /// The modifiers that stay at a respawn. Vanilla `ServerPlayer#restoreFrom` gives the new
+    /// player the base values, and the permanent modifiers only when the player did not die. The
+    /// equipment gives its modifiers again, so they stay here.
+    pub(crate) fn restore_attribute_modifiers(&self, keep_permanent: bool) {
+        let equipment: Vec<(u8, String)> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let mut changed = Vec::new();
+        for (id, instance) in self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            let worn = |modifier: &str| equipment.iter().any(|(a, m)| a == id && m == modifier);
+            let count = instance.modifiers.len();
+            instance
+                .permanent_modifiers
+                .retain(|modifier| keep_permanent || worn(modifier));
+            let permanent = &instance.permanent_modifiers;
+            instance
+                .modifiers
+                .retain(|modifier| worn(&modifier.id) || permanent.contains(&modifier.id));
+            if instance.modifiers.len() != count {
+                instance.mark_dirty();
+                changed.extend(attributes_by_id(*id).cloned());
+            }
+        }
+        crate::entity::attributes::send_attribute_updates_for_living(self, changed);
     }
 
     fn reset_attributes_where(&self, is_reset: impl Fn(u8) -> bool) {
@@ -7330,10 +7361,18 @@ mod ai_step_tests {
     }
 
     fn probe(world: Arc<World>, calls: Arc<AtomicUsize>) -> ProbeMob {
+        probe_of(&EntityType::COW, world, calls)
+    }
+
+    fn probe_of(
+        entity_type: &'static EntityType,
+        world: Arc<World>,
+        calls: Arc<AtomicUsize>,
+    ) -> ProbeMob {
         let mob = MobEntity::new(Entity::new(
             world,
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::COW,
+            entity_type,
         ));
         *mob.move_control
             .lock()
@@ -7747,7 +7786,9 @@ mod ai_step_tests {
         use crate::entity::ai::control::flying_move_control::FlyingMoveControl;
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
+        // A cow has no flying speed.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mob = probe_of(&EntityType::PARROT, world.clone(), calls);
         let living = &mob.mob.living_entity;
         living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));

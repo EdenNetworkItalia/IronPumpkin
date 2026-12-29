@@ -146,7 +146,8 @@ pub(crate) fn palette_entry(name: &str, properties: &[(&str, &str)]) -> NbtTag {
 }
 
 /// The block name of a palette entry, which is a compound or the bare name of a default state.
-pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
+#[must_use]
+pub fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
     match tag {
         NbtTag::String(name) => Some(name),
         NbtTag::Compound(compound) => state_compound_parts(compound).0,
