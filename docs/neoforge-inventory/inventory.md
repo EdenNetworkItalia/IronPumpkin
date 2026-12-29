@@ -43,12 +43,12 @@ The status of each row comes from hand-written mapping tables next to the genera
 | Data maps | 26 | 25 | 1 | 0 | 0 |
 | Config | 37 | 30 | 0 | 1 | 6 |
 | Networking | 88 | 59 | 4 | 0 | 25 |
-| Lifecycle and metadata | 82 | 42 | 0 | 10 | 30 |
+| Lifecycle and metadata | 82 | 42 | 1 | 10 | 29 |
 | Loot and conditions | 25 | 5 | 15 | 0 | 5 |
 | Extension interfaces | 478 | 11 | 278 | 33 | 156 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 88 | 23 | 21 | 0 | 44 |
-| Total | 1498 | 523 | 405 | 228 | 342 |
+| Total | 1498 | 523 | 406 | 228 | 341 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -1113,7 +1113,7 @@ FML lifecycle events (`FMLConstructModEvent`, `FMLCommonSetupEvent`, `FMLDedicat
 
 | Section | Key | Read by | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|
-| [[mods]] | `enumExtensions` | FML `FMLLoader` | both | not supported | - | extensible enums stay excluded (risk: feature flags and extensible enums) |
+| [[mods]] | `enumExtensions` | FML `FMLLoader` | both | planned | engine extension point (M5) | M5 engine extension: the enum check names no added constant, so a client with such a mod disconnects; the constants are registered in Rust (task 6.71) |
 | file | `modLoader` | FML `ModFileInfo` | both | not supported | - | selects the Java language loader; a ported plugin is Rust |
 | file | `loaderVersion` | FML `ModFileInfo` | both | not supported | - | FML version range |
 | file | `license` | FML `ModFileInfo` | both | supported | `mods_toml::parse` | required: a missing or blank license stops the server with "Missing license", as FML `ModFileInfo` does; the value is not kept; test `a_missing_or_blank_license_is_rejected` |

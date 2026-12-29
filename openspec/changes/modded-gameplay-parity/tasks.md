@@ -99,6 +99,7 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.68 Cauldron interactions | 6.22 | 6.60, 6.62, 6.67, 6.70 | needs done |
 | 6.69 Auxiliary light and emission by position | nothing | 6.2, 6.4, 6.18, 6.25, 6.28, 6.32, 6.55, 6.56, 6.58, 6.60, 6.61, 6.63, 6.67 | now |
 | 6.70 Entity data serializers of mods | 6.2 | 6.60, 6.62, 6.67, 6.68 | needs done |
+| 6.71 Extended enums of mods | 6.62 | 6.32, 6.47, 6.48, 6.67 | needs done |
 | 6.42 Finish the inventory on 26.4.1 | nothing | none | now |
 | 6.1 Apply the scope rule to the inventory | 6.42 | 6.31 | needs done |
 | 6.8 Structure template palette keeps mod block properties (#135) | nothing | 6.41 | done with M4 as #135 |
@@ -803,6 +804,15 @@ The section "The remaining rows" of design.md gives the decision, the signatures
   - Add `ModInit::register_entity_data_serializer`, and give the names to the row of 6.2.
   - Leave out an entry with an id of 256 or more for a `Display` connection.
   - Verify: requirement "Entity data serializers" of `neoforge-extension-hooks`.
+- [ ] 6.71 Extended enums of mods
+  - Size: M.
+  - Needs: 6.62.
+  - Files: `data/damage_extensions.rs` (the shared table), `data/data_component_impl/mod.rs` (`RarityImpl`), `core/net/java/configuration_payloads.rs`, `core/net/java/login/known_packs.rs` (the biomes), `core/entity/decoration/` (the item display), `core/net/java/play/recipe_book_change_settings.rs`, `mods/lib.rs`.
+  - Add `ExtensibleEnum` and `ModInit::extend_enum`, and fill the extension data of the four enums.
+  - Read, save and send a mod constant at each use site that design.md names.
+  - Verify: requirement "Extended enums of mods" of `neoforge-extension-hooks`.
+  - Verify: a byte test of the item component for both kinds of connection.
+  - Verify: the row `enumExtensions` of the inventory is `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
 
 ### Small tasks between the lanes
 

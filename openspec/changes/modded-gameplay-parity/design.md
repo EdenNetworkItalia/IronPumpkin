@@ -37,7 +37,7 @@ The research for this change is in `research/` of this folder, one file per area
 | `research/fluids.md` | the 26.3 fluid model; only its sections on the Pumpkin flow code, buckets and cauldrons still help |
 | `research/worldgen-tickets.md` | world generation, biome modifiers, chunk tickets, #135 |
 
-The table maps the 156 rows outside the extension interface tables to the decisions below. These are the rows with the prefix before the scope rule, and the last column gives the rows that stay `planned` after it. The `fluid` and `game_rule` rows of the static registry table belong to the Fluids and Game rules decisions.
+The table maps the 157 rows outside the extension interface tables to the decisions below. These are the rows with the prefix before the scope rule, and the last column gives the rows that stay `planned` after it. The `fluid` and `game_rule` rows of the static registry table belong to the Fluids and Game rules decisions.
 
 | Decision | Rows | Planned |
 |:--|--:|--:|
@@ -52,8 +52,8 @@ The table maps the 156 rows outside the extension interface tables to the decisi
 | Recipes | 2 | 2 |
 | Mod block entity types | 1 | 1 |
 | Game rules | 1 | 1 |
-| The remaining rows | 17 | 11 |
-| Total | 156 | 111 |
+| The remaining rows | 18 | 12 |
+| Total | 157 | 112 |
 
 The section "The remaining rows" also decides four rows that the table counts under another decision: `DeferredRegister#addAlias`, `IRegistryExtension`, `IShearable` and `ChunkTicketLevelUpdatedEvent`.
 
@@ -1060,6 +1060,7 @@ The rows of this section have no decision above. The table gives the mods of the
 | `RegisterCauldronInteractionEvent`, `.Dispatcher`, `.Interaction` | 11 (21.1 `CauldronInteraction$InteractionMap`) | an interaction table | 6.68 |
 | `neoforge:auxiliary_light_data`, `getAuxLightManager`, `hasDynamicLightEmission`, `getLightEmission` | 4, 8, 7, 29 | a light map per chunk and an emission table | 6.69 |
 | `neoforge:entity_data_serializers` | 9 | ids of the id table | 6.70 |
+| `[[mods]] enumExtensions` | 13 | added constants of the networked enums | 6.71 |
 | `RegisterRpcSchemaEvent`, `DefaultDataComponentsBoundEvent`, `NeoForgeLootContextParams`, `common.advancements.critereon`, `common.command` | 0 | `not supported`: no mod of the reference modpack uses it | none |
 
 `AlterGroundEvent` is `not supported` for the same reason. The data files of the jars were part of the check: no file names a predicate type of `common.advancements.critereon`.
@@ -1429,6 +1430,36 @@ impl EntityDataSerializer {
 
 No saved data holds a serializer id.
 
+#### Extended enums
+
+The jars of the modpack extend nine enums. Four of them are networked in 26.4.1 and have no other task:
+
+| Enum | Constants | Mods | Effect on the server |
+|:--|--:|:--|:--|
+| `Rarity` | 14 | AvaritiaNeo, Immersive Engineering, Cataclysm, Industrial Foregoing, Twilight Forest, XyCraft | the component `minecraft:rarity` of an item |
+| `BiomeSpecialEffects$GrassColorModifier` | 5 | Twilight Forest | the biome data of the configuration phase |
+| `ItemDisplayContext` | 4 | Tool Belt, Sophisticated Backpacks, Twilight Forest | the display context of an item display |
+| `RecipeBookType` | 1 | Farmer's Delight | the open state of a recipe book |
+
+`DeathMessageType` and `DamageEffects` belong to 6.62. `Boat$Type` is gone in 26.4.1, `RecipeBookCategories` is the registry `recipe_book_category`, and `HumanoidModel$ArmPose` is client code.
+
+NeoForge: `CheckExtensibleEnums` compares the constants that each side added, by number and order. A client whose list differs from the one of the server disconnects. So the server must know the constants also when it never uses them.
+
+```rust
+pub enum ExtensibleEnum { Rarity, GrassColorModifier, ItemDisplayContext, RecipeBookType }
+impl ModInit {
+    /// `constant` is the Java constant, `name` the serialized name. `display` is the vanilla value for a client without the mod.
+    pub fn extend_enum(&mut self, target: ExtensibleEnum, constant: &str, name: &str, display: &str) -> Result<(), RegistryError>;
+}
+```
+
+- The table of 6.62 holds the constants, ordered by mod id and then by constant name. The id of a constant is the vanilla count plus its position. The registration through `[[mods]] enumExtensions` stays Java only: a ported mod calls the function.
+- The generated enums get no variant. A component `minecraft:rarity` with a mod name reads and saves under that name. A `Real` client gets the id, and a `Display` client the id of `display`.
+- A rarity of an absent mod stays in the save, as each component value that does not read does.
+- A biome file with a mod grass colour modifier keeps the name for a `Real` client and has `display` for a `Display` client.
+- An item display reads and saves the context by name, with the same rule for the wire.
+- `RecipeBookType` needs the constant in the check. The settings of the recipe book of the mod save under its name.
+
 ## Files each decision touches
 
 Each task of tasks.md names the files that it changes. An upstream file gets call sites only. New code goes into new IronPumpkin files.
@@ -1584,7 +1615,7 @@ Before a task starts, the orchestrator writes its issue. The issue fixes the pub
 
 - [A handler of the chunk save event waits for a save and stops all saves.] -> The writer waits for the handlers of its snapshot, so the documentation of the event forbids it. A handler that starts a save and returns is safe, and a test does it.
 - [An alias rewrites the names of a world, and the mod then goes.] -> The manifest keeps the alias and both entries, so the data stays under both names. A test removes the mod and adds it again.
-- [A `Real` client extends an enum that our server does not extend, and it disconnects.] -> 6.62 covers the death message types and the damage effects. The other extensible enums have no counterpart.
+- [A `Real` client extends an enum that our server does not extend, and it disconnects.] -> 6.62 covers the death message types and the damage effects, and 6.71 the other networked enums that a mod of the modpack extends.
 
 ## Open Questions
 

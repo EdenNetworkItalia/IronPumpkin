@@ -21,8 +21,8 @@ How to read it:
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
-| Inventory, planned | 405 | 400 | 4 | 1 | 0 | 284 | 14 |
-| Inventory, not supported | 342 | 0 | 0 | 1 | 341 | 99 | 14 |
+| Inventory, planned | 406 | 401 | 4 | 1 | 0 | 285 | 14 |
+| Inventory, not supported | 341 | 0 | 0 | 1 | 340 | 98 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
 
@@ -748,7 +748,7 @@ How to read it:
 | `IEventBus#start` | 15 | Event bus and mod container | `lifecycle` doc, not supported | not supported |
 | `ModContainer#getModId` | 15 | Event bus and mod container | `mods_toml::ModInfo::mod_id` | supported |
 | `[[dependencies.<modid>]] reason` | 14 | `neoforge.mods.toml` keys | `mods_toml::ModDependency::reason` | supported |
-| `[[mods]] enumExtensions` | 13 | `neoforge.mods.toml` keys | `lifecycle` doc, not supported | not supported |
+| `[[mods]] enumExtensions` | 13 | `neoforge.mods.toml` keys | `lifecycle` doc, not supported | planned |
 | `IEventBus#unregister` | 12 | Event bus and mod container | `lifecycle` doc, not supported | not supported |
 | `[[mods]] modUrl` | 10 | `neoforge.mods.toml` keys | `lifecycle.mod-info.mod-url` | supported |
 | `[[mods]] issueTrackerURL` | 8 | `neoforge.mods.toml` keys | `lifecycle.mods-toml.issue-tracker-url`, `mod-info.issue-tracker-url` | supported |

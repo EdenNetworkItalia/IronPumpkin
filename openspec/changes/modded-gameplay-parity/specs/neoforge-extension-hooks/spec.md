@@ -183,6 +183,21 @@ The enum check of a `Real` connection SHALL name the added constants of both dam
 - **WHEN** a `Display` connection gets the registry data
 - **THEN** each damage type decodes with the vanilla enums
 
+### Requirement: Extended enums of mods
+A mod SHALL add constants to `Rarity`, `GrassColorModifier`, `ItemDisplayContext` and `RecipeBookType` before the freeze, each with a vanilla value for a `Display` connection. The enum check of a `Real` connection SHALL name them by mod id and then by constant name. A save SHALL hold the name of a constant, and the value of an absent mod SHALL stay in the save unchanged. Status: planned (task 6.71).
+
+#### Scenario: A client with the same mods
+- **WHEN** a NeoForge client with the same added constants connects
+- **THEN** the enum check passes, and the client reads the rarity of a mod item
+
+#### Scenario: A client without the mod
+- **WHEN** a `Display` connection gets an item with a mod rarity
+- **THEN** the component has the vanilla value that the mod named
+
+#### Scenario: The mod goes and returns
+- **WHEN** an item with a mod rarity loads and saves without the mod, and the mod returns
+- **THEN** the item has the mod rarity again
+
 ### Requirement: Shear functions
 A mod SHALL register a block as shearable, and SHALL ask and shear any block or entity. The function SHALL give the drops as its result and SHALL NOT put them into the world. A block SHALL be removed before its drops exist, and only when it still has the checked state. The vanilla block classes with `IShearable` SHALL answer that they are shearable. Status: planned (task 6.63).
 
