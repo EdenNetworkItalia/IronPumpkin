@@ -121,7 +121,7 @@ pub use explosion::{
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
 use pumpkin_config::BasicConfiguration;
-use pumpkin_data::block_properties::is_air;
+use pumpkin_data::block_properties::{BlockProperties, ChestLikeProperties, is_air};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
@@ -5912,6 +5912,24 @@ impl World {
         }
     }
 
+    /// `ChestBlockEntity.setBlockState` of `NeoForge`: a new facing or chest type of the same
+    /// chest changes its item handler.
+    fn invalidate_changed_chest(
+        &self,
+        position: &BlockPos,
+        old_state: BlockStateId,
+        new_state: BlockStateId,
+    ) {
+        if !ChestLikeProperties::handles_block_id(Block::from_state_id(new_state).id) {
+            return;
+        }
+        let old = ChestLikeProperties::from_state_id(old_state);
+        let new = ChestLikeProperties::from_state_id(new_state);
+        if old.r#type != new.r#type || old.facing != new.facing {
+            crate::plugin::capabilities::invalidate_block(self, position);
+        }
+    }
+
     pub(crate) fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -5939,6 +5957,10 @@ impl World {
         let new_block = Block::from_state_id(block_state_id);
         let is_new_block = old_block != new_block;
         let block_moved = flags.contains(BlockFlags::MOVED);
+
+        if !is_new_block {
+            self.invalidate_changed_chest(position, replaced_block_state_id, block_state_id);
+        }
 
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
