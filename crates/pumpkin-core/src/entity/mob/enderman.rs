@@ -1,6 +1,6 @@
-use crate::entity::unread::read_unread_block;
+use crate::entity::unread::KeptBlockState;
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
@@ -28,7 +28,9 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use pumpkin_world::block::state_nbt::{block_state_from_nbt, block_state_to_nbt};
+use pumpkin_world::block::state_nbt::{
+    block_state_from_nbt, block_state_to_nbt, unregistered_block_name,
+};
 use rand::RngExt;
 
 use crate::entity::{
@@ -89,8 +91,7 @@ pub struct EndermanEntity {
     pub mob_entity: MobEntity,
     neutral_data: NeutralData,
     carried_block: AtomicCell<Option<BlockStateId>>,
-    /// The saved carried block of an absent mod, until the carried block changes.
-    unread_carried: Mutex<Option<NbtTag>>,
+    saved_carried: KeptBlockState,
     /// Synced CREEPY flag, the open-mouth pose. Anger lives in `NeutralMob`.
     creepy: AtomicBool,
     provoked: AtomicBool,
@@ -105,7 +106,7 @@ impl EndermanEntity {
             mob_entity,
             neutral_data: NeutralData::default(),
             carried_block: AtomicCell::new(None),
-            unread_carried: Mutex::new(None),
+            saved_carried: KeptBlockState::new(),
             creepy: AtomicBool::new(false),
             provoked: AtomicBool::new(false),
             speed_boosted: AtomicBool::new(false),
@@ -354,21 +355,15 @@ impl EndermanEntity {
             .set_synced_data(pumpkin_data::tracked_data::enderman::STARED_AT, provoked);
     }
 
-    fn unread_carried(&self) -> MutexGuard<'_, Option<NbtTag>> {
-        self.unread_carried
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Whether it carries a block, also one of an absent mod: a despawn or another block in its
     /// hands would lose that one.
     pub fn has_carried_block(&self) -> bool {
-        self.get_carried_block().is_some() || self.unread_carried().is_some()
+        self.get_carried_block().is_some() || self.saved_carried.is_kept()
     }
 
     pub fn set_carried_block(&self, block_state: Option<BlockStateId>) {
         self.carried_block.store(block_state);
-        *self.unread_carried() = None;
+        self.saved_carried.forget();
         let value = block_state.map_or(VarInt(0), |id| VarInt(id.as_u16() as i32));
         self.mob_entity
             .living_entity
@@ -479,21 +474,19 @@ impl Mob for EndermanEntity {
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         if let Some(block_state) = self.carried_block.load() {
             nbt.put_compound(CARRIED_BLOCK_STATE, block_state_to_nbt(block_state));
-        } else if let Some(tag) = self.unread_carried().clone() {
-            nbt.put(CARRIED_BLOCK_STATE, tag);
         }
+        self.saved_carried.write_over(nbt, CARRIED_BLOCK_STATE);
         self.write_anger_nbt(nbt);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         let entity = &self.mob_entity.living_entity.entity;
-        let unread = read_unread_block(entity, nbt, CARRIED_BLOCK_STATE);
         let carried = nbt
             .get(CARRIED_BLOCK_STATE)
-            .filter(|_| unread.is_none())
+            .filter(|tag| unregistered_block_name(tag).is_none())
             .and_then(carried_block_from_nbt);
         self.set_carried_block(carried);
-        *self.unread_carried() = unread;
+        self.saved_carried.keep(entity, nbt, CARRIED_BLOCK_STATE);
         self.read_anger_nbt(nbt);
     }
 

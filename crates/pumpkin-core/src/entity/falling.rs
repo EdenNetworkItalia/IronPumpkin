@@ -1,3 +1,4 @@
+use crate::entity::unread::KeptBlockState;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::Block;
 use pumpkin_data::BlockState;
@@ -51,6 +52,7 @@ fn state_from_nbt(nbt: &NbtCompound) -> BlockStateId {
 pub struct FallingEntity {
     entity: Entity,
     block_state_id: AtomicCell<BlockStateId>,
+    saved_block: KeptBlockState,
     time: AtomicI32,
     /// Vanilla `FallingBlockEntity.dropItem`.
     drop_item: AtomicBool,
@@ -69,6 +71,7 @@ impl FallingEntity {
         Self {
             entity,
             block_state_id: AtomicCell::new(block_state_id),
+            saved_block: KeptBlockState::new(),
             time: AtomicI32::new(0),
             drop_item: AtomicBool::new(true),
             cancel_drop: AtomicBool::new(false),
@@ -387,6 +390,7 @@ impl EntityBase for FallingEntity {
             match AnvilBlock::damage(state_id) {
                 Some(damaged) => {
                     self.block_state_id.store(damaged);
+                    self.saved_block.forget();
                     self.entity
                         .data
                         .store(i32::from(damaged.as_u16()), Ordering::Relaxed);
@@ -399,6 +403,7 @@ impl EntityBase for FallingEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_compound(BLOCK_STATE, block_state_to_nbt(self.block_state_id.load()));
+        self.saved_block.write_over(nbt, BLOCK_STATE);
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
         nbt.put_bool("HurtEntities", self.hurt_entities.load(Ordering::Relaxed));
@@ -418,6 +423,7 @@ impl EntityBase for FallingEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         let state_id = state_from_nbt(nbt);
         self.block_state_id.store(state_id);
+        self.saved_block.keep(&self.entity, nbt, BLOCK_STATE);
         self.entity
             .data
             .store(i32::from(state_id.as_u16()), Ordering::Relaxed);
