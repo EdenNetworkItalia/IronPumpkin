@@ -1,7 +1,9 @@
 //! Saved entities whose block state names a block of an absent mod.
 
 use super::*;
-use crate::entity::mob::enderman::EndermanEntity;
+use crate::entity::Entity;
+use crate::entity::ai::goal::{Goal, pick_up_block::PickUpBlockGoal};
+use crate::entity::mob::{Mob, enderman::EndermanEntity};
 use crate::entity::r#type::load_entity_from_nbt;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::block::state_nbt::block_state_to_nbt;
@@ -159,6 +161,19 @@ async fn an_enderman_keeps_the_carried_block_of_an_absent_mod() -> TestResult {
     assert_eq!(saved(&entity).get(KEY), Some(&stone));
     enderman.set_carried_block(None);
     assert_eq!(saved(&entity).get(KEY), None);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enderman_with_a_kept_block_picks_up_no_other() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let enderman = EndermanEntity::new(Entity::new(world, POS, &EntityType::ENDERMAN));
+    let mut pick_up = PickUpBlockGoal::new(Arc::downgrade(&enderman));
+    let mut starts = || (0..1000).any(|_| pick_up.can_start(enderman.as_ref()));
+    assert!(starts());
+    enderman.mob_read_nbt(&record("minecraft:enderman", "carriedBlockState", lamp()).0);
+    assert!(!starts());
     server.shutdown().await;
     Ok(())
 }

@@ -360,6 +360,12 @@ impl EndermanEntity {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether it carries a block, also one of an absent mod: a despawn or another block in its
+    /// hands would lose that one.
+    pub fn has_carried_block(&self) -> bool {
+        self.get_carried_block().is_some() || self.unread_carried().is_some()
+    }
+
     pub fn set_carried_block(&self, block_state: Option<BlockStateId>) {
         self.carried_block.store(block_state);
         *self.unread_carried() = None;
@@ -501,8 +507,7 @@ impl Mob for EndermanEntity {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        // A despawn would drop the kept block of an absent mod.
-        self.get_carried_block().is_some() || self.unread_carried().is_some()
+        self.has_carried_block()
     }
 
     fn drop_custom_death_loot(&self) {

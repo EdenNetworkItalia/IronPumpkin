@@ -28,7 +28,7 @@ impl Goal for PickUpBlockGoal {
         let Some(enderman) = self.enderman.upgrade() else {
             return false;
         };
-        if enderman.get_carried_block().is_some() {
+        if enderman.has_carried_block() {
             return false;
         }
 
