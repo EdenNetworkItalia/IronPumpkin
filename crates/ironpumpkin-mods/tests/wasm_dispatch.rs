@@ -2171,7 +2171,7 @@ fn a_plugin_removes_effects_while_a_wasm_handler_listens_to_the_effect_particle_
 
 /// `living-entity.reset-all-attributes` leaves the effects.
 #[test]
-fn a_plugin_resets_the_attributes_and_the_effects_stay() {
+fn a_plugin_resets_the_attributes_and_the_effects() {
     use pumpkin_data::attributes::Attributes;
 
     let _serial = setup();
@@ -2186,7 +2186,7 @@ fn a_plugin_resets_the_attributes_and_the_effects_stay() {
         ""
     );
 
-    assert!(living.has_effect(&StatusEffect::SPEED));
+    assert!(!living.has_effect(&StatusEffect::SPEED));
     assert_eq!(living.get_attribute_base(&Attributes::MAX_HEALTH), health);
 }
 

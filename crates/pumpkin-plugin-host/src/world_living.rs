@@ -238,12 +238,17 @@ impl LivingEntityHandle {
         }
     }
 
-    /// Gives every attribute the base value of a new entity of this type and removes its
-    /// modifiers. The effects and the equipment stay, and so do their modifiers.
+    /// Removes the status effects, gives every attribute the base value of a new entity of this
+    /// type and removes its modifiers. The equipment stays, and so do its modifiers.
+    /// Inside a guest call, every event fired during this call reaches native handlers only: a
+    /// Wasm handler does not get it.
     pub fn reset_all_attributes(&self) {
-        if let Some(living) = self.0.get_living_entity() {
-            living.reset_attributes();
-        }
+        guest_call::native_handlers_only(|| {
+            if let Some(living) = self.0.get_living_entity() {
+                living.reset_effects_and_attributes();
+                living.reset_attributes();
+            }
+        });
     }
 
     #[must_use]
