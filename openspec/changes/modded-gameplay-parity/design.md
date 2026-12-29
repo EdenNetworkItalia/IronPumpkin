@@ -37,20 +37,26 @@ The research for this change is in `research/` of this folder, one file per area
 | `research/fluids.md` | the 26.3 fluid model; only its sections on the Pumpkin flow code, buckets and cauldrons still help |
 | `research/worldgen-tickets.md` | world generation, biome modifiers, chunk tickets, #135 |
 
-The table maps the 140 rows outside the extension interface tables to the decisions below. The count is the one of NeoForge 26.3, and task 6.1 updates it: 26.4.1 has no `neoforge:fluid_type`, and it adds `dispense_behavior_type` and `command_suggestion_type`. The `fluid` and `game_rule` rows of the static registry table belong to the Fluids and Game rules decisions.
+The table maps the 156 rows outside the extension interface tables to the decisions below. These are the rows with the prefix before the scope rule, and the last column gives the rows that stay `planned` after it. The `fluid` and `game_rule` rows of the static registry table belong to the Fluids and Game rules decisions.
 
-| Decision | Rows |
-|:--|--:|
-| Shapes of the static registries | 76 |
-| Data conditions | 17 |
-| Mod-defined registries and holder sets | 9 |
-| Fluids | 7 |
-| Item abilities, special plantables, farmland water, minecart collision | 6 |
-| World generation | 6 |
-| Chunk tickets | 4 |
-| Recipes | 2 |
-| The remaining rows | 13 |
-| Total | 140 |
+| Decision | Rows | Planned |
+|:--|--:|--:|
+| Shapes of the static registries | 78 | 40 |
+| Data conditions | 17 | 15 |
+| Mod-defined registries and holder sets | 12 | 12 |
+| Fluids | 8 | 8 |
+| Item abilities, special plantables, farmland water, minecart collision | 7 | 6 |
+| World generation | 5 | 5 |
+| Chunk tickets | 4 | 4 |
+| Mod menu types and data slots | 4 | 4 |
+| Recipes | 2 | 2 |
+| Mod block entity types | 1 | 1 |
+| Game rules | 1 | 1 |
+| The remaining rows | 13 | 13 |
+| No decision | 4 | 3 |
+| Total | 156 | 114 |
+
+The rows with no decision are `AlterGroundEvent`, `RegisterRpcSchemaEvent`, `common.damagesource` and `entity`.
 
 ## Goals / Non-Goals
 
@@ -80,7 +86,7 @@ Rejected alternatives:
 - Full NeoForge parity: about 30 to 40 percent more work in this change, for rows that no mod of the scan uses.
 - A threshold of 5 mods: it leaves out rows that 1 to 4 mods need, for example `FarmlandWaterManager`.
 
-Task 6.1 applies the rule to the inventory before the first implementation task. Under the rule, 37 of the 78 static registries become `not supported`. The other 41 are 5 in group (a), 15 in group (b) and 21 in group (c): 16 for world generation and 5 others.
+Task 6.1 applies the rule to the inventory before the first implementation task. Under the rule, 38 of the 79 static registries become `not supported`. The other 41 are 5 in group (a), 15 in group (b) and 21 in group (c): 16 for world generation and 5 others.
 
 The rule gives these results for the parts that 26.4.1 adds or changes. The counts come from a scan of the 414 jars of the reference modpack (Minecraft 21.1) for calls and overrides of the old member.
 
