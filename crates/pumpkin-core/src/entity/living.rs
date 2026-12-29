@@ -1111,6 +1111,15 @@ impl LivingEntity {
                 .contains_key(&attribute.id)
     }
 
+    /// Whether `NeoForge` gives this attribute to the entity, in `LivingEntity#createLivingAttributes`
+    /// or `Player#createAttributes`. The generated data does not list these.
+    pub(crate) fn neoforge_gives(&self, attribute: &Attributes) -> bool {
+        attribute.id == Attributes::NEOFORGE_SWIM_SPEED.id
+            || attribute.id == Attributes::NEOFORGE_GLIDING_FLIGHT.id
+            || (attribute.id == Attributes::NEOFORGE_CREATIVE_FLIGHT.id
+                && self.entity.entity_type == &EntityType::PLAYER)
+    }
+
     /// Applies the held item's attack attribute modifiers to this entity's
     /// attribute map and sends the changed attributes to clients. Without this
     /// the client never sees the reduced attack speed and does not show the
@@ -1914,7 +1923,7 @@ impl LivingEntity {
                     },
                     |a| a.1,
                 );
-            AttributeInstance::new(base)
+            self.new_attribute_instance(attribute, base)
         });
 
         f(inst);
@@ -2086,7 +2095,8 @@ impl LivingEntity {
             inst.base_value = new_base;
             inst.mark_dirty();
         } else {
-            let ai = AttributeInstance::new(new_base);
+            let mut ai = self.new_attribute_instance(attribute, new_base);
+            ai.base_value = new_base;
             ai.mark_dirty();
             map.insert(attribute.id, ai);
         }

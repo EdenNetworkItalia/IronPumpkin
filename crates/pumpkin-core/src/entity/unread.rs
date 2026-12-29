@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use pumpkin_data::attributes::Attributes;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::block::state_nbt::unregistered_block_name;
 use tracing::warn;
 
-use super::{Entity, living::LivingEntity};
+use super::{Entity, attributes::AttributeInstance, living::LivingEntity};
 
 const EFFECTS: &str = "active_effects";
 const ATTRIBUTES: &str = "attributes";
@@ -105,6 +106,26 @@ impl LivingEntity {
     pub(super) fn read_unread_attributes(&self, nbt: &NbtCompound, is_read: impl Fn(&str) -> bool) {
         let attributes = unread_entries(&self.entity, nbt, ATTRIBUTES, "attribute", is_read);
         self.unread().attributes = attributes;
+    }
+
+    /// A new instance of `attribute`, with its inactive saved entry if there is one. The entry
+    /// stays: a save writes the instance in its place.
+    pub(super) fn new_attribute_instance(
+        &self,
+        attribute: &Attributes,
+        base: f64,
+    ) -> AttributeInstance {
+        let mut instance = AttributeInstance::new(base);
+        let mut entries = Vec::new();
+        self.unread().attributes.write_into(&mut entries);
+        if let Some(saved) = entries
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .find(|entry| entry.get_string("id") == Some(attribute.name))
+        {
+            instance.apply(saved);
+        }
+        instance
     }
 
     /// Adds the inactive effects and attributes to `nbt`, after the live ones.

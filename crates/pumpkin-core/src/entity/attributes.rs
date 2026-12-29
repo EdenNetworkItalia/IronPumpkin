@@ -9,6 +9,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{AttributeModifier, Property};
 use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -189,7 +190,7 @@ impl AttributeInstance {
         packed
     }
 
-    fn apply(&mut self, packed: &NbtCompound) {
+    pub(super) fn apply(&mut self, packed: &NbtCompound) {
         self.base_value = packed.get_double("base").unwrap_or(0.0);
         for modifier in packed.get_list("modifiers").unwrap_or_default() {
             let Some(modifier) = modifier.extract_compound() else {
@@ -248,9 +249,14 @@ pub fn apply_attributes(living: &LivingEntity, packed: &[NbtTag]) {
         let Some(attribute) = Attributes::from_name(id) else {
             continue;
         };
-        if let Some(instance) = attributes.get_mut(&attribute.id) {
-            instance.apply(packed);
-        }
+        let instance = match attributes.entry(attribute.id) {
+            Entry::Occupied(instance) => instance.into_mut(),
+            Entry::Vacant(free) if living.neoforge_gives(attribute) => {
+                free.insert(AttributeInstance::new(attribute.default_value))
+            }
+            Entry::Vacant(_) => continue,
+        };
+        instance.apply(packed);
     }
 }
 
