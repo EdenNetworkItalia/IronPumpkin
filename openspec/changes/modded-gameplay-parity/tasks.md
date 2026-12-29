@@ -286,6 +286,7 @@ The chain 6.41, 6.9, 6.10, 6.11 comes first. 6.36 needs 6.41 and 6.23, so a free
   - Give each `pumpkin-util` arm a type-erased value with a manual `PartialEq`, and the parser a decode hook from `pumpkin-core`.
   - Cover `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type`, `entity_sub_predicate_type`, `context_int_provider_type` and `context_float_provider_type`. The last two share the arm of `LootNumberProvider` and one trait.
   - Expose a trigger fire call to mods.
+  - Run each decoder inside `guarded_call`, as the loot modifiers do: `DecoderRegistry::decode` lets a panic through. Read a number provider with `finite_value`.
   - Let the data pack loaders accept the mod types: the advancement loader checks a trigger against the vanilla names and `TRIGGER_TYPES`; the loot table, predicate, item modifier and slot source loaders check a `type` against the vanilla names and the decoder registry of the type.
   - Verify: requirement "Use sites call the decoded behaviour" of `neoforge-static-registries`.
 - [ ] 6.37 Enchantment effect registries
@@ -461,14 +462,14 @@ The chain 6.25, 6.26, 6.28, 6.32, 6.55, 6.56 comes first. The section "The last 
 
 The order is the start order. 6.3 comes early, because 6.9 needs it.
 
-- [ ] 6.17 Shared flow code
+- [x] 6.17 Shared flow code
   - Needs: nothing.
   - Files: `core/block/fluid/mod.rs`, `core/block/fluid/flowing_trait.rs`, `core/block/fluid/water.rs`, `core/block/fluid/lava.rs`.
   - Add `can_be_replaced_with` to `FluidBehaviour`. It receives the state of the fluid in the target position, the world, the position, the incoming fluid and the direction. The state is an `Option<FlowingFluidProperties>`, and `None` is the empty fluid, which each fluid can replace. Give water and lava the vanilla rules of `WaterFluid` and `LavaFluid`.
   - Call it in `try_flow` as a part of the condition for the downward flow, and in `flow_to_sides` before `spread_to`. A refusal downward continues with the sides, as in vanilla.
   - Verify: requirement "Shared flow code" of `neoforge-fluids`, with a `FluidBehaviour` of the test module that is not water.
   - Verify: the water and lava flow tests give the vanilla results.
-- [ ] 6.3 Decoder registries
+- [x] 6.3 Decoder registries
   - Needs: nothing.
   - Files: `crates/pumpkin-util/src/decoder_registry.rs` (new), `crates/pumpkin-util/src/lib.rs`, `core/world/loot/modifiers.rs` (`LootModifierTypes`), `core/data/decoder_types.rs` (new), `mods/decoders.rs` (new).
   - The issue fixes the method, the context type and the result type of the eight traits before the start.
