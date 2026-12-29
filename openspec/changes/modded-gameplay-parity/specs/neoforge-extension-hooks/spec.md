@@ -7,7 +7,7 @@ Applies the scope rule to the inventory, makes the engine call the hooks of the 
 ## ADDED Requirements
 
 ### Requirement: Inventory of the target version
-The inventory SHALL describe NeoForge `26.4.1.5-beta`. Each extension interface method, registry, data map, event, tag and payload of that version SHALL have one row. The inventory SHALL have no row for a member that the version does not have. A row of a renamed member SHALL carry the demand of its old name. Status: planned (task 6.42).
+The inventory SHALL describe NeoForge `26.4.1.5-beta`. Each extension interface method, registry, data map, event, tag and payload of that version SHALL have one row. The inventory SHALL have no row for a member that the version does not have. A row of a renamed member SHALL carry the demand of its old name in the Mods column. When the old name is outside the extension interfaces, the reason of the row SHALL carry it. Status: planned (task 6.42).
 
 #### Scenario: A renamed hook
 - **WHEN** a reader looks up `IBlockExtension#getSounds` in the inventory

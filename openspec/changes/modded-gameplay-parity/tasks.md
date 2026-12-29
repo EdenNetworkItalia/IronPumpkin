@@ -545,7 +545,7 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
   - Register a mod argument type as an id table entry, with an encoder for its stream form. Give it to the `command_argument_type` row, after the built-in names that include `neoforge:modid`.
   - Add the arm `Mod { id: u16, data: Box<[u8]> }` to the protocol enum `ArgumentType`.
   - Leave its nodes and each node below them out of the command tree for a `Display` connection. Number the remaining nodes again for the children and the redirects. Drop a redirect to a node that is left out.
-  - Send a suggestion provider of a mod as `minecraft:ask_server`, as the server does today. Add no `command_suggestion_type` entry.
+  - Send a suggestion provider of a mod as `minecraft:ask_server`, as the server does today, with a test. Add no `command_suggestion_type` entry. The test closes the inventory row of that registry.
   - Verify: requirements "Command argument types" and "Command argument type row" of `neoforge-extension-hooks`.
   - Verify: a NeoForge capture for the names and order of the row.
 - [ ] 6.44 Block sound sets of mod blocks
@@ -617,6 +617,7 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
 - [ ] 6.33 Remaining rows
   - Needs: 6.1, 6.2.
   - Files: named by the design note.
+  - Rows with demand that no other task names: `IRegistryExtension` (31 mods), the `entity` package with `PartEntity` (20), `common.damagesource` (18), `DeferredRegister#addAlias` (11), `IShearable` (11), `ChunkTicketLevelUpdatedEvent` (3), `RegisterRpcSchemaEvent` and `AlterGroundEvent`.
   - Write a design note first, then one task per row. The note needs no other task. The three cauldron rows wait for 6.22, which edits `cauldron.rs`.
   - Make each row `supported` with a test or `not supported` with the reason.
   - Verify: requirement "Remaining rows" of `neoforge-extension-hooks`.
@@ -626,22 +627,22 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
 
 They take little time and go into any gap between two builds.
 
-- [ ] 6.42 Finish the inventory on 26.4.1
+- [x] 6.42 Finish the inventory on 26.4.1
   - Needs: nothing.
   - Files: `docs/neoforge-inventory/inventory.md`, `docs/neoforge-inventory/mapping-table.md`, `tools/modpack-scan/extension_moves.tsv`, `tools/pumpkin-neoforge-client/captures/`.
-  - Write the demand of design.md into the Mods column of the seven rows that have 0 today: `dispense_behavior_type` (23), `data_component_predicate_type` (5), `game_rule` (53), `neoforge:ingredient_serializer` (43), `context_int_provider_type` and `context_float_provider_type` (3 together), and `NewDatapackRegistryEvent` (15). `extension_moves.tsv` holds extension methods only, so it cannot carry them.
+  - Write the demand of design.md into the Mods column of the seven rows that have 0 today: `dispense_behavior_type` (23), `data_component_predicate_type` (5), `game_rule` (5, through `GameRules.register`), `neoforge:ingredient_serializer` (43), `context_int_provider_type` and `context_float_provider_type` (3 together), and `NewDatapackRegistryEvent` (15). `extension_moves.tsv` holds extension methods only, so it cannot carry them.
   - Replace the version 26.3 by 26.4 in the header of `extension_moves.tsv` and in the section "How the generator classifies a row" of `inventory.md`.
   - Record the capture of a NeoForge `26.4.1.5-beta` dedicated server with the reference test mod, next to the captures without it.
   - Verify: requirement "Inventory of the target version" of `neoforge-extension-hooks`.
   - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` and the unit tests of `tools/openspec-sync/` pass.
-- [ ] 6.1 Apply the scope rule to the inventory
+- [x] 6.1 Apply the scope rule to the inventory
   - Needs: 6.42.
   - Files: `docs/neoforge-inventory/inventory.md`, `docs/neoforge-inventory/mapping-table.md`, `openspec/changes/modded-gameplay-parity/design.md` (the row map).
   - Recount the `M5 engine extension:` rows outside the extension interface tables, and update the row map to that count.
   - Mark each `M5 engine extension:` row without demand `not supported` with the reason "no mod of the reference modpack uses it". No row that a task of this change names becomes `not supported`.
   - Keep `ModifyRegistriesEvent` and the registry callbacks, because mods use them.
   - Count a registration through a helper such as `GameRules.register` as use.
-  - Mark `command_suggestion_type` and `context_key_set` with the reasons of the scope table of design.md.
+  - Mark `context_key_set` with the reason of the scope table of design.md. Keep `command_suggestion_type` `planned` (1 mod, task 6.12).
   - Keep `neoforge:holder_set_type` (1 mod), `neoforge:fluid_ingredient_type` (1), `neoforge:biome_modifier_serializers` (10) and `neoforge:structure_modifier_serializers` (1) `planned`.
   - Keep each fluid method of the section "Fluid methods in scope" of design.md `planned`, with its number of mods.
   - Verify: requirements "Scope follows the modpack demand" and "Closed rows" of `neoforge-extension-hooks`.

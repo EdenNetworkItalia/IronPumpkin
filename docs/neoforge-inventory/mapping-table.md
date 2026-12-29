@@ -21,8 +21,8 @@ How to read it:
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
-| Inventory, planned | 487 | 482 | 4 | 1 | 0 | 277 | 15 |
-| Inventory, not supported | 260 | 0 | 0 | 1 | 259 | 99 | 14 |
+| Inventory, planned | 409 | 404 | 4 | 1 | 0 | 279 | 14 |
+| Inventory, not supported | 338 | 0 | 0 | 1 | 337 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
 
@@ -300,7 +300,7 @@ How to read it:
 | `PlayerSwitchHotbarSlotEvent.Pre` | 0 | event class | `event-bus.event::player-switch-hotbar-slot-event-pre` | supported |
 | `PlayerXpEvent.LevelChange` | 0 | event class | `event-bus.event::player-xp-event-level-change` | supported |
 | `SweepAttackEvent` | 0 | event class | `pumpkin_core::plugin::player::SweepAttackEvent` | supported |
-| `AlterGroundEvent` | 0 | event class | `event-bus` doc, not supported | planned |
+| `AlterGroundEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GameRuleChangedEvent` | 0 | event class | `pumpkin_core::plugin::level::GameRuleChangedEvent` | supported |
 | `LevelEvent.CreateSpawnPosition` | 0 | event class | `event-bus.event::level-event-create-spawn-position` | supported |
 | `NoteBlockEvent.Change` | 0 | event class | `pumpkin_core::plugin::level::NoteBlockEventChange` | supported |
@@ -339,7 +339,6 @@ How to read it:
 | `DeferredRegister.Blocks#register` | 60 | Registration API | `ModInit::register_block` with `content::BlockBuilder` | supported |
 | `sound_event` | 55 | Static registries a `DeferredRegister` can target | `ModInit::register_sound_event`, `sound_events::RegisterSoundEvent`; played with `sound_events::play_sound` | supported |
 | `neoforge:attachment_types` | 54 | Registries NeoForge adds | `registration.entry-definition::attachment-type` | supported |
-| `game_rule` | 53 (21.1 `GameRules.register`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `recipe_type` | 49 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `RegistryBuilder` | 47 | Registration API | `registration` doc, not supported | planned |
 | `entity_type` | 46 | Static registries a `DeferredRegister` can target | `ModInit::register_entity_type`, `content::RegisterEventExt::register_entity_type` | supported |
@@ -361,6 +360,7 @@ How to read it:
 | `fluid` | 16 | Static registries a `DeferredRegister` can target | `registration.entry-definition::fluid` (contract only: fails with `registration-error::unsupported-registry` until a phase backs it) | planned |
 | `loot_function_type` | 16 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `attribute` | 13 | Static registries a `DeferredRegister` can target | `ModInit::register_attribute`, `entity_attributes::RegisterAttribute`; values through `entity_attributes` | supported |
+| `worldgen/feature_type` | 13 (21.1 `feature`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `DeferredRegister#addAlias` | 11 | Registration API | gap: the content registry has no alias map; M5 | planned |
 | `neoforge:biome_modifier_serializers` | 10 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `DeferredRegister.Blocks#registerBlock` | 9 | Registration API | `ModInit::register_block` with `BlockBuilder::behaviour` | supported |
@@ -377,6 +377,7 @@ How to read it:
 | `potion` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `custom_stat` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `data_component_predicate_type` | 5 (21.1 `item_sub_predicate_type`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `game_rule` | 5 (21.1 `GameRules.register`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `registries.holdersets` | 5 | Other registry packages | `registration` doc, not supported | planned |
 | `worldgen/chunk_generator` | 4 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_placement` | 4 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -409,6 +410,7 @@ How to read it:
 | `entity_sub_predicate_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_entity_effect_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/carver_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `command_suggestion_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `neoforge:structure_modifier` | 1 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `BaseMappedRegistry` | 0 | Registration API | `registration` doc, not supported | not supported |
 | `DataMapLoader` | 0 | Registration API | host loader of `ironpumpkin_mods::data_maps`, after `DatapackManager::load_all` at startup and on `/reload` | supported |
@@ -420,51 +422,49 @@ How to read it:
 | `NeoForgeRegistriesSetup` | 0 | Registration API | `registration` doc, not supported | not supported |
 | `neoforge:biome_modifier` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:synced_attachment_types` | 0 | Registries NeoForge adds | `attachments.attachment-type-definition.sync` | supported |
-| `game_event` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `game_event` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `debug_subscription` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
-| `chunk_status` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `rule_block_entity_modifier` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `pos_rule_test` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `position_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `stat_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `villager_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `activity` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `loot_nbt_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `loot_score_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `float_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `block_predicate_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/feature_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/root_placer_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/feature_size_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/material_condition_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/material_rule_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `worldgen/pool_alias_binding` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `number_format_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `enchantment_level_based_value_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `enchantment_location_based_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `enchantment_value_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `enchantment_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `consume_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `recipe_display` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `slot_display` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `recipe_book_category` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `ticket_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `incoming_rpc_methods` | 0 | Static registries a `DeferredRegister` can target | gap: the management server has a fixed method set; M5 | planned |
-| `outgoing_rpc_methods` | 0 | Static registries a `DeferredRegister` can target | gap: the management server has a fixed notification set; M5 | planned |
+| `chunk_status` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `rule_block_entity_modifier` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `pos_rule_test` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `position_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `stat_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `villager_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `activity` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `loot_nbt_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `loot_score_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `float_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `block_predicate_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `worldgen/root_placer_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `worldgen/feature_size_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `worldgen/material_condition_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `worldgen/material_rule_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `worldgen/pool_alias_binding` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `number_format_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `enchantment_level_based_value_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `enchantment_location_based_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `enchantment_value_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `enchantment_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `consume_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `recipe_display` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `slot_display` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `recipe_book_category` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `ticket_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `incoming_rpc_methods` | 0 | Static registries a `DeferredRegister` can target | gap: the management server has a fixed method set; M5 | not supported |
+| `outgoing_rpc_methods` | 0 | Static registries a `DeferredRegister` can target | gap: the management server has a fixed notification set; M5 | not supported |
 | `test_environment_definition_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `test_instance_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
-| `spawn_condition_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `spawn_condition_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `dialog_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `dialog_action_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
-| `input_control_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `input_control_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `dialog_body_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
-| `permission_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `permission_check_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `environment_attribute` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `attribute_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `slot_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `context_key_set` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `command_suggestion_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `permission_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `permission_check_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `environment_attribute` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `attribute_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `slot_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
+| `context_key_set` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `test_function` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 
 ### Capabilities
@@ -804,10 +804,10 @@ How to read it:
 | `NeoForgeLootContextParams` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `AlwaysCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `FeatureFlagsEnabledCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
-| `NeoForgeConditions` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
+| `NeoForgeConditions` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | not supported |
 | `NeverCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `RegisteredCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
-| `WithConditions.Builder` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
+| `WithConditions.Builder` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | not supported |
 | `GlobalLootModifierProvider` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | not supported |
 
 ### Extension interfaces NeoForge adds to `net.minecraft`
@@ -1096,30 +1096,30 @@ How to read it:
 | `IAttributeExtension#toBaseComponent` | 0 | `IAttributeExtension` (Attribute) | - | not supported |
 | `IAttributeExtension#getMergedStyle` | 0 | `IAttributeExtension` (Attribute) | - | not supported |
 | `IAttributeExtension#isNullOrAddition` | 0 | `IAttributeExtension` (Attribute) | - | not supported |
-| `IBaseRailBlockExtension#isFlexibleRail` | 0 | `IBaseRailBlockExtension` (BaseRailBlock) | rail `BlockBehaviour`, new hook | planned |
+| `IBaseRailBlockExtension#isFlexibleRail` | 0 | `IBaseRailBlockExtension` (BaseRailBlock) | - | not supported |
 | `IBlockEntityExtension#applyStructureRotation` | 0 | `IBlockEntityExtension` (BlockEntity) | `BlockEntity` trait (pumpkin-core `block/entities/mod.rs`), new hook | planned |
-| `IBlockExtension#ignitedByLava` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#isBurning` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#onDestroyedByPushReaction` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#getRespawnPosition` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockExtension#ignitedByLava` | 0 | `IBlockExtension` (Block) | - | not supported |
+| `IBlockExtension#isBurning` | 0 | `IBlockExtension` (Block) | - | not supported |
+| `IBlockExtension#onDestroyedByPushReaction` | 0 | `IBlockExtension` (Block) | - | not supported |
+| `IBlockExtension#getRespawnPosition` | 0 | `IBlockExtension` (Block) | - | not supported |
 | `IBlockExtension#playFallSound` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#playStepSound` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#isSlimeBlock` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#isEmpty` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockExtension#isSlimeBlock` | 0 | `IBlockExtension` (Block) | - | not supported |
+| `IBlockExtension#isEmpty` | 0 | `IBlockExtension` (Block) | - | not supported |
 | `IBlockExtension#getBounceRestitution` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getRelocability` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#canBeConnectedTo` | 0 | `IBlockExtension` (Block) | fence, pane and wall connections, new hook | planned |
-| `IBlockStateExtension#hasDynamicLightEmission` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getRespawnPosition` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#hasDynamicLightEmission` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#getRespawnPosition` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
 | `IBlockStateExtension#playFallSound` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#playStepSound` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#onTreeGrow` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#isSlimeBlock` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#isBurning` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getAdjacentBlockPathType` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#isScaffolding` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#onBlockStateChange` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getBubbleColumnDirection` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#onTreeGrow` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#isSlimeBlock` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#isBurning` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#getAdjacentBlockPathType` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#isScaffolding` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#onBlockStateChange` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
+| `IBlockStateExtension#getBubbleColumnDirection` | 0 | `IBlockStateExtension` (BlockState) | - | not supported |
 | `IBlockStateExtension#getBounceRestitution` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#getRelocability` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#canBeConnectedTo` | 0 | `IBlockStateExtension` (BlockState) | fence, pane and wall connections, new hook | planned |
@@ -1138,11 +1138,11 @@ How to read it:
 | `ICommandSourceStackExtension#player` | 0 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSource` | planned |
 | `ICommonPacketListener#getPacketProcessor` | 0 | `ICommonPacketListener` | - | not supported |
 | `IEnchantmentExtension` | 0 | `IEnchantmentExtension` | - | not supported |
-| `IEntityExtension#dismountsUnderFluid` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#dismountsUnderFluid` | 0 | `IEntityExtension` (Entity) | - | not supported |
 | `IEntityExtension#getFirstEyeInFluid` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#getFluidMotionScale` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#canHydrateInFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#copyAttachmentsFrom` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#getFluidMotionScale` | 0 | `IEntityExtension` (Entity) | - | not supported |
+| `IEntityExtension#canHydrateInFluidType` | 0 | `IEntityExtension` (Entity) | - | not supported |
+| `IEntityExtension#copyAttachmentsFrom` | 0 | `IEntityExtension` (Entity) | - | not supported |
 | `IEntityExtension#getBlockBounciness` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IFallableExtension#fallingTick` | 0 | `IFallableExtension` (Fallable) | falling block `BlockBehaviour`, new hook | planned |
 | `IFluidExtension#canPushEntity` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
@@ -1157,7 +1157,7 @@ How to read it:
 | `IFluidExtension#getDripInfo` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#handleCauldronDrip` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#getBlockPathType` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
-| `IFluidExtension#getAdjacentBlockPathType` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getAdjacentBlockPathType` | 0 | `IFluidExtension` (Fluid) | - | not supported |
 | `IFluidExtension#canExtinguish` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#isReducedMiningSpeed` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#getBucket` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
@@ -1171,7 +1171,7 @@ How to read it:
 | `IFluidExtension#getFluidStackFromItemStack` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#getExtendedProperties` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidStateExtension#getBlockPathType` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
-| `IFluidStateExtension#getAdjacentBlockPathType` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
+| `IFluidStateExtension#getAdjacentBlockPathType` | 0 | `IFluidStateExtension` (FluidState) | - | not supported |
 | `IFluidStateExtension#canExtinguish` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IFluidStateExtension#onPlace` | 0 | `IFluidStateExtension` (FluidState) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidStateExtension#getFluidTypeFromLevel` | 0 | `IFluidStateExtension` (FluidState) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
@@ -1186,23 +1186,23 @@ How to read it:
 | `IHolderSetExtension#serializationType` | 0 | `IHolderSetExtension` (HolderSet) | `registry::tag_entries` | not supported |
 | `IHolderSetExtension#isImmediatelyResolvable` | 0 | `IHolderSetExtension` (HolderSet) | `registry::tag_entries` | not supported |
 | `IHolderSetExtension.SerializationType` | 0 | `IHolderSetExtension.SerializationType` | - | not supported |
-| `IItemExtension#getEntityLifespan` | 0 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IItemExtension#onAnimalArmorTick` | 0 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IItemExtension#canGrindstoneRepair` | 0 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
+| `IItemExtension#getEntityLifespan` | 0 | `IItemExtension` (Item) | - | not supported |
+| `IItemExtension#onAnimalArmorTick` | 0 | `IItemExtension` (Item) | - | not supported |
+| `IItemExtension#canGrindstoneRepair` | 0 | `IItemExtension` (Item) | - | not supported |
 | `IItemExtension#onGlideDamage` | 0 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IItemStackExtension#onEntitySwing` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#getEntityLifespan` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#onEntityItemUpdate` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#onAnimalArmorTick` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#onDroppedByPlayer` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#getSweepHitBox` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `IItemStackExtension#onDestroyed` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
+| `IItemStackExtension#onEntitySwing` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#getEntityLifespan` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#onEntityItemUpdate` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#onAnimalArmorTick` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#onDroppedByPlayer` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#getSweepHitBox` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
+| `IItemStackExtension#onDestroyed` | 0 | `IItemStackExtension` (ItemStack) | - | not supported |
 | `IItemStackExtension#onGlideDamage` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IItemStackExtension#getCreatorModId` | 0 | `IItemStackExtension` (ItemStack) | ItemStack forwarding to ItemBehaviour, new hook | planned |
 | `ILevelExtension#getSessionData` | 0 | `ILevelExtension` (Level) | server session attachments | planned |
 | `ILevelExtension#getDescriptionKey` | 0 | `ILevelExtension` (Level) | - | not supported |
-| `ILivingEntityExtension#goDownInLiquid` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
-| `ILivingEntityExtension#moveInFluid` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
+| `ILivingEntityExtension#goDownInLiquid` | 0 | `ILivingEntityExtension` (LivingEntity) | - | not supported |
+| `ILivingEntityExtension#moveInFluid` | 0 | `ILivingEntityExtension` (LivingEntity) | - | not supported |
 | `IMenuProviderExtension#shouldTriggerClientSideContainerClosingOnOpen` | 0 | `IMenuProviderExtension` (MenuProvider) | `menus::MenuDefinition` | planned |
 | `IMenuProviderExtension#writeClientSideData` | 0 | `IMenuProviderExtension` (MenuProvider) | `menus::MenuDefinition` | planned |
 | `IMenuTypeExtension#create` | 0 | `IMenuTypeExtension` (MenuType) | `registration.menu-type-definition.extra-data` | planned |
@@ -1213,13 +1213,13 @@ How to read it:
 | `IPlayerExtension#hasCorrectToolForDrops` | 0 | `IPlayerExtension` (Player) | `Player::can_harvest` | planned |
 | `IPlayerExtension#isCloseEnough` | 0 | `IPlayerExtension` (Player) | `Player` (pumpkin-core `entity/player.rs`) | planned |
 | `IPlayerListExtension#self` | 0 | `IPlayerListExtension` (PlayerList) | - | not supported |
-| `IPlayerListExtension#broadcastAll` | 0 | `IPlayerListExtension` (PlayerList) | `ironpumpkin_mods::network` payload send helpers | planned |
-| `IPlayerListExtension#broadcast` | 0 | `IPlayerListExtension` (PlayerList) | `ironpumpkin_mods::network` payload send helpers | planned |
+| `IPlayerListExtension#broadcastAll` | 0 | `IPlayerListExtension` (PlayerList) | - | not supported |
+| `IPlayerListExtension#broadcast` | 0 | `IPlayerListExtension` (PlayerList) | - | not supported |
 | `IRecipeOutputExtension#withContext` | 0 | `IRecipeOutputExtension` (RecipeOutput) | - | not supported |
 | `IServerChunkCacheExtension#self` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | - | not supported |
 | `IServerChunkCacheExtension#sendToTrackingPlayersAndSelf` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | `ironpumpkin_mods::network` payload send helpers | planned |
 | `IServerChunkCacheExtension#sendToTrackingPlayers` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | `ironpumpkin_mods::network` payload send helpers | planned |
-| `IServerGamePacketListenerExtension#sendBundled` | 0 | `IServerGamePacketListenerExtension` (ServerGamePacketListener) | `ironpumpkin_mods::network` payload send helpers | planned |
+| `IServerGamePacketListenerExtension#sendBundled` | 0 | `IServerGamePacketListenerExtension` (ServerGamePacketListener) | - | not supported |
 | `ITagAppenderExtension#addOptionalTags` | 0 | `ITagAppenderExtension` (TagAppender) | - | not supported |
 | `ITagAppenderExtension#add` | 0 | `ITagAppenderExtension` (TagAppender) | - | not supported |
 | `ITagBuilderExtension#replace` | 0 | `ITagBuilderExtension` (TagBuilder) | - | not supported |
@@ -1342,7 +1342,7 @@ How to read it:
 | `world.inventory` | 0 | Packages outside the families above | `menus::StackCopyInventory` as a `SlotSource::Container` | supported |
 | `CommonHooks.BiomeCallbackFunction` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `DataMapHooks` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
-| `IMinecartCollisionHandler` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
+| `IMinecartCollisionHandler` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `IOUtilities.WriteCallback` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `MonsterRoomHooks` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `NeoForgeBuildType` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
