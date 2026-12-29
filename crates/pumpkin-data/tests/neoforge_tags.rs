@@ -138,3 +138,40 @@ fn preferred_weapon_tags_reference_the_usable_tags() {
         );
     }
 }
+
+/// The vanilla tags that `NeoForge` 26.4.1 extends
+/// (`src/generated/resources/data/minecraft/tags/`), so a data pack that fills the referenced
+/// `neoforge:` tag reaches the vanilla checks.
+#[test]
+fn vanilla_block_and_damage_tags_reference_the_neoforge_tags() {
+    let references = |key, tag: &str, reference: &str| {
+        let built_in = get_latest_map(key)
+            .get(&format!("minecraft:{tag}"))
+            .unwrap();
+        assert!(
+            built_in
+                .built_in_entries()
+                .iter()
+                .any(|entry| *entry == format!("#neoforge:{reference}")),
+            "{tag}"
+        );
+    };
+    for tier in ["wooden", "stone", "iron", "gold", "copper", "diamond"] {
+        let tag = format!("incorrect_for_{tier}_tool");
+        references(RegistryKey::Block, &tag, "needs_netherite_tool");
+    }
+    for tag in [
+        "always_triggers_silverfish",
+        "avoids_guardian_thorns",
+        "bypasses_armor",
+        "bypasses_wolf_armor",
+        "no_knockback",
+        "panic_causes",
+        "witch_resistant_to",
+    ] {
+        references(RegistryKey::DamageType, tag, "is_poison");
+    }
+    // `neoforge:poison` is optional and the server does not register it.
+    let bypasses = get_tag_values(RegistryKey::DamageType, "bypasses_armor").unwrap();
+    assert!(!bypasses.contains("neoforge:poison"));
+}

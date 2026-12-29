@@ -11,6 +11,79 @@ use heck::ToPascalCase;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 
+/// Registries with no vanilla or `NeoForge` tag file. A data pack can still tag them, so they
+/// get a [`RegistryKey`] with an empty map: the server has a name lookup for their elements.
+const UNTAGGED_REGISTRIES: &[&str] = &[
+    // Built-in registries.
+    "attribute",
+    "block_entity_type",
+    "custom_stat",
+    "data_component_type",
+    "map_decoration_type",
+    "mob_effect",
+    "particle_type",
+    "sound_event",
+    "villager_profession",
+    "villager_type",
+    // Synced data pack registries.
+    "block_transformer",
+    "cat_sound_variant",
+    "cat_variant",
+    "chat_type",
+    "chicken_sound_variant",
+    "chicken_variant",
+    "cow_sound_variant",
+    "cow_variant",
+    "decorated_pot_pattern",
+    "dimension_type",
+    "dispense_behavior",
+    "frog_variant",
+    "jukebox_song",
+    "pig_sound_variant",
+    "pig_variant",
+    "sulfur_cube_archetype",
+    "test_environment",
+    "trim_material",
+    "trim_pattern",
+    "wolf_sound_variant",
+    "wolf_variant",
+    "worldgen/block_state_provider",
+    "zombie_nautilus_variant",
+];
+
+/// Registries whose tags the server checks by element id and that have no generated lookup, with
+/// the folder of their elements. The codegen emits their names, in id order.
+const ELEMENT_LIST_REGISTRIES: &[(&str, &str)] = &[
+    ("villager_trade", "villager_trade"),
+    ("worldgen/configured_feature", "worldgen/feature"),
+    (
+        "worldgen/flat_level_generator_preset",
+        "worldgen/flat_level_generator_preset",
+    ),
+    ("worldgen/structure", "worldgen/structure"),
+    ("worldgen/world_preset", "worldgen/world_preset"),
+];
+
+/// The names of the elements under `dir`, without `minecraft:`, in the order of their ids.
+fn element_names(dir: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &std::path::Path, base: &std::path::Path, names: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, names);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                let name = path.strip_prefix(base).unwrap().with_extension("");
+                let parts: Vec<_> = name.iter().map(|p| p.to_string_lossy()).collect();
+                names.push(parts.join("/"));
+            }
+        }
+    }
+    let mut names = Vec::new();
+    walk(dir, dir, &mut names);
+    names.sort_unstable();
+    names
+}
+
 // Builder that generates an enum with `from_string` and `identifier_string` methods.
 pub struct EnumCreator {
     /// Name of the enum to generate (converted to PascalCase).
@@ -38,7 +111,10 @@ impl ToTokens for EnumCreator {
             if v == "villager_trade" || v == "trade_set" {
                 return false;
             }
-            if v.starts_with("worldgen/") && v != "worldgen/biome" {
+            if v.starts_with("worldgen/")
+                && v != "worldgen/biome"
+                && v != "worldgen/block_state_provider"
+            {
                 return false;
             }
             true
@@ -64,7 +140,12 @@ impl ToTokens for EnumCreator {
 
         let from_string_arms = self.values.iter().map(|v| {
             let variant_name = format_ident!("{}", v.to_pascal_case());
-            quote! { #v => Some(Self::#variant_name) }
+            // Vanilla 26.4 names the registry of configured features `worldgen/feature`.
+            if v == "worldgen/configured_feature" {
+                quote! { #v | "worldgen/feature" => Some(Self::#variant_name) }
+            } else {
+                quote! { #v => Some(Self::#variant_name) }
+            }
         });
 
         let to_string_arms = self.values.iter().map(|v| {
@@ -109,7 +190,7 @@ impl ToTokens for EnumCreator {
                 }
 
                 #[must_use]
-                pub const fn identifier_string(&self) -> &str {
+                pub const fn identifier_string(&self) -> &'static str {
                     match self {
                         #(#to_string_arms),*
                     }
@@ -280,7 +361,15 @@ fn load_datapack_tags(
             let mut result = Vec::new();
             if let Some(raw_values) = tag_map.get(tag_name) {
                 for v in raw_values {
-                    let v = v.strip_suffix('?').unwrap_or(v);
+                    let (v, required) = v
+                        .strip_suffix('?')
+                        .map_or((v.as_str(), true), |v| (v, false));
+                    // The generated registries hold vanilla elements only, so this one is missing
+                    // and vanilla `TagLoader` leaves it out.
+                    let namespaced = v.contains(':') && !v.starts_with("minecraft:");
+                    if !required && !v.starts_with('#') && namespaced {
+                        continue;
+                    }
                     if let Some(sub_tag) = v.strip_prefix('#') {
                         let full_sub = if sub_tag.contains(':') {
                             sub_tag.to_string()
@@ -416,6 +505,20 @@ pub(crate) fn build() -> TokenStream {
     }
 
     let mut datapack_id_maps: BTreeMap<String, BTreeMap<String, u16>> = BTreeMap::new();
+    let mut element_arms = Vec::new();
+    for &(key, folder) in ELEMENT_LIST_REGISTRIES {
+        let names = element_names(
+            &std::path::Path::new("../../assets/datapack/data/minecraft").join(folder),
+        );
+        let mut ids = BTreeMap::new();
+        for (name, id) in names.iter().zip(0u16..) {
+            ids.insert(name.clone(), id);
+            ids.insert(format!("minecraft:{name}"), id);
+        }
+        datapack_id_maps.insert(key.to_string(), ids);
+        let variant = format_ident!("{}", key.to_pascal_case());
+        element_arms.push(quote! { RegistryKey::#variant => &[#(#names),*] });
+    }
     let mut all_registry_keys = HashSet::new();
 
     let mut latest_tag_modules = Vec::new();
@@ -430,7 +533,10 @@ pub(crate) fn build() -> TokenStream {
         let datapack_base = datapack_data_dir.join("minecraft");
 
         let neoforge_data_dir = std::path::Path::new("../../assets/neoforge/data");
-        let (tags, raw_tags) = load_datapack_tags(datapack_data_dir, neoforge_data_dir);
+        let (mut tags, raw_tags) = load_datapack_tags(datapack_data_dir, neoforge_data_dir);
+        for &key in UNTAGGED_REGISTRIES {
+            tags.entry(key.to_string()).or_default();
+        }
         let is_latest = ver_folder == "26_4";
 
         let mut ver_cat_match_arms = Vec::new();
@@ -499,12 +605,16 @@ pub(crate) fn build() -> TokenStream {
             }
 
             if is_latest {
+                if !tag_entries.is_empty() {
+                    latest_tag_modules.push(quote! {
+                        #[allow(non_snake_case)]
+                        pub mod #key_pascal {
+                            use super::Tag;
+                            #(#tag_entries)*
+                        }
+                    });
+                }
                 latest_tag_modules.push(quote! {
-                    #[allow(non_snake_case)]
-                    pub mod #key_pascal {
-                        use super::Tag;
-                        #(#tag_entries)*
-                    }
                     static #dict_name: phf::Map<&'static str, &'static Tag> = phf::phf_map! {
                         #(#tag_map_entries),*
                     };
@@ -573,6 +683,16 @@ pub(crate) fn build() -> TokenStream {
         pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str, &'static Tag> {
             match key {
                 #(#latest_match_arms,)*
+            }
+        }
+
+        /// The entry names of a built-in data pack registry that has no generated lookup, in id
+        /// order and without `minecraft:`; none for every other registry.
+        #[must_use]
+        pub const fn built_in_elements(key: RegistryKey) -> &'static [&'static str] {
+            match key {
+                #(#element_arms,)*
+                _ => &[],
             }
         }
 
