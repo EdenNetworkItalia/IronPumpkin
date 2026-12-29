@@ -359,6 +359,7 @@ impl Server {
                 // The spawn search runs once the overworld exists: `set_initial_spawn`.
                 new_world = true;
                 let mut default_data = LevelData::default(basic_config.seed);
+                default_data.difficulty = basic_config.default_difficulty;
                 if basic_config.hardcore {
                     default_data.enable_hardcore();
                 }
@@ -2708,6 +2709,37 @@ mod tests {
         assert!(server.tasks.is_empty());
         for world in server.worlds.load().iter() {
             world.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_new_world_takes_the_difficulty_of_the_config()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::Difficulty;
+
+        let folder = tempfile::tempdir()?;
+        // The second start finds the world of the first one.
+        for configured in [Difficulty::Hard, Difficulty::Easy] {
+            let mut advanced = AdvancedConfiguration::default();
+            advanced.networking.java.online_mode = false;
+            advanced.networking.bedrock.enabled = false;
+            let server = Server::new(
+                BasicConfiguration {
+                    default_level_name: folder.path().to_string_lossy().into_owned(),
+                    default_difficulty: configured,
+                    allow_nether: false,
+                    allow_end: false,
+                    ..Default::default()
+                },
+                advanced,
+                TelemetryConfig::default(),
+                VanillaData::default(),
+                Vec::new(),
+            )
+            .await?;
+            assert_eq!(server.level_info.load().difficulty, Difficulty::Hard);
+            server.shutdown().await;
         }
         Ok(())
     }
