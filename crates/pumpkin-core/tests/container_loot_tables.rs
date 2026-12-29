@@ -948,3 +948,26 @@ fn a_read_leaves_a_crafter_packed() {
     let _ = crafter.remove_stack(0);
     assert!(!entity.has_loot_table(), "removeItem unpacks");
 }
+
+/// `ServerPlayer.openMenu` closes the old menu before `createMenu` unpacks.
+#[test]
+fn the_old_menu_closes_before_the_next_container_unpacks() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_500, 150, 0);
+    let first = pos.add(0, 0, 2);
+    place_empty("barrel", &Block::BARREL, first);
+    let entity = place("barrel", &Block::BARREL, pos, TABLE);
+    let player = player_at("Visitor", pos);
+    use_block(&player, first);
+    assert_eq!(player.open_container_pos.load(), Some(first));
+    let open: Arc<Mutex<Vec<Option<BlockPos>>>> = Arc::default();
+    let (seen, viewer) = (open.clone(), player.clone());
+    on_loot(TABLE, move |_| {
+        seen.lock().unwrap().push(viewer.open_container_pos.load());
+    });
+
+    use_block(&player, pos);
+
+    assert!(!entity.has_loot_table());
+    assert_eq!(*open.lock().unwrap(), [None]);
+}

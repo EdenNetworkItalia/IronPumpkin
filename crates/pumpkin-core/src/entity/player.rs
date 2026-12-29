@@ -9122,7 +9122,8 @@ impl Player {
             .and_then(|be| be.get_custom_name());
         let display_name = custom_name.unwrap_or_else(|| screen_handler_factory.get_display_name());
 
-        if !self.unlock_for_menu(block_pos, &display_name) || !self.close_previous_screen() {
+        // Vanilla `openMenu` closes the old menu before `createMenu` unpacks.
+        if !self.close_previous_screen() || !self.unlock_for_menu(block_pos, &display_name) {
             return None;
         }
 
