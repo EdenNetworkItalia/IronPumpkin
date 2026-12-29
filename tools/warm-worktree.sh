@@ -20,7 +20,11 @@ for lock in "$source"/target/debug/.cargo-*lock; do
     exec {fd}<"$lock"
     flock -s "$fd"
 done
-cp -a --reflink=auto "$source/target/debug" "$target/target/debug"
+# A test that runs in the other worktree can remove its temporary files during the copy.
+if ! errors=$(LC_ALL=C cp -a --reflink=auto "$source/target/debug" "$target/target/debug" 2>&1) &&
+    grep -v 'No such file or directory$' <<<"$errors" >&2; then
+    exit 1
+fi
 [ -d "$target/assets/datapack" ] || cp -a --reflink=auto "$source/assets/datapack" "$target/assets/"
 python3 -I - "$source" "$target" <<'PY'
 import filecmp, os, subprocess, sys
