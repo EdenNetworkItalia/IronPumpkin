@@ -141,6 +141,26 @@ tools/vanilla-oracle/record-starts.sh <bundler jar> target/scratch/oracle assets
 The chunk list in the script must match the entries of `template_start_tags_match_vanilla` and
 `structure_starts_survive_a_save_and_a_cleared_cache`.
 
+## Feature order
+
+`record-feature-order.sh` records the result of `FeatureSorter.buildFeaturesPerStep` on a NeoForge
+server for each dimension, one line per feature: dimension, step, index and name. It builds a small
+mod from `FeatureOrderMod.java`, which writes the order after the server start and stops the server.
+The first run has only this mod and gives `vanilla_feature_order.txt`. In the second run the mod also
+adds the placed feature `oracle:marker` to `minecraft:plains` in `vegetal_decoration` with
+`neoforge:add_features`, and gives `neoforge_feature_order.txt`. The script fails when the marker
+moves no vanilla feature, because the tests of `feature_order.rs` would then prove nothing.
+
+Take the installer from
+`https://maven.neoforged.net/releases/net/neoforged/neoforge/<version>/neoforge-<version>-installer.jar`
+and set `JAVA_HOME` to the JDK of the server when it is not the default one:
+
+```bash
+java -jar neoforge-<version>-installer.jar --installServer target/scratch/neoforge
+tools/vanilla-oracle/record-feature-order.sh target/scratch/neoforge target/scratch/feature-order \
+    crates/pumpkin-world/src/generation/feature/testdata
+```
+
 ## Saved data files
 
 `SavedDataOracle.java` reads the scoreboard, custom boss events, scheduled events, stopwatches,
