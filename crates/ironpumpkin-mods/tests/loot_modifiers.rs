@@ -238,4 +238,65 @@ fn modifiers_load_from_world_data_packs_and_change_the_rolls() {
             ))
         );
     }
+
+    check_the_higher_pack_wins(&modifiers);
+}
+
+/// `LootModifierManager` reads each file from the highest pack that has it: the file of a lower
+/// pack with the same id does not load.
+fn check_the_higher_pack_wins(low: &Path) {
+    let server = support::server();
+    let world = support::world();
+    let datapacks = server.basic_config.get_world_path().join("datapacks");
+    let high = datapacks.join("glm_high");
+    let remove = |modifiers: &Path, block: &str, item: &str| {
+        write(
+            modifiers,
+            "shared",
+            &format!(
+                r#"{{"type": "lootmod:remove_item", "item": "minecraft:{item}",
+                    "condition": {{"type": "neoforge:loot_table_id", "loot_table_id": "minecraft:blocks/{block}"}}}}"#
+            ),
+        );
+    };
+    remove(low, "diamond_ore", "diamond");
+    remove(&high.join("data/lootmod/loot_modifiers"), "dirt", "dirt");
+    std::fs::write(
+        high.join("pack.mcmeta"),
+        r#"{"pack": {"pack_format": 94, "description": "higher"}}"#,
+    )
+    .unwrap();
+
+    let params = LootContextParameters {
+        world: Some(&world),
+        ..Default::default()
+    };
+    let pos = BlockPos::new(0, 64, 0);
+    let drops = |block: &Block| names(&collect_loot(&world, block, &pos, &params));
+    let low_first = [format!("file/{PACK}"), "file/glm_high".to_owned()];
+    let high_first = [low_first[1].clone(), low_first[0].clone()];
+    for (order, diamond_ore, dirt) in [
+        (low_first, vec!["diamond"], vec![]),
+        (high_first, vec![], vec!["dirt"]),
+    ] {
+        let mut level = (**server.level_info.load()).clone();
+        level
+            .data_packs
+            .enabled
+            .retain(|pack| !order.contains(pack));
+        level.data_packs.enabled.extend(order.clone());
+        server.level_info.store(Arc::new(level));
+        server.reload_datapacks(server);
+
+        assert_eq!(
+            server
+                .datapack_manager
+                .get_loot_modifiers()
+                .ids()
+                .collect::<Vec<_>>(),
+            ["lootmod:shared"]
+        );
+        assert_eq!(drops(&Block::DIAMOND_ORE), diamond_ore, "{order:?}");
+        assert_eq!(drops(&Block::DIRT), dirt, "{order:?}");
+    }
 }

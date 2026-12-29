@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 520 | 520 | 0 | 0 | 0 | 422 | 95 |
-| Inventory, planned | 490 | 482 | 7 | 1 | 0 | 270 | 15 |
+| Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
+| Inventory, planned | 487 | 482 | 4 | 1 | 0 | 268 | 14 |
 | Inventory, not supported | 260 | 0 | 0 | 1 | 259 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -1272,7 +1272,7 @@ How to read it:
 | `transfer.fluid` | 130 | Packages outside the families above | `ironpumpkin_mods::transfer::FluidResource`, `FluidStacksResourceHandler` | planned |
 | `fluids` | 122 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `transfer.energy` | 78 | Packages outside the families above | `ironpumpkin_mods::transfer::EnergyHandler`, `SimpleEnergyHandler` | planned |
-| `Tags` | 77 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: 9 of 11 nested classes complete | planned |
+| `Tags` | 77 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `server` | 59 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `Tags.Items` | 51 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `ItemAbility` | 45 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
@@ -1281,7 +1281,7 @@ How to read it:
 | `ItemAbilities` | 41 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `NeoForgeMod` | 30 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `Tags.Blocks` | 30 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
-| `Tags.BlockItems` | 0 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: `c:ice` is missing | planned |
+| `Tags.BlockItems` | 0 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `fluids.crafting` | 28 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `SoundAction` | 23 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `common.world` | 22 | Packages outside the families above | `types` doc (other packages), not supported | planned |
@@ -1291,7 +1291,7 @@ How to read it:
 | `Tags.EntityTypes` | 20 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `common.damagesource` | 18 | Packages outside the families above | `types.damage-container`, `damage-reduction`, `event-bus.reduction-modifier`, `callbacks.apply-reduction-modifier` | planned |
 | `common.world.chunk` | 13 | Packages outside the families above | `types` doc (other packages), not supported | planned |
-| `Tags.Fluids` | 12 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: 3 ids are missing | planned |
+| `Tags.Fluids` | 12 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `IShearable` | 11 | Types in the root `common` package | gap: shear hook for mod blocks and entities; M5 | planned |
 | `Tags.DamageTypes` | 11 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `UsernameCache` | 10 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
@@ -1378,7 +1378,7 @@ Gaps as section 11.2 of the scan groups them, by the number of mods that need at
 | 13 | Creative tab contents | 84 | BuildCreativeModeTabContentsEvent(75), CreativeModeTab.TabVisibility(26) | out of scope: client UI; the host accepts the tab entry and ignores it |
 | 14 | RenderShape | 81 | RenderShape(81) | out of scope by nature (client rendering) |
 | 15 | World generation | 72 | Heightmap(58), Heightmap.Types(58), Feature(24), GenerationStep(21) | plan, M5 engine extension: a native mod registers features, placements and structures through a registration API for the world generation registry types, and a change to the generator itself is a source patch (task 2.1.2); `Heightmap` reads map to the v0.2 `get-top-block-y` and `get-motion-blocking-height`; which NeoForge world generation rows the API backs, biome modifiers among them, waits for the owner decision on ores (status issue) |
-| 16 | FakePlayer | 63 | FakePlayer(63) | out of scope: Pumpkin has no fake players; a mod calls the `World` mutators with the entity that acts (`World::destroy_block`, `World::place_block`), and the one event pipeline (tasks 2.4 and 2.18) fires the events a fake player would trigger; the table "Mutators and their events" of `openspec/changes/neoforge-shaped-plugin-api/design.md` gives the cause of each event |
+| 16 | FakePlayer | 63 | FakePlayer(63) | out of scope: Pumpkin has no fake players; a mod calls the `World` mutators with the entity that acts (`World::destroy_block`, `World::place_block`), and the one event pipeline (tasks 2.4 and 2.18) fires the events a fake player would trigger; the table "Mutators and their events" of `docs/porting-from-neoforge/mutators.md` gives the cause of each event |
 | 17 | Package server | 63 | server(59), server.command(9), server.command.generation(0), server.console(0) | add now as a mapping (`types` doc): `ServerLifecycleHooks#getCurrentServer` is the v0.2 `context.get-server`; the console, timings and command generation packages: out of scope (internal) |
 | 18 | Custom game rules | 53 | GameRules(53) | plan, M5, no task yet: needs a `game_rule` registry, and Pumpkin game rules are a generated enum; reading vanilla rules works through the v0.2 `game-rules` |
 | 19 | Data conditions | 52 | ICondition(42), ICondition.IContext(32), ConditionalOps(12), WithConditions(8) | plan, M5, no task yet: the datapack loader evaluates the built-in `neoforge:conditions` (mod loaded, item exists, tag empty, and, or, not); custom condition types stay out (`neoforge:condition_codecs`) |

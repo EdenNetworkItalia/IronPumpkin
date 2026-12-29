@@ -164,14 +164,14 @@ Not yet in IronPumpkin: the bucket, cauldron and item access fluid handlers (mod
 
 | Capability | Vanilla providers in IronPumpkin |
 | :--- | :--- |
-| `item::BLOCK` | Chests, trapped chests and copper chests (a double chest gives both halves), furnaces, blast furnaces, smokers, brewing stands and shulker boxes with the vanilla slots of each face, barrels, chiseled bookshelves, dispensers, droppers, hoppers, jukeboxes, crafters and shelves. The composter has none: Pumpkin has no composter container. |
+| `item::BLOCK` | Chests, trapped chests and copper chests (a double chest gives both halves), furnaces, blast furnaces, smokers, brewing stands and shulker boxes with the vanilla slots of each face, barrels, chiseled bookshelves, dispensers, droppers, hoppers, jukeboxes, crafters, shelves and decorated pots. The composter has none yet. |
 | `item::ENTITY` | Players. Chest boats, minecarts with a chest or a hopper, horses and the hands and armor of other living entities have none yet. |
-| `item::ENTITY_AUTOMATION` | None: Pumpkin hoppers do not reach entities yet. |
+| `item::ENTITY_AUTOMATION` | None yet. |
 | `item::ITEM` | None: the shulker box and bundle items need a handler over their container component. |
 | `fluid::BLOCK`, `fluid::ENTITY`, `fluid::ITEM` | None: the cauldron and the buckets need fluid storage that Pumpkin lacks. Mods provide them. |
 | `energy::BLOCK`, `energy::ENTITY`, `energy::ITEM` | None, as in vanilla. Mods provide them. |
 
-A hopper or a dropper that faces a block without a vanilla inventory uses the `item::BLOCK` capability of that block, as NeoForge does in `VanillaInventoryCodeHooks`. A hopper pushes one item from the side it faces and pulls one item from the block above, looked up from below. A dropper drops one item through the side that faces it.
+A hopper, a hopper minecart, a dropper or a crafter that faces a block without a vanilla inventory uses the `item::BLOCK` capability of that block, as NeoForge does in `VanillaInventoryCodeHooks`. A hopper pushes one item from the side it faces and pulls one item from the block above, looked up from below. A dropper drops one item through the side that faces it.
 
 ## Caches
 

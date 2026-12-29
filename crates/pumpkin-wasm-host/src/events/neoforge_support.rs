@@ -140,8 +140,9 @@ pub(super) fn from_wit_enchantment(enchantment: WitEnchantment) -> &'static Ench
     enchantment.into()
 }
 
-pub(super) fn to_wit_attribute(attribute: &'static Attributes) -> WitAttribute {
-    attribute.into()
+/// `None` for the attribute of a mod, which the WIT enum does not have.
+pub(super) fn to_wit_attribute(attribute: &'static Attributes) -> Option<WitAttribute> {
+    (attribute.id < Attributes::COUNT).then(|| attribute.into())
 }
 
 pub(super) fn from_wit_attribute(attribute: WitAttribute) -> &'static Attributes {

@@ -9,7 +9,7 @@ use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::identifier::Identifier;
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::text::{TextComponent, TextContent};
 use std::borrow::Cow;
 
 /// Reports the id of a component that has no value without it. The value keeps the id for the next
@@ -153,34 +153,59 @@ impl DataComponentImpl for CustomNameImpl {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct ItemNameImpl {
+    /// The translation key, or the key or text of a name that has more than a key.
     pub name: Cow<'static, str>,
+    /// The whole component, when the name is more than a translation key. The names of the
+    /// generated item table are keys.
+    pub component: Option<Box<TextComponent>>,
 }
 impl ItemNameImpl {
-    pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let name = match data {
-            NbtTag::String(name) => name.to_string(),
-            NbtTag::Compound(component) => component
-                .get_string("translate")
-                .or_else(|| component.get_string("text"))?
-                .to_owned(),
-            _ => return None,
+    #[must_use]
+    pub const fn translatable(name: Cow<'static, str>) -> Self {
+        Self {
+            name,
+            component: None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_component(component: TextComponent) -> Self {
+        let name = match &*component.0.content {
+            TextContent::Translate { translate, .. } => translate.clone(),
+            TextContent::Text { text } => text.clone(),
+            _ => Cow::Borrowed(""),
         };
-        Some(Self {
-            name: Cow::Owned(name),
-        })
+        let key = Self::translatable(name);
+        if key.component().as_ref() == &component {
+            return key;
+        }
+        Self {
+            component: Some(Box::new(component)),
+            ..key
+        }
+    }
+
+    /// Vanilla `DataComponents.ITEM_NAME`.
+    #[must_use]
+    #[expect(deprecated, reason = "the key is not known at compile time")]
+    pub fn component(&self) -> Cow<'_, TextComponent> {
+        self.component.as_deref().map_or_else(
+            || Cow::Owned(TextComponent::translate(self.name.clone(), [])),
+            Cow::Borrowed,
+        )
+    }
+
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        text(data).map(Self::from_component)
     }
 }
 impl DataComponentImpl for ItemNameImpl {
     fn write_data(&self) -> NbtTag {
-        let mut component = NbtCompound::new();
-        component.put_string("translate", self.name.to_string());
-        NbtTag::Compound(component)
+        self.component()
+            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
     }
-    /// The server sends the name as a translatable text, `{translate: name}`.
     fn get_hash(&self) -> i32 {
-        hash_ops::MapHasher::new()
-            .put("translate", hash_ops::string(&self.name))
-            .finish() as i32
+        hash_ops::text(&self.component()) as i32
     }
     default_impl!(ItemName);
 }

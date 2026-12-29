@@ -674,7 +674,7 @@ impl<'a> Explosion<'a> {
     fn fire_entity_explode_event(
         &self,
         world: &Arc<World>,
-        blocks: Vec<BlockPos>,
+        mut blocks: Vec<BlockPos>,
     ) -> Option<Vec<BlockPos>> {
         let Some(source) = self.source else {
             return Some(blocks);
@@ -687,23 +687,25 @@ impl<'a> Explosion<'a> {
         } else {
             1.0
         };
-        let event = server.plugin_manager.fire_blocking(
-            &server,
+        let event = server.plugin_manager.fire_blocking_with(&server, || {
             crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
                 world.clone(),
                 source.get_entity().entity_id,
                 self.pos,
                 yield_rate,
-                blocks,
-            ),
-        );
-        (!event.cancelled).then_some(event.affected_blocks)
+                std::mem::take(&mut blocks),
+            )
+        });
+        match event {
+            Some(event) => (!event.cancelled).then_some(event.affected_blocks),
+            None => Some(blocks),
+        }
     }
 
     fn fire_block_explode_event(
         &self,
         world: &Arc<World>,
-        blocks: Vec<BlockPos>,
+        mut blocks: Vec<BlockPos>,
     ) -> Option<Vec<BlockPos>> {
         let Some(server) = world.server.upgrade() else {
             return Some(blocks);
@@ -714,16 +716,18 @@ impl<'a> Explosion<'a> {
         } else {
             1.0
         };
-        let event = server.plugin_manager.fire_blocking(
-            &server,
+        let event = server.plugin_manager.fire_blocking_with(&server, || {
             crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
                 world.clone(),
                 center_pos,
                 yield_rate,
-                blocks,
-            ),
-        );
-        (!event.cancelled).then_some(event.affected_blocks)
+                std::mem::take(&mut blocks),
+            )
+        });
+        match event {
+            Some(event) => (!event.cancelled).then_some(event.affected_blocks),
+            None => Some(blocks),
+        }
     }
 
     fn trigger_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) {

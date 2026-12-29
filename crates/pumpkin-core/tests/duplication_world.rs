@@ -1491,7 +1491,8 @@ fn two_players_who_fill_one_block_lose_nothing() {
             let inside = lectern
                 .or_else(|| Some(in_container(entity?.get_inventory()?.as_ref(), item)))
                 .unwrap_or_else(|| u32::from(potted));
-            filled += inside;
+            // The second use can take the first item out again, so the block can be empty here.
+            filled += u32::from(players.iter().any(|player| held_by(player, item) != 1));
             let count = everywhere(&players, item) + inside;
             if count != 2 {
                 wrong.push((item.registry_key, count, inside));
@@ -2939,9 +2940,18 @@ impl Drop for Round {
     }
 }
 
-/// Two players click `clicked` in one tick, `times` times each. A hopper under it takes items, and
-/// the connection of the second player ends: in even rounds during its first click, in odd rounds
-/// at any moment. `prepare` sets the blocks and gives the items. `containers` are the positions of
+/// Waits until `player` handles the first of its `clicks` packets.
+fn wait_for_a_click(player: &Player, clicks: usize) {
+    let deadline = Instant::now() + GATE_TIMEOUT;
+    while player.inbound_packets.len() == clicks {
+        assert!(Instant::now() < deadline, "nobody handles the packets");
+        std::hint::spin_loop();
+    }
+}
+
+/// Two players click `clicked` in one tick, `times` times each. A hopper under it takes items, at
+/// once or after the first click of the first player starts, and the connection of the second
+/// player ends: in even rounds during its first click, in odd rounds at any moment. `prepare` sets the blocks and gives the items. `containers` are the positions of
 /// the inventories, without the one of the hopper.
 fn race_of_a_click(
     clicked: BlockPos,
@@ -2985,16 +2995,18 @@ fn race_of_a_click(
         }
         scope.spawn(|| {
             start.wait();
+            if round % 8 >= 4 {
+                wait_for_a_click(stays, times);
+                spread_start(round);
+            }
             for _ in 0..40 {
                 hopper.tick(&world);
             }
         });
         let leave = scope.spawn(|| {
             start.wait();
-            let deadline = Instant::now() + GATE_TIMEOUT;
-            while round.is_multiple_of(2) && leaves.inbound_packets.len() == times {
-                assert!(Instant::now() < deadline, "nobody handles the packets");
-                std::hint::spin_loop();
+            if round.is_multiple_of(2) {
+                wait_for_a_click(leaves, times);
             }
             support::RUNTIME.block_on(leaves.remove(false));
             let mut save = NbtCompound::new();

@@ -1,8 +1,5 @@
 {
   "values": [
-    {
-      "id": "#minecraft:water",
-      "required": false
-    }
+    "minecraft:water"
   ]
 }

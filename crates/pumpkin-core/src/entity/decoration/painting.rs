@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use core::f32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -8,7 +9,6 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::World;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -235,8 +235,8 @@ impl PaintingEntity {
 
         if !is_creative {
             let mut stack = ItemStack::new(1, &Item::PAINTING);
-            if let Some(name) = entity.custom_name.load().as_ref().clone() {
-                stack.set_data_component(CustomNameImpl { name });
+            if let Some(name) = SavedName::of_entity(entity) {
+                name.put_on(&mut stack);
             }
             world.drop_stack(&entity.block_pos.load(), stack);
         }

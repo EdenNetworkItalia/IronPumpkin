@@ -7,6 +7,8 @@ use pumpkin_protocol::java::server::play::SSetBeacon;
 impl JavaClient {
     pub fn handle_set_beacon(&self, player: &Arc<Player>, packet: &SSetBeacon) {
         let is_valid = {
+            // The power select sound runs handlers, which must not run under the screen handler lock.
+            let _fires = crate::world::fire_deferral::FireDeferral::start();
             let screen_handler_lock = player
                 .current_screen_handler
                 .lock()

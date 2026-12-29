@@ -457,6 +457,48 @@ fn a_chunk_unload_invalidates_its_caches() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
+/// The `NeoForge` patch of `ChestBlockEntity.setBlockState`: a new `TYPE` or `FACING` of the same
+/// chest changes its item handler, so the caches at its position are invalid.
+#[test]
+fn a_chest_that_changes_its_type_or_facing_invalidates_its_caches() {
+    vanilla_providers();
+    let test = TestWorld::new();
+    for (x, block) in [
+        (2, &Block::CHEST),
+        (6, &Block::TRAPPED_CHEST),
+        (10, &Block::WAXED_OXIDIZED_COPPER_CHEST),
+    ] {
+        let at = pos(x, 64, 12);
+        let mut props = ChestLikeProperties::from_state_id(block.default_state.id);
+        props.facing = HorizontalFacing::North;
+        props.r#type = ChestType::Single;
+        test.place(at, props.to_state_id(block));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let cache = BlockCapabilityCache::create_with_listener(
+            *item::BLOCK,
+            &test.world,
+            at,
+            None,
+            || true,
+            move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        let change = |props: ChestLikeProperties, expected: usize| {
+            assert!(cache.get_capability().unwrap().is_some());
+            test.place(at, props.to_state_id(block));
+            assert_eq!(calls.load(Ordering::Relaxed), expected, "{}", block.name);
+        };
+        props.waterlogged = true;
+        change(props, 0);
+        props.r#type = ChestType::Left;
+        change(props, 1);
+        props.facing = HorizontalFacing::East;
+        change(props, 2);
+    }
+}
+
 #[test]
 fn registration_closes_after_the_event() {
     let closed = fresh_flag();

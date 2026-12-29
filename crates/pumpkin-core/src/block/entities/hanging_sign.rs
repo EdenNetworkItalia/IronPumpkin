@@ -119,7 +119,7 @@ impl BlockEntity for HangingSignBlockEntity {
     }
 
     fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
-        SignEntityRef::remove_components(nbt);
+        SignEntityRef::Hanging(self).remove_components(nbt);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

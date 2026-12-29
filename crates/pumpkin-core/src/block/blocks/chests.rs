@@ -132,11 +132,6 @@ fn placed_chest_impl(args: &PlacedArgs<'_>) {
             neighbor_props.to_state_id(block),
             BlockFlags::NOTIFY_LISTENERS,
         );
-        // NeoForge `ChestBlockEntity.setBlockState`: a new chest type changes the item handler.
-        crate::plugin::capabilities::invalidate_block(
-            args.world,
-            &args.position.offset(connected_towards.to_offset()),
-        );
     }
 }
 
@@ -345,11 +340,6 @@ fn broken_chest_impl(args: &BrokenArgs<'_>) {
             &neighbor_pos,
             neighbor_props.to_state_id(args.world.get_block(&neighbor_pos)),
             BlockFlags::NOTIFY_LISTENERS,
-        );
-        // NeoForge `ChestBlockEntity.setBlockState`: a new chest type changes the item handler.
-        crate::plugin::capabilities::invalidate_block(
-            args.world,
-            &args.position.offset(connected_towards.to_offset()),
         );
     }
 }

@@ -2,7 +2,14 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{data_component::DataComponent, item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    AttributeModifierSlot,
+    attributes::Attributes,
+    data_component::DataComponent,
+    data_component_impl::{AttributeModifiersImpl, Modifier, ModifierDisplay, Operation},
+    item::Item,
+    item_stack::ItemStack,
+};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 use pumpkin_wasm_host::{
@@ -92,6 +99,37 @@ async fn the_removal_of_the_last_entry_leaves_the_patch_clean() -> wasmtime::Res
         }
         let left = Host::get_attribute_modifiers(guest, handle()).await?;
         assert!(left.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+/// The WIT enum has no attribute of a mod: a plugin gets the other modifiers of the stack.
+#[tokio::test]
+async fn a_plugin_does_not_get_the_modifier_of_a_mod_attribute() -> wasmtime::Result<()> {
+    static MOD_ATTRIBUTE: Attributes = Attributes {
+        id: Attributes::COUNT,
+        name: "test:mana",
+        ..Attributes::LUCK
+    };
+    let item = stack(&Item::STICK);
+    let modifiers = [&MOD_ATTRIBUTE, &Attributes::LUCK].map(|attribute| Modifier {
+        r#type: attribute,
+        id: attribute.name.into(),
+        amount: 1.0,
+        operation: Operation::AddValue,
+        slot: AttributeModifierSlot::Any,
+        display: ModifierDisplay::Default,
+    });
+    item.lock()
+        .await
+        .change_data_component(AttributeModifiersImpl {
+            attribute_modifiers: modifiers.to_vec().into(),
+        });
+    call(&item, async |guest, handle| {
+        let read = Host::get_attribute_modifiers(guest, handle()).await?;
+        let ids: Vec<_> = read.iter().map(|read| read.modifier.id.as_str()).collect();
+        assert_eq!(ids, ["minecraft:luck"]);
         Ok(())
     })
     .await

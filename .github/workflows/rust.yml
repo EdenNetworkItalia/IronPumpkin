@@ -178,6 +178,9 @@ jobs:
           fetch-depth: 0
       - run: rustup target add wasm32-wasip3
       - run: python3 tools/pumpkin-api-compiler/tests/${{ matrix.scenario }}.py
+        env:
+          # The release names the toolchain `stable`, which has no wasm32-wasip3 here.
+          RUSTUP_TOOLCHAIN: ${{ env.CI_RUST_TOOLCHAIN_VER }}
 
   worldgen_c_headers:
     name: Check worldgen C header parity
@@ -222,6 +225,8 @@ jobs:
       # The guest SDK tests build a fixture component for this target, and the `wasm_dispatch`
       # test of `ironpumpkin-mods` builds its v0.2 guests for it.
       - run: rustup target add wasm32-wasip3
+      # A test of `pumpkin-codegen` formats the code that it generates.
+      - run: rustup component add rustfmt
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:

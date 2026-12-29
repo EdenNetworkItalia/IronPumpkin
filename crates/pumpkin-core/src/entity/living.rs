@@ -1098,6 +1098,19 @@ impl LivingEntity {
         }
     }
 
+    /// Whether the entity type does not have this vanilla attribute. Vanilla
+    /// `AttributeMap#getInstance` is null then, so it takes no modifier, and the client does not
+    /// receive it. The generated data does not list the attributes that `NeoForge` gives every
+    /// living entity.
+    pub(crate) fn lacks_attribute(&self, attribute: &Attributes) -> bool {
+        attribute.name.starts_with("minecraft:")
+            && !self
+                .attributes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&attribute.id)
+    }
+
     /// Applies the held item's attack attribute modifiers to this entity's
     /// attribute map and sends the changed attributes to clients. Without this
     /// the client never sees the reduced attack speed and does not show the
@@ -1141,9 +1154,10 @@ impl LivingEntity {
                 (Attributes::ATTACK_SPEED, speed_modifiers),
                 (Attributes::ATTACK_DAMAGE, damage_modifiers),
             ] {
-                let instance = attributes
-                    .entry(attribute.id)
-                    .or_insert_with(|| AttributeInstance::new(attribute.default_value));
+                // Not `or_insert`: see `lacks_attribute`.
+                let Some(instance) = attributes.get_mut(&attribute.id) else {
+                    continue;
+                };
                 if instance.modifiers == modifiers {
                     continue;
                 }
@@ -1873,6 +1887,9 @@ impl LivingEntity {
         attribute: &Attributes,
         f: F,
     ) {
+        if self.lacks_attribute(attribute) {
+            return;
+        }
         let mut map = self
             .attributes
             .write()
@@ -5724,13 +5741,13 @@ impl LivingEntity {
             } else {
                 self.set_health(0.0);
             }
-            let death_event =
-                crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
-                    self.entity.entity_id,
-                    0,
-                );
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, death_event);
+                server.plugin_manager.fire_blocking_with(&server, || {
+                    crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
+                        self.entity.entity_id,
+                        0,
+                    )
+                });
             }
             if took_full_damage {
                 self.play_secondary_hurt_sound(caller, damage_type);
@@ -7989,7 +8006,10 @@ mod fall_damage_tests {
 
 #[cfg(test)]
 mod attribute_reset_tests {
-    use pumpkin_data::{attributes::Attributes, effect::StatusEffect, entity::EntityType};
+    use pumpkin_data::{
+        attributes::Attributes, data_component_impl::EquipmentSlot, effect::StatusEffect,
+        entity::EntityType, item::Item, item_stack::ItemStack,
+    };
     use pumpkin_util::math::vector3::Vector3;
 
     use super::{Effect, LivingEntity};
@@ -7998,6 +8018,41 @@ mod attribute_reset_tests {
         ai::test_support::world,
         attributes::{Modifier, ModifierOperation},
     };
+
+    /// Vanilla `AttributeMap#getInstance` is null for an attribute that the entity type lacks, so
+    /// `addTransientAttributeModifiers` drops it. A client warns when it receives one.
+    #[tokio::test]
+    async fn a_held_sword_gives_a_skeleton_no_attack_speed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let skeleton = Entity::new(world, Vector3::default(), &EntityType::SKELETON);
+        let skeleton = LivingEntity::new(skeleton);
+        let sword = ItemStack::new(1, &Item::IRON_SWORD);
+
+        skeleton.apply_and_send_equipment_attribute_modifiers(&[(
+            EquipmentSlot::MAIN_HAND,
+            sword.clone(),
+        )]);
+        skeleton.update_weapon_attributes(&sword);
+        skeleton.add_effect(Effect {
+            effect_type: &StatusEffect::HASTE,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        });
+
+        let attributes = skeleton
+            .attributes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!attributes.contains_key(&Attributes::ATTACK_SPEED.id));
+        assert_eq!(attributes[&Attributes::ATTACK_DAMAGE.id].modifiers.len(), 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_reset_of_one_attribute_gives_the_base_of_the_entity_type()

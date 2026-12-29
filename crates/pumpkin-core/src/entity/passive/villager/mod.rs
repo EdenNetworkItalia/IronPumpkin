@@ -561,7 +561,7 @@ impl VillagerEntity {
         // name; older data trades a plain filled map that has to be named here.
         let mut stack = if given.is_empty() || given.item.id == Item::FILLED_MAP.id {
             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
-            stack.set_data_component(ItemNameImpl { name: name.into() });
+            stack.set_data_component(ItemNameImpl::translatable(name.into()));
             stack
         } else {
             given.clone()
@@ -808,9 +808,6 @@ impl VillagerEntity {
             );
         }
 
-        if let Some(player) = world.get_player_by_uuid(player_uuid) {
-            self.resend_offers_to_player(&player);
-        }
         crate::plugin::player_events::trade_with_villager(
             world,
             player_uuid,
@@ -818,29 +815,6 @@ impl VillagerEntity {
             &self.offers,
             offer_index,
         );
-    }
-
-    fn resend_offers_to_player(&self, player: &Arc<Player>) {
-        let trading_player = *self
-            .trading_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((player_uuid, sync_id)) = trading_player else {
-            return;
-        };
-        if player.get_entity().entity_uuid != player_uuid {
-            return;
-        }
-        let offers = self
-            .offers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let villager_data = *self
-            .villager_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.send_trade_offers(player, sync_id, &offers, villager_data);
     }
 
     fn resend_offers_to_trading_player(&self) {

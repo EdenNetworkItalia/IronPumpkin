@@ -293,6 +293,9 @@ pub fn send_attribute_updates_for_living(
     let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
 
     for attribute in attributes {
+        if living.lacks_attribute(&attribute) {
+            continue;
+        }
         let base_value = living.get_attribute_base(&attribute);
         let effective_value = living.get_attribute_value(&attribute);
 

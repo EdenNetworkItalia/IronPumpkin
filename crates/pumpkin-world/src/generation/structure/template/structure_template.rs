@@ -7,12 +7,13 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use pumpkin_data::structure_template::StaticStructureTemplate;
-use pumpkin_data::{Mirror, Rotation};
+use pumpkin_data::{Block, BlockStateId, Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_util::math::{block_box::BlockBox, vector3::Vector3};
 use thiserror::Error;
 
 use super::processor::StructureProcessor;
+use crate::block::state_nbt::{block_state_to_nbt, palette_state, read_palette_compound};
 use crate::generation::structure::structures::jigsaw::{JigsawBlock, JigsawJointType};
 
 /// Errors that can occur when loading or saving a structure template.
@@ -231,13 +232,14 @@ pub struct PaletteEntry {
     /// The block name (e.g., "`minecraft:stone_bricks`").
     pub name: String,
 
-    /// Block state properties.
+    /// The block state properties that have a [`pumpkin_data::Property`] kind. The state of a
+    /// mod block is in `state_id`, which also holds its other properties.
     pub properties: Vec<pumpkin_data::Property>,
 
     /// Pre-resolved unrotated/unmirrored block state ID, if known.
     pub state_id: Option<pumpkin_data::BlockStateId>,
 
-    /// The saved form of a captured block that this server cannot read in full.
+    /// The saved form of a captured or loaded block that this server cannot read in full.
     pub unread: Option<NbtTag>,
 }
 
@@ -260,6 +262,17 @@ impl std::hash::Hash for PaletteEntry {
         self.name.hash(state);
         self.properties.hash(state);
     }
+}
+
+/// Whether `id` is a state of a registered block, which the [`pumpkin_data::Property`] list of an
+/// entry cannot hold in full.
+const fn is_mod_state(id: BlockStateId) -> bool {
+    id.as_u16() >= BlockStateId::COUNT
+}
+
+/// The block `name` when a mod registered it.
+fn mod_block(name: &str) -> Option<&'static Block> {
+    Block::from_name(name).filter(|block| block.id.as_u16() >= pumpkin_data::BlockId::COUNT)
 }
 
 impl PaletteEntry {
@@ -313,19 +326,25 @@ impl PaletteEntry {
                 let name = s[..bracket_pos].to_string();
                 let end_bracket = s.rfind(']').unwrap_or(s.len());
                 let props_str = &s[bracket_pos + 1..end_bracket];
-                let properties = props_str
+                let pairs: Vec<(&str, &str)> = props_str
                     .split(',')
                     .filter_map(|p| {
                         let mut parts = p.split('=');
                         let key = parts.next()?.trim();
                         let value = parts.next()?.trim();
-                        pumpkin_data::Property::from_str_pair(key, value)
+                        Some((key, value))
                     })
+                    .collect();
+                let state_id = mod_block(&name)
+                    .map(|block| block.from_string_properties(&pairs).to_state_id(block));
+                let properties = pairs
+                    .iter()
+                    .filter_map(|(key, value)| pumpkin_data::Property::from_str_pair(key, value))
                     .collect();
                 Self {
                     name,
                     properties,
-                    state_id: None,
+                    state_id,
                     unread: None,
                 }
             },
@@ -358,10 +377,15 @@ impl PaletteEntry {
             mirror,
         );
 
+        let state_id = self
+            .state_id
+            .filter(|id| is_mod_state(*id))
+            .map(|id| Block::from_state_id(id).with_properties(id, &properties));
+
         Self {
             name: self.name.clone(),
             properties,
-            state_id: None,
+            state_id,
             unread: None,
         }
     }
@@ -373,6 +397,9 @@ impl PaletteEntry {
             Some(NbtTag::Compound(unread)) => return unread.clone(),
             Some(NbtTag::String(name)) => return Self::new(name.to_string()).to_nbt_compound(),
             _ => {}
+        }
+        if let Some(id) = self.state_id.filter(|id| is_mod_state(*id)) {
+            return block_state_to_nbt(id);
         }
         let mut compound = NbtCompound::new();
         compound.put_string("id", self.name.clone());
@@ -413,11 +440,24 @@ impl PaletteEntry {
                     .collect()
             });
 
+        let bare_name = entry_compound.get_string("");
+        let (state, complete) = bare_name.map_or_else(
+            || read_palette_compound(entry_compound),
+            |name| palette_state(name, &[]),
+        );
+        let state_id = mod_block(&name).map(|_| state);
+        let unread = (!complete).then(|| {
+            bare_name.map_or_else(
+                || NbtTag::Compound(entry_compound.clone()),
+                |name| NbtTag::String(name.into()),
+            )
+        });
+
         Ok(Self {
             name,
             properties,
-            state_id: None,
-            unread: None,
+            state_id,
+            unread,
         })
     }
 }

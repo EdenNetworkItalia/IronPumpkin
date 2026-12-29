@@ -10,6 +10,7 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 
 | File | Fire sites | Lock held at the fire |
 |---|---|---|
+| `pumpkin-core/src/block/blocks/amethyst.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/beehive.rs` | 4 | none |
 | `pumpkin-core/src/block/blocks/brushable_block.rs` | 2 | the hit counter of the brushable block entity (fixed: read under the lock, then the sound) |
 | `pumpkin-core/src/block/blocks/cake.rs` | 4 | none |
@@ -23,10 +24,11 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/block/blocks/decorated_pot.rs` | 4 | none |
 | `pumpkin-core/src/block/blocks/doors.rs` | 6 | none |
 | `pumpkin-core/src/block/blocks/dried_ghast.rs` | 3 | none |
-| `pumpkin-core/src/block/blocks/dripstone.rs` | 1 | none |
+| `pumpkin-core/src/block/blocks/farmland.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/fence_gates.rs` | 4 | none |
 | `pumpkin-core/src/block/blocks/flower_pots.rs` | 3 | none |
 | `pumpkin-core/src/block/blocks/frogspawn.rs` | 1 | none |
+| `pumpkin-core/src/block/blocks/ice.rs` | 3 | none |
 | `pumpkin-core/src/block/blocks/jukebox.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/lectern.rs` | 2 | none |
 | `pumpkin-core/src/block/blocks/note.rs` | 3 | none |
@@ -54,6 +56,7 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/block/blocks/shelf.rs` | 5 | none |
 | `pumpkin-core/src/block/blocks/signs.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/sniffer_egg.rs` | 2 | none |
+| `pumpkin-core/src/block/blocks/speleothem.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/sponge.rs` | 2 | none |
 | `pumpkin-core/src/block/blocks/straw_bed.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/tnt.rs` | 2 | none |
@@ -62,19 +65,26 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/block/blocks/vault.rs` | 5 | none |
 | `pumpkin-core/src/block/blocks/weathering_copper.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/barrel.rs` | 3 | none |
+| `pumpkin-core/src/block/entities/beacon.rs` | 6 | the screen handler lock of the player, at the power select sound (fixed: `JavaClient::handle_set_beacon` and the Bedrock item stack request start a `FireDeferral`); none at the other sites |
 | `pumpkin-core/src/block/entities/beehive.rs` | 5 | none |
 | `pumpkin-core/src/block/entities/bell.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/brewing_stand.rs` | 1 | none |
+| `pumpkin-core/src/block/entities/campfire.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/chest_like_block_entity.rs` | 3 | none |
 | `pumpkin-core/src/block/entities/chiseled_bookshelf.rs` | 2 | none |
 | `pumpkin-core/src/block/entities/conduit.rs` | 4 | none |
 | `pumpkin-core/src/block/entities/creaking_heart.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/ender_chest.rs` | 3 | none |
 | `pumpkin-core/src/block/entities/jukebox.rs` | 1 | the record transition lock; the block state change, the world events, the neighbor updates and the game events of a record change run after it (fixed) |
+| `pumpkin-core/src/block/entities/mob_spawner.rs` | 1 | none |
+| `pumpkin-core/src/block/entities/potent_sulfur.rs` | 1 | none |
+| `pumpkin-core/src/block/entities/sculk_catalyst.rs` | 3 | none |
 | `pumpkin-core/src/block/entities/shelf.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/shulker_box.rs` | 4 | none |
 | `pumpkin-core/src/block/entities/trial_spawner.rs` | 6 | none |
+| `pumpkin-core/src/block/entities/vault.rs` | 6 | none |
 | `pumpkin-core/src/block/mod.rs` | 1 | none |
+| `pumpkin-core/src/block/placement.rs` | 1 | none |
 | `pumpkin-core/src/block/viewer.rs` | 1 | none: the tick of the block entity fires the close, after the viewer count is read |
 | `pumpkin-core/src/command/commands/playsound.rs` | 7 | none |
 | `pumpkin-core/src/command/commands/raid.rs` | 1 | none |
@@ -84,6 +94,8 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/enchantment/effects/set_block_properties.rs` | 1 | none |
 | `pumpkin-core/src/entity/ageable.rs` | 1 | none |
 | `pumpkin-core/src/entity/ai/brain/behavior/long_jump.rs` | 2 | none: the sounds and the game events of a behavior wait for the end of the brain lock (`FireDeferral`) |
+| `pumpkin-core/src/entity/ai/brain/behavior/prepare_ram_nearest_target.rs` | 1 | none: the fire is a brain effect (`BrainTick::defer`) and runs after the brain lock |
+| `pumpkin-core/src/entity/ai/brain/behavior/ram_target.rs` | 3 | none: the fire is a brain effect (`BrainTick::defer`) and runs after the brain lock |
 | `pumpkin-core/src/entity/ai/brain/behavior/try_lay_spawn_on_fluid_near_land.rs` | 2 | none: the sounds and the game events of a behavior wait for the end of the brain lock (`FireDeferral`) |
 | `pumpkin-core/src/entity/ai/brain/behavior/work/harvest_farmland.rs` | 3 | none: the fires wait for the end of the brain lock (`FireDeferral`); the inventory of the villager is free at the fires |
 | `pumpkin-core/src/entity/ai/goal/bow_attack.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
@@ -92,17 +104,22 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/entity/ai/goal/pick_up_block.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/place_block.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/ranged_crossbow_attack.rs` | 4 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
+| `pumpkin-core/src/entity/boss/wither.rs` | 1 | none |
 | `pumpkin-core/src/entity/bucketable.rs` | 1 | none |
 | `pumpkin-core/src/entity/combat.rs` | 5 | none |
 | `pumpkin-core/src/entity/decoration/armor_stand.rs` | 3 | none |
 | `pumpkin-core/src/entity/decoration/cushion.rs` | 2 | none |
 | `pumpkin-core/src/entity/decoration/item_frame.rs` | 4 | none |
 | `pumpkin-core/src/entity/decoration/leash_knot.rs` | 2 | none |
+| `pumpkin-core/src/entity/decoration/mod.rs` | 1 | none |
 | `pumpkin-core/src/entity/decoration/painting.rs` | 1 | none |
+| `pumpkin-core/src/entity/effect/freezing.rs` | 1 | none |
 | `pumpkin-core/src/entity/effect/infested.rs` | 1 | none |
+| `pumpkin-core/src/entity/falling.rs` | 1 | none |
 | `pumpkin-core/src/entity/item.rs` | 1 | none |
 | `pumpkin-core/src/entity/lightning.rs` | 3 | none |
 | `pumpkin-core/src/entity/living.rs` | 14 | the equipment of the entity, at the shield break sound (fixed) |
+| `pumpkin-core/src/entity/mob/breeze/movement.rs` | 1 | none: the fire is a brain effect (`BrainTick::defer`) and runs after the brain lock |
 | `pumpkin-core/src/entity/mob/creaking.rs` | 8 | none |
 | `pumpkin-core/src/entity/mob/creeper.rs` | 2 | none |
 | `pumpkin-core/src/entity/mob/cube_mob.rs` | 2 | none |
@@ -115,7 +132,9 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/entity/mob/piglin.rs` | 2 | none |
 | `pumpkin-core/src/entity/mob/piglin_brute.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/raider.rs` | 1 | none |
+| `pumpkin-core/src/entity/mob/ravager.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/shulker.rs` | 5 | none |
+| `pumpkin-core/src/entity/mob/silverfish.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/mob/skeleton/bogged.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/sulfur_cube.rs` | 10 | none |
 | `pumpkin-core/src/entity/mob/warden.rs` | 1 | none |
@@ -133,9 +152,9 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/entity/passive/fox/goals.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/fox/mod.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/frog/shoot_tongue.rs` | 2 | none: the fires wait for the end of the brain lock (`FireDeferral`) |
-| `pumpkin-core/src/entity/passive/goat.rs` | 1 | none |
+| `pumpkin-core/src/entity/passive/goat/mod.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/mooshroom.rs` | 2 | none |
-| `pumpkin-core/src/entity/passive/nautilus.rs` | 3 | none |
+| `pumpkin-core/src/entity/passive/nautilus/mod.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/parrot.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/rabbit.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/sheep.rs` | 1 | none |
@@ -144,6 +163,7 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/entity/passive/tamable.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/turtle.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/villager/mod.rs` | 4 | none |
+| `pumpkin-core/src/entity/passive/wolf.rs` | 1 | none |
 | `pumpkin-core/src/entity/player.rs` | 11 | the screen handler lock, at the sound of a take result and of an equipment change (fixed: the sound waits for the `Deferral` of the click, also in the creative slot set) |
 | `pumpkin-core/src/entity/player/shoulders.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/ender_pearl.rs` | 1 | none |
@@ -151,13 +171,16 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/entity/projectile/eye_of_ender.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/firework_rocket.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/fishing_bobber.rs` | 1 | none |
+| `pumpkin-core/src/entity/projectile/ice_ball.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/mod.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/owner.rs` | 1 | none |
 | `pumpkin-core/src/entity/projectile/shulker_bullet.rs` | 3 | none |
+| `pumpkin-core/src/entity/projectile_deflection.rs` | 1 | none |
 | `pumpkin-core/src/entity/shearable.rs` | 1 | none |
 | `pumpkin-core/src/entity/vehicle/boat.rs` | 1 | none |
 | `pumpkin-core/src/entity/vehicle/minecart/container.rs` | 1 | the screen handler lock of the closing player, through `FireDeferral`: `on_handled_screen_closed` queues the close and fires it after the lock; a cancelled `InventoryOpenEvent` closes the new handler under its own lock, without a `FireDeferral`: no mod can reach that handler, and the vehicle sets `close_event` only after the open succeeded, so the first open that a plugin cancels emits nothing |
 | `pumpkin-core/src/entity/vehicle/minecart/tnt.rs` | 1 | none |
+| `pumpkin-core/src/entity/vehicle/vehicle.rs` | 1 | none |
 | `pumpkin-core/src/item/items/armor_stand.rs` | 2 | none |
 | `pumpkin-core/src/item/items/axe.rs` | 2 | none |
 | `pumpkin-core/src/item/items/boat.rs` | 1 | none |
@@ -183,8 +206,10 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/item/items/hanging_entity.rs` | 4 | none |
 | `pumpkin-core/src/item/items/hoe.rs` | 2 | none |
 | `pumpkin-core/src/item/items/honeycomb.rs` | 5 | none |
+| `pumpkin-core/src/item/items/ice_ball.rs` | 1 | none |
 | `pumpkin-core/src/item/items/ignite/fire_charge.rs` | 2 | none |
 | `pumpkin-core/src/item/items/ignite/flint_and_steel.rs` | 2 | none |
+| `pumpkin-core/src/item/items/ignite/ignition.rs` | 1 | none |
 | `pumpkin-core/src/item/items/ink_sac.rs` | 1 | none |
 | `pumpkin-core/src/item/items/lead.rs` | 2 | none |
 | `pumpkin-core/src/item/items/map.rs` | 1 | none |
@@ -199,9 +224,13 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/item/items/spyglass.rs` | 2 | none |
 | `pumpkin-core/src/item/items/trident.rs` | 2 | none |
 | `pumpkin-core/src/item/items/wind_charge.rs` | 1 | none |
+| `pumpkin-core/src/item/registry.rs` | 1 | none |
 | `pumpkin-core/src/net/java/play/attack.rs` | 1 | none |
 | `pumpkin-core/src/net/java/play/interact.rs` | 1 | none |
-| `pumpkin-core/src/world/explosion.rs` | 1 | none |
+| `pumpkin-core/src/server/builtin_test_functions/sculk_shrieker.rs` | 1 | none |
+| `pumpkin-core/src/world/effects/sounds.rs` | 13 | none |
+| `pumpkin-core/src/world/explosion/mod.rs` | 1 | none |
+| `pumpkin-core/src/world/game_event/mod.rs` | 2 | none |
 | `pumpkin-core/src/world/ironpumpkin.rs` | 1 | none |
 | `pumpkin-core/src/world/mod.rs` | 15 | none |
 | `pumpkin-core/src/world/raid.rs` | 1 | none |

@@ -68,7 +68,7 @@ impl BlockStateResolver {
                 rotation,
                 mirror,
             );
-            let rotated_id = block.from_properties(&transformed_props).to_state_id(block);
+            let rotated_id = block.with_properties(state_id, &transformed_props);
             return Some(BlockState::from_id(rotated_id));
         }
 

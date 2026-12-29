@@ -249,7 +249,8 @@ fn a_handler_that_waits_for_its_own_task_goes_on() {
     });
     within("the tick", || support::server().tick());
     let error = result.recv().unwrap().unwrap_err();
-    assert!(error.to_string().contains("server/mod.rs"), "{error}");
+    let error = error.to_string().replace('\\', "/");
+    assert!(error.contains("server/mod.rs"), "{error}");
     assert_eq!(count.load(Ordering::Relaxed), 0, "it ran inside the tick");
 }
 

@@ -173,11 +173,9 @@ fn an_item_that_does_not_load_in_full_keeps_what_vanilla_keeps() {
 
 #[test]
 fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
-    // The fork does not hold the whole value of this component.
-    const DIFFERENT: [&str; 2] = ["iname_t", "iname_s"];
     let mut failures = Vec::new();
     for f in lines("encw") {
-        if f[3].starts_with("ERROR") || DIFFERENT.contains(&f[1]) {
+        if f[3].starts_with("ERROR") {
             continue;
         }
         let Some(read) = CanPlaceOnImpl::read_data(&parse_snbt(f[2]).unwrap()) else {
@@ -208,6 +206,13 @@ fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
         }
     }
     report(&failures);
+}
+
+#[test]
+fn a_styled_item_name_comes_back_from_the_creative_slot_packet() {
+    let stack = read(r#"{id:"stone",count:1,components:{item_name:{text:"a",color:"red"}}}"#);
+    let back = send(&stack).unwrap();
+    assert!(back.are_equal(&stack), "{}", save(&back));
 }
 
 /// The occupants of a hive, the data of a block entity, the marks of a map and the numbers of a

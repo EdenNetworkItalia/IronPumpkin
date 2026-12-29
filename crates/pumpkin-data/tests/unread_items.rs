@@ -9,13 +9,15 @@ use pumpkin_data::Enchantment;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl,
-    DataComponentImpl, EnchantmentsImpl, PotionContentsImpl, strip_for_client,
+    DataComponentImpl, EnchantmentsImpl, ItemNameImpl, PotionContentsImpl, SignTextFrontImpl,
+    strip_for_client,
 };
 use pumpkin_data::dynamic;
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::nesting::MAX_ITEM_NESTING;
 use pumpkin_data::item_stack::{ItemStack, for_client};
+use pumpkin_nbt::Nbt;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
@@ -634,4 +636,115 @@ fn a_new_attack_animation_replaces_the_old_unreadable_one() {
     stack.remove_data_component(DataComponent::AttackAnimation);
     let expected = r#"{"!minecraft:attack_animation":{},"minecraft:interact_animation":5}"#;
     assert_eq!(saved_components(&stack), compound(expected));
+}
+
+/// A text of `levels` components, each in the `extra` of the one above.
+fn extra_chain(levels: usize) -> NbtTag {
+    (1..levels).fold(NbtTag::Compound(compound(r#"{text:"x"}"#)), |inner, _| {
+        let mut outer = compound(r#"{text:"x"}"#);
+        outer.put_list("extra", vec![inner]);
+        NbtTag::Compound(outer)
+    })
+}
+
+fn bytes(tag: &NbtTag) -> Vec<u8> {
+    let mut root = NbtCompound::new();
+    root.put("value", tag.clone());
+    Nbt::new(String::new(), root).try_write().unwrap().to_vec()
+}
+
+/// Loads a stone with the component and saves it, twice. Returns what each save wrote.
+fn saved_twice(name: &str, value: &NbtTag) -> [NbtTag; 2] {
+    let mut saved = item("minecraft:stone", name, value.clone());
+    std::array::from_fn(|_| {
+        frozen();
+        let stack = ItemStack::read_item_stack(&saved).unwrap();
+        saved = stack.to_nbt().unwrap();
+        let components = saved.get_compound("components").unwrap();
+        components.get(name).unwrap().clone()
+    })
+}
+
+fn assert_saved_unchanged(name: &str, value: &NbtTag) {
+    for written in saved_twice(name, value) {
+        assert_eq!(
+            bytes(&written),
+            bytes(value),
+            "{name}: {}",
+            to_snbt(&written)
+        );
+    }
+}
+
+/// A text that is nested past the text bounds, is no component, or is JSON in a string. Vanilla
+/// reads the last one as literal text (`ComponentSerialization.CODEC`).
+fn unusual_texts() -> [NbtTag; 4] {
+    [
+        extra_chain(200),
+        NbtTag::Compound(compound("{zzz:1}")),
+        NbtTag::Compound(compound(r#"{text:"a",extra:5}"#)),
+        NbtTag::String(r#"{"text":"a","color":"red"}"#.into()),
+    ]
+}
+
+#[test]
+fn an_unreadable_name_or_lore_line_stays() {
+    for text in unusual_texts() {
+        assert_saved_unchanged("minecraft:custom_name", &text);
+        assert_saved_unchanged("minecraft:item_name", &text);
+        let lore = vec![NbtTag::String("good".into()), text];
+        assert_saved_unchanged("minecraft:lore", &NbtTag::List(lore));
+    }
+}
+
+/// `DataComponents.ITEM_NAME` holds a whole `Component`, as `CUSTOM_NAME` does.
+#[test]
+fn a_styled_item_name_keeps_all_of_its_text() {
+    let plain = stone("");
+    for name in [
+        r#"{text:"a",color:"red"}"#,
+        r#"{translate:"block.minecraft.stone",color:"gold"}"#,
+        r#"{translate:"a.b",with:["c"]}"#,
+        r#"{translate:"a.b",fallback:"f"}"#,
+        r#"{translate:"a.b",extra:["c"]}"#,
+        r#""Literal""#,
+    ] {
+        let value = parse_snbt(name).unwrap();
+        // A name that loads is written again, so the order of its keys is free, as in vanilla.
+        for written in saved_twice("minecraft:item_name", &value) {
+            assert_eq!(written, value, "{}", to_snbt(&written));
+        }
+        let stack = stone(&format!(r#""minecraft:item_name":{name}"#));
+        assert!(!stack.are_equal(&plain), "{name}");
+        assert!(!plain.are_equal(&stack), "{name}");
+    }
+    let red = stone(r#""minecraft:item_name":{text:"a",color:"red"}"#);
+    assert_eq!(red.get_hover_name(), "a");
+    assert!(!red.are_equal(&stone(r#""minecraft:item_name":{text:"a",color:"blue"}"#)));
+    // A translation key alone is the form of every item of the registry.
+    let key = stone(r#""minecraft:item_name":{translate:"a.b"}"#);
+    let name = key.get_data_component::<ItemNameImpl>().unwrap();
+    assert_eq!(name.name, "a.b");
+}
+
+/// An item of a vanilla world holds the text of a sign in its components.
+#[test]
+fn a_sign_line_past_the_text_bounds_stays_on_the_item() {
+    let mut text = compound(r#"{color:"red",has_glowing_text:0b}"#);
+    let lines = vec![
+        NbtTag::String("a".into()),
+        extra_chain(200),
+        NbtTag::String("".into()),
+        NbtTag::String("".into()),
+    ];
+    text.put_list("messages", lines);
+    let value = NbtTag::Compound(text);
+    for name in ["minecraft:sign_text_front", "minecraft:sign_text_back"] {
+        assert_saved_unchanged(name, &value);
+    }
+    frozen();
+    let saved = item("minecraft:oak_sign", "minecraft:sign_text_front", value);
+    let stack = ItemStack::read_item_stack(&saved).unwrap();
+    let front = stack.get_data_component::<SignTextFrontImpl>().unwrap();
+    assert_eq!(front.messages[1], "");
 }

@@ -99,6 +99,11 @@ pub fn read_palette_entry(tag: &NbtTag) -> (BlockStateId, bool) {
         NbtTag::Long(id) => return numeric_palette_state(*id),
         _ => return (unknown_block_state(), false),
     };
+    read_palette_compound(compound)
+}
+
+/// [`read_palette_entry`] for the compound form of an entry.
+pub(crate) fn read_palette_compound(compound: &NbtCompound) -> (BlockStateId, bool) {
     let (Some(name), properties) = state_compound_parts(compound) else {
         return (unknown_block_state(), false);
     };
@@ -147,6 +152,12 @@ pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
         NbtTag::Compound(compound) => state_compound_parts(compound).0,
         _ => None,
     }
+}
+
+/// The block name of a saved block state whose block is not registered.
+#[must_use]
+pub fn unregistered_block_name(tag: &NbtTag) -> Option<&str> {
+    palette_entry_name(tag).filter(|name| Block::from_name(name).is_none())
 }
 
 /// Whether `name` is a block outside the vanilla namespace that the registry does not know. No mod

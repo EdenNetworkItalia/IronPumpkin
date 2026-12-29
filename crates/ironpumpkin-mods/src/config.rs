@@ -1151,6 +1151,12 @@ impl ModConfig {
             self.spec.write(values)
         };
         let before = stamp(&self.path);
+        // A file that the host did not read or write may have no copy.
+        if let Some(bytes) = self.read_file()?
+            && bytes != self.read_state().text.as_bytes()
+        {
+            self.back_up().map_err(|error| self.io_error(&error))?;
+        }
         self.write_file(&text)?;
         *disk = before;
         self.write_state().text = text;
@@ -1199,33 +1205,43 @@ impl ModConfig {
     }
 
     /// Copies the file to `<stem>-1.<ext>.bak` and shifts older backups up to five, like
-    /// `ConfigTracker.backUpConfig`.
-    fn back_up(&self) {
+    /// `ConfigTracker.backUpConfig`. The new copy is complete under a temporary name before the
+    /// older ones move, and the oldest one goes last, so a failure loses no copy.
+    fn back_up(&self) -> io::Result<()> {
         const BACKUPS: u32 = 5;
         let (Some(parent), Some(stem)) = (self.path.parent(), self.path.file_stem()) else {
-            return;
+            return Err(io::ErrorKind::InvalidInput.into());
         };
         let stem = stem.to_string_lossy();
         let extension = self.path.extension().map_or_else(String::new, |extension| {
             extension.to_string_lossy().into_owned()
         });
         let backup = |n: u32| parent.join(format!("{stem}-{n}.{extension}.bak"));
-        let result = (1..=BACKUPS).rev().try_for_each(|n| {
-            let old = backup(n);
-            if !old.exists() {
-                Ok(())
-            } else if n == BACKUPS {
-                fs::remove_file(old)
-            } else {
-                fs::rename(old, backup(n + 1))
-            }
+        let mut temporary = backup(1).into_os_string();
+        temporary.push(".tmp");
+        // A copy that a crash left.
+        let _ = fs::remove_file(&temporary);
+        // Not `fs::copy`: the sync needs a write handle on Windows.
+        let copied = fs::File::open(&self.path).and_then(|mut from| {
+            let mut to = fs::File::create(&temporary)?;
+            to.set_permissions(from.metadata()?.permissions())?;
+            io::copy(&mut from, &mut to)?;
+            to.sync_all()
         });
-        if let Err(error) = result.and_then(|()| fs::copy(&self.path, backup(1)).map(drop)) {
-            warn!(
-                "[ironpumpkin] cannot back up the config file {}: {error}",
-                self.path.display()
-            );
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
         }
+        // Only up to the first free number: a shift that stops half way costs the next try no copy.
+        let free = (1..=BACKUPS)
+            .find(|n| !backup(*n).exists())
+            .unwrap_or(BACKUPS + 1);
+        for n in (1..free).rev() {
+            fs::rename(backup(n), backup(n + 1))?;
+        }
+        fs::rename(&temporary, backup(1))?;
+        let _ = fs::remove_file(backup(BACKUPS + 1));
+        Ok(())
     }
 
     /// The corrected values of the file bytes and the text the file must hold, like
@@ -1252,16 +1268,24 @@ impl ModConfig {
         (values, text)
     }
 
-    /// Writes `text` when the file does not hold it, after a backup of the old file.
+    /// Writes `text` when the file does not hold it, after a backup of the old file. Without the
+    /// backup, the file stays as it is.
     fn rewrite(&self, on_disk: Option<&[u8]>, text: &str) -> Result<(), ConfigError> {
         match on_disk {
             Some(bytes) if bytes == text.as_bytes() => Ok(()),
             Some(_) => {
+                if let Err(error) = self.back_up() {
+                    error!(
+                        "[ironpumpkin] cannot back up the config file {}: {error}; it stays as \
+                         it is, and the corrected values apply in memory only",
+                        self.path.display()
+                    );
+                    return Ok(());
+                }
                 warn!(
                     "[ironpumpkin] the config file {} is not correct; correcting it",
                     self.path.display()
                 );
-                self.back_up();
                 self.write_file(text)
             }
             None => self.write_file(text),
@@ -2452,6 +2476,81 @@ mod tests {
         assert_eq!(config.get::<i64>("general.damage"), Ok(100));
         // No new edit: the host neither reads the file again nor retries the write.
         assert_eq!(second, Ok(false));
+    }
+
+    /// Without a copy of the old file, the host does not write over it: not at the load and not at
+    /// a `save`. The values apply in memory.
+    #[test]
+    fn a_config_that_cannot_be_backed_up_is_not_written_over() {
+        const BROKEN: &str = "[general\n";
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let path = config_dir.join("nocopymod-startup.toml");
+        fs::write(&path, BROKEN).unwrap();
+        let backup = |n: u32| config_dir.join(format!("nocopymod-startup-{n}.toml.bak"));
+        for n in 1..=5 {
+            fs::write(backup(n), n.to_string()).unwrap();
+        }
+        // A folder has the temporary name of the copy.
+        let temporary = config_dir.join("nocopymod-startup-1.toml.bak.tmp");
+        fs::create_dir(&temporary).unwrap();
+
+        let mut init = init_in(dir.path(), "nocopymod");
+        let config = init
+            .register_config(ConfigType::Startup, general_spec())
+            .unwrap();
+        assert_eq!(config.get::<i64>("general.damage"), Ok(10));
+        assert_eq!(fs::read_to_string(&path).unwrap(), BROKEN);
+        assert!(matches!(config.save(), Err(ConfigError::Io { .. })));
+        assert_eq!(fs::read_to_string(&path).unwrap(), BROKEN);
+        for n in 1..=5 {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), n.to_string());
+        }
+
+        // With a copy, the file is written and only the oldest backup goes.
+        fs::remove_dir(&temporary).unwrap();
+        config.save().unwrap();
+        assert_eq!(table(&config)["general"]["damage"].as_integer(), Some(10));
+        assert_eq!(fs::read_to_string(backup(1)).unwrap(), BROKEN);
+        for n in 2..=5 {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), (n - 1).to_string());
+        }
+        assert!(!backup(6).exists());
+    }
+
+    /// An older backup that cannot move stops the rewrite too.
+    #[test]
+    fn a_config_whose_backups_cannot_shift_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        let backup = |n: u32| config_dir.join(format!("stuckmod-startup-{n}.toml.bak"));
+        for n in [5, 6] {
+            fs::create_dir_all(backup(n).join("content")).unwrap();
+        }
+        for n in 1..5 {
+            fs::write(backup(n), n.to_string()).unwrap();
+        }
+        let path = config_dir.join("stuckmod-startup.toml");
+        fs::write(&path, "[general\n").unwrap();
+        let mut init = init_in(dir.path(), "stuckmod");
+        let config = init
+            .register_config(ConfigType::Startup, general_spec())
+            .unwrap();
+        assert_eq!(config.get::<i64>("general.damage"), Ok(10));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[general\n");
+        for n in 1..5 {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), n.to_string());
+        }
+
+        // A free number takes the shift, so the older backups do not move.
+        fs::remove_file(backup(2)).unwrap();
+        config.save().unwrap();
+        assert_eq!(fs::read_to_string(backup(1)).unwrap(), "[general\n");
+        for (n, old) in [(2, 1), (3, 3), (4, 4)] {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), old.to_string());
+        }
+        assert!(backup(5).is_dir());
     }
 
     static STARTUP_FLAG: AtomicUsize = AtomicUsize::new(0);

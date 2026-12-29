@@ -6,8 +6,9 @@
 )]
 
 use pumpkin_data::Block;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::{RegistryKey, get_tag_ids, get_tag_values};
+use pumpkin_data::tag::{ITEM_TAG_DEFINITIONS, RegistryKey, get_tag_ids, get_tag_values};
 
 #[test]
 fn block_tags_exist() {
@@ -75,4 +76,62 @@ fn world_clock_tags_exist() {
 fn biome_tag_poplar_exists() {
     let values = get_tag_values(RegistryKey::WorldgenBiome, "c:primary_wood_type/poplar").unwrap();
     assert_eq!(values, ["dappled_forest"]);
+}
+
+/// Members that `NeoForge` 26.4.1 generates and 26.3 did not.
+#[test]
+fn members_follow_neoforge_26_4_1() {
+    let contains = |key, tag: &str, id: u16| get_tag_ids(key, tag).unwrap().contains(&id);
+    for block in [Block::BRITTLE_ICE, Block::CHISELED_PACKED_ICE] {
+        assert!(contains(RegistryKey::Block, "c:ice", block.id.into()));
+    }
+    for item in [Item::BRITTLE_ICE, Item::CHISELED_PACKED_ICE] {
+        assert!(contains(RegistryKey::Item, "c:ice", item.id));
+    }
+    let poplar = u16::from(Block::POPLAR_FENCE.id);
+    assert!(contains(RegistryKey::Block, "c:fences/wooden", poplar));
+    for (tag, item) in [
+        ("c:music_discs", Item::MUSIC_DISC_FLURRY),
+        ("c:dyed/black", Item::BLACK_CONCRETE_SLAB),
+    ] {
+        assert!(contains(RegistryKey::Item, tag, item.id), "{tag}");
+    }
+    for tag in ["c:is_icy", "c:is_cold/overworld", "c:is_underground"] {
+        let biomes = get_tag_values(RegistryKey::WorldgenBiome, tag).unwrap();
+        assert!(biomes.contains(&"ice_caves"), "{tag}");
+    }
+}
+
+#[test]
+fn fluid_tags_exist() {
+    for tag in [
+        "neoforge:converts_zombies_to_drowned",
+        "neoforge:dismounts_entities",
+    ] {
+        let fluids = get_tag_ids(RegistryKey::Fluid, tag);
+        assert_eq!(fluids, Some([Fluid::WATER.id].as_slice()), "{tag}");
+    }
+    let lighter = get_tag_ids(RegistryKey::Fluid, "c:lighter_than_air");
+    assert_eq!(lighter, Some([].as_slice()));
+}
+
+/// `NeoForge` appends its usable weapon tags to the vanilla preferred weapon tags, so a data pack
+/// that fills one of them reaches the mobs.
+#[test]
+fn preferred_weapon_tags_reference_the_usable_tags() {
+    for (tag, reference) in [
+        ("piglin_preferred_weapons", "piglin_usable_crossbows"),
+        ("pillager_preferred_weapons", "pillager_usable_crossbows"),
+        ("skeleton_preferred_weapons", "skeleton_usable_bows"),
+        ("wither_skeleton_disliked_weapons", "skeleton_usable_bows"),
+    ] {
+        let (_, _, references) = ITEM_TAG_DEFINITIONS
+            .iter()
+            .find(|(name, _, _)| *name == format!("minecraft:{tag}"))
+            .unwrap();
+        assert!(
+            references.contains(&format!("neoforge:{reference}").as_str()),
+            "{tag}"
+        );
+    }
 }

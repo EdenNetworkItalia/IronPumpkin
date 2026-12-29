@@ -7914,16 +7914,29 @@ impl Entity {
         }
     }
 
-    /// The `CustomName` tag to save: the kept tag while the entity keeps the name its load set.
-    fn saved_custom_name(&self) -> Option<NbtTag> {
-        let custom_name = self.custom_name.load_full();
-        let kept = self
-            .kept_custom_name
+    /// The saved tag that did not decode, while the entity has the name `name` that it gave.
+    pub(crate) fn kept_name_tag(&self, name: &Arc<Option<TextComponent>>) -> Option<NbtTag> {
+        self.kept_custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .filter(|kept| Arc::ptr_eq(&kept.0, &custom_name))
-            .map(|kept| kept.1.clone());
+            .filter(|kept| Arc::ptr_eq(&kept.0, name))
+            .map(|kept| kept.1.clone())
+    }
+
+    /// Saves `tag` as the custom name while the entity keeps the name that it has now.
+    pub(crate) fn keep_name_tag(&self, tag: NbtTag) {
+        *self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Box::new((self.custom_name.load_full(), tag)));
+    }
+
+    /// The `CustomName` tag to save: the kept tag while the entity keeps the name its load set.
+    fn saved_custom_name(&self) -> Option<NbtTag> {
+        let custom_name = self.custom_name.load_full();
+        let kept = self.kept_name_tag(&custom_name);
         if kept.is_some() {
             return kept;
         }

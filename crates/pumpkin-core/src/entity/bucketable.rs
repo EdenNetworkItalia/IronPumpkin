@@ -1,10 +1,8 @@
+use crate::saved_name::SavedName;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_data::{
-    data_component_impl::{BucketEntityDataImpl, CustomNameImpl},
-    item::Item,
-    item_stack::ItemStack,
-    sound::Sound,
+    data_component_impl::BucketEntityDataImpl, item::Item, item_stack::ItemStack, sound::Sound,
 };
 use pumpkin_nbt::compound::NbtCompound;
 
@@ -23,8 +21,8 @@ pub trait Bucketable: Mob {
     fn save_default_data_to_bucket_tag(&self, bucket: &mut ItemStack) {
         let entity = self.get_entity();
         let mob = self.get_mob_entity();
-        if let Some(name) = entity.custom_name.load().as_ref() {
-            bucket.set_data_component(CustomNameImpl { name: name.clone() });
+        if let Some(name) = SavedName::of_entity(entity) {
+            name.put_on(bucket);
         }
         let mut nbt = NbtCompound::new();
         for (key, value) in [

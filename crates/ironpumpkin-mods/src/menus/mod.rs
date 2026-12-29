@@ -63,7 +63,7 @@ pub enum SlotSource {
     /// A container, such as the inventory of a container block entity.
     Container(Arc<dyn Inventory>),
     /// A resource handler of a mod (`ResourceHandlerSlot`). A take extracts and a place inserts,
-    /// each in a root transaction that commits at once.
+    /// each in a nested transaction of the root transaction of the click.
     Handler(Arc<dyn ResourceHandler<ItemResource>>),
 }
 

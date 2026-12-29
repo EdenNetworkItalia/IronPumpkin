@@ -51,6 +51,9 @@ impl BedrockClient {
 
         let _deferral = crate::plugin::player_events::Deferral::start();
         let (responses, inventory_updated) = {
+            // The power select sound of a beacon runs handlers, which must not run under the screen
+            // handler lock.
+            let _fires = crate::world::fire_deferral::FireDeferral::start();
             let current_screen_handler = player
                 .current_screen_handler
                 .lock()

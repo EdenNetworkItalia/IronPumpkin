@@ -111,16 +111,16 @@ impl TNTBlock {
         }
 
         let tnt = TNTEntity::primed(world, location, TNTEntity::DEFAULT_FUSE, source);
-        let mut prime_event =
-            crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
-                tnt.get_entity().entity_id,
-                TNTEntity::DEFAULT_POWER,
-                false,
-            );
-        if let Some(server) = world.server.upgrade() {
-            prime_event = server.plugin_manager.fire_blocking(&server, prime_event);
-        }
-        if prime_event.cancelled {
+        if let Some(server) = world.server.upgrade()
+            && let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
+                crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
+                    tnt.get_entity().entity_id,
+                    TNTEntity::DEFAULT_POWER,
+                    false,
+                )
+            })
+            && event.cancelled
+        {
             return None;
         }
 

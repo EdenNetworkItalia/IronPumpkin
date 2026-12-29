@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -243,8 +244,8 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
                 .cloned(),
         );
 
-    if let Some(custom_name) = &**from_entity.custom_name.load() {
-        to_entity.set_custom_name(custom_name.clone());
+    if let Some(name) = SavedName::of_entity(from_entity) {
+        name.set_on(to_entity);
     }
     let custom_data = from_entity
         .custom_data

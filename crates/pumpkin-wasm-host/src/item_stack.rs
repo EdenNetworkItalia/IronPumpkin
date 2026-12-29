@@ -31,8 +31,14 @@ impl From<&'static Enchantment> for WitEnchantment {
 }
 
 impl From<&'static Attributes> for WitAttribute {
+    /// The WIT enum has the generated attributes only: a caller leaves out the attributes of mods.
     fn from(value: &'static Attributes) -> Self {
-        // SAFETY: The WIT enum is generated in internal ID order.
-        unsafe { std::mem::transmute(value.id) }
+        assert!(
+            value.id < Attributes::COUNT,
+            "the plugin API has no attribute {}",
+            value.name
+        );
+        // SAFETY: The WIT enum is generated in internal ID order, and the ID is in its range.
+        unsafe { std::mem::transmute::<u8, Self>(value.id) }
     }
 }
