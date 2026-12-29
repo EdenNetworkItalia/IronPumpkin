@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
@@ -14,6 +15,7 @@ use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
 use super::BlockEntity;
+use super::container_loot::log_unknown_table;
 use crate::block::blocks::brushable_block::TICK_DELAY;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
@@ -86,6 +88,7 @@ impl BrushData {
 pub struct BrushableBlockBlockEntity {
     pub position: BlockPos,
     data: Mutex<BrushData>,
+    unknown_logged: AtomicBool,
 }
 
 impl BrushableBlockBlockEntity {
@@ -96,6 +99,7 @@ impl BrushableBlockBlockEntity {
         Self {
             position,
             data: Mutex::default(),
+            unknown_logged: AtomicBool::new(false),
         }
     }
 
@@ -159,6 +163,14 @@ impl BrushableBlockBlockEntity {
         face: BlockDirection,
         brush: &ItemStack,
     ) -> bool {
+        // The table of an absent data pack stays, so the block cannot be brushed away before it is
+        // back. Vanilla ends the table with no item.
+        if let Some(key) = self.loot_table_key()
+            && world.get_loot_table(&key).is_none()
+        {
+            log_unknown_table(&self.unknown_logged, Self::ID, self.position, &key, false);
+            return false;
+        }
         let now = Self::game_time(world);
         let mut data = self.data();
         if !data.start_stroke(now, face) {
@@ -325,6 +337,7 @@ impl BlockEntity for BrushableBlockBlockEntity {
         Self {
             position,
             data: Mutex::new(data),
+            unknown_logged: AtomicBool::new(false),
         }
     }
 
@@ -411,6 +424,47 @@ mod tests {
         for field in ["hits", "hit_direction", "item"] {
             assert!(save.get(field).is_none());
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_brush_leaves_an_unknown_loot_table() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_world::chunk::ChunkData;
+
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Brusher")?;
+        let pos = BlockPos::new(8, 65, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let sand = Block::SUSPICIOUS_SAND.default_state.id;
+        world.set_block_state(&pos, sand, BlockFlags::NOTIFY_ALL);
+        let mut tag = NbtCompound::new();
+        tag.put_string("LootTable", "gone:archaeology/ruin".into());
+        tag.put_long("LootTableSeed", 7);
+        assert_eq!(world.load_block_entity_nbt(pos, &tag), Some(true));
+        let entity = world.get_block_entity(&pos).ok_or("missing sand")?;
+        let entity = entity
+            .as_any()
+            .downcast_ref::<BrushableBlockBlockEntity>()
+            .ok_or("wrong entity")?;
+        let brush = ItemStack::new(1, &Item::BRUSH);
+        for tick in (0..=200).step_by(10) {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .load_from(0, tick);
+            assert!(!entity.brush(&world, &player, BlockDirection::West, &brush));
+        }
+        assert_eq!(world.get_block_state_id(&pos), sand);
+        let mut save = NbtCompound::new();
+        entity.write_nbt(&mut save);
+        assert_eq!(save.get_string("LootTable"), Some("gone:archaeology/ruin"));
+        assert_eq!(save.get_long("LootTableSeed"), Some(7));
         Ok(())
     }
 
