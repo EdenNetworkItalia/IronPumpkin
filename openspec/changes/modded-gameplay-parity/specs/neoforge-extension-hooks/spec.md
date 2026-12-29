@@ -83,15 +83,277 @@ A server with no mod implementation of a hook SHALL pay at most two compares at 
 - **THEN** no bench reports a significant regression
 
 ### Requirement: Remaining rows
-These rows SHALL each become `supported` with a test or `not supported` with the reason: `ChunkDataEvent.Load` and `.Save`, `EntityEvent.Size`, `ModifyDefaultComponentsEvent` and `DefaultDataComponentsBoundEvent`. The same holds for the three `RegisterCauldronInteractionEvent` rows and `neoforge:auxiliary_light_data`. It also holds for `neoforge:entity_data_serializers`, `NeoForgeLootContextParams`, `common.advancements.critereon` and `common.command`. Status: planned (task 6.33).
+These rows SHALL each become `supported` with a test: `DeferredRegister#addAlias`, `IRegistryExtension`, `common.damagesource`, the `entity` package, `IShearable`, `ChunkTicketLevelUpdatedEvent`, `ChunkDataEvent.Load` and `.Save`. The same holds for `EntityEvent.Size`, `ModifyDefaultComponentsEvent`, the three `RegisterCauldronInteractionEvent` rows, `neoforge:auxiliary_light_data` and `neoforge:entity_data_serializers`. Status: planned (task 6.60 to 6.70).
 
 #### Scenario: A supported event
 - **WHEN** a row becomes `supported`
 - **THEN** a test exercises the fire site, including cancel and write-back where the NeoForge event has them
 
+#### Scenario: An event with no handler
+- **WHEN** no handler listens to an event of these rows
+- **THEN** its fire site builds no event
+
+### Requirement: Remaining rows without demand
+These rows SHALL be `not supported` with the reason "no mod of the reference modpack uses it": `RegisterRpcSchemaEvent`, `AlterGroundEvent`, `DefaultDataComponentsBoundEvent`, `NeoForgeLootContextParams`, `common.advancements.critereon` and `common.command`. Status: implemented (task 6.33).
+
 #### Scenario: An unsupported row
-- **WHEN** a row becomes `not supported`
-- **THEN** the inventory states the reason in the row
+- **WHEN** a reader looks up one of these rows in the inventory
+- **THEN** the row says `not supported` and states the reason
+
+### Requirement: Registry aliases
+A mod SHALL add an alias from an old name to a new name of a content registry before the freeze. A lookup by name SHALL prefer a present entry and then follow the aliases. `Registry::contains` SHALL NOT resolve an alias. A second target for one name and a loop SHALL be errors. An equal second call SHALL change nothing. The registry snapshot of a `Real` connection SHALL hold the aliases. Status: planned (task 6.60).
+
+#### Scenario: A lookup of an old name
+- **WHEN** a mod adds the alias `mymod:old` to `mymod:new` and code looks up `mymod:old`
+- **THEN** the lookup gives the entry `mymod:new`, and `contains` answers false for `mymod:old`
+
+#### Scenario: A chain
+- **WHEN** `a` has the alias `b` and `b` has the alias `c`
+- **THEN** a lookup of `a` gives the entry `c`
+
+#### Scenario: A loop
+- **WHEN** a mod adds an alias that leads back to its own name
+- **THEN** the call gives `AliasLoop`
+
+#### Scenario: A present name
+- **WHEN** the old name is also a registered entry
+- **THEN** the lookup gives that entry
+
+### Requirement: Aliases in a save
+A saved block, item or entity with an aliased name SHALL load as the target entry, and the next save SHALL write the target name. The content manifest SHALL keep the entry of the old name and its alias. When the mod is absent, both names SHALL stay in the save unchanged and inactive. When the target of an alias does not exist, the old name SHALL stay in the save unchanged. Status: planned (task 6.60).
+
+#### Scenario: An old chunk
+- **WHEN** a chunk with `mymod:old` loads and saves
+- **THEN** the block is `mymod:new` in the world and in the file
+
+#### Scenario: The mod goes and returns
+- **WHEN** a world with chunks under both names starts without the mod, saves, and starts with the mod again
+- **THEN** each block is `mymod:new`, with its properties and its block entity data
+
+#### Scenario: A missing target
+- **WHEN** the alias names an entry that no mod registers
+- **THEN** the old name stays in the save, and the server logs the alias once
+
+### Requirement: Part entities
+A mod SHALL declare the number of parts of an entity type. Each entity of the type SHALL reserve the ids of its parts directly after its own id. A part SHALL take part in box queries, in the lookup by id for an attack or an interaction, and in the damage of its parent. A part SHALL NOT be in the entity list of the world, in the tracker, in the entity tick or in a save. The parent can be an entity that is no mob. Status: planned (task 6.61).
+
+#### Scenario: A hit on a part
+- **WHEN** a player attacks the id of a part
+- **THEN** the part gets the damage and can forward it to its parent
+
+#### Scenario: A query that excludes the parent
+- **WHEN** a box query excludes the parent
+- **THEN** the result has no part of that parent
+
+#### Scenario: A save
+- **WHEN** a chunk with a parent saves and loads twice
+- **THEN** the world has one parent and one set of parts
+
+#### Scenario: A removed parent
+- **WHEN** the parent leaves the world
+- **THEN** no query and no id lookup finds its parts
+
+#### Scenario: A spectator
+- **WHEN** a spectator takes the view of a part
+- **THEN** the camera is the parent
+
+### Requirement: Death message types and damage effects
+A mod SHALL register a death message type with a provider and a damage effect with a sound. A damage type file SHALL name both. The combat tracker SHALL ask the provider with the victim, the last entry and the most significant fall. The provider SHALL run with no lock held. A tracker without an entry SHALL give the generic message. A damage type file that does not decode SHALL be logged. Status: planned (task 6.62).
+
+#### Scenario: A death by a mod damage type
+- **WHEN** a player dies by a damage type with a mod message type
+- **THEN** the death message is the one of the provider
+
+#### Scenario: A provider that reads the victim
+- **WHEN** the provider reads the combat tracker of the victim
+- **THEN** the call returns
+
+#### Scenario: An unknown message type
+- **WHEN** a damage type file names a message type that no mod registers
+- **THEN** the server skips the file and logs its name
+
+### Requirement: Extended damage enums on the wire
+The enum check of a `Real` connection SHALL name the added constants of both damage enums, ordered by mod id and then by constant name, with the vanilla count and the total count. The registry data of a `Display` connection SHALL have the effect `hurt` for a mod effect and SHALL leave out a mod message type. Status: planned (task 6.62).
+
+#### Scenario: A NeoForge client with the mod
+- **WHEN** a client with the same added constants connects
+- **THEN** the check passes
+
+#### Scenario: A Display connection
+- **WHEN** a `Display` connection gets the registry data
+- **THEN** each damage type decodes with the vanilla enums
+
+### Requirement: Shear functions
+A mod SHALL register a block as shearable, and SHALL ask and shear any block or entity. The function SHALL give the drops as its result and SHALL NOT put them into the world. A block SHALL be removed before its drops exist, and only when it still has the checked state. The vanilla block classes with `IShearable` SHALL answer that they are shearable. Status: planned (task 6.63).
+
+#### Scenario: A sheep
+- **WHEN** a mod shears a sheep
+- **THEN** the result has the wool, the world has no new item, and the sheep is sheared
+
+#### Scenario: Two callers
+- **WHEN** two threads shear the same block or the same sheep at once
+- **THEN** one call gives the drops and the other gives none
+
+#### Scenario: A changed block
+- **WHEN** the block changes between the check and the call
+- **THEN** the call gives no drops and changes nothing
+
+#### Scenario: A vanilla block
+- **WHEN** a mod asks for a vine
+- **THEN** the answer is true
+
+### Requirement: Chunk ticket level event
+The server SHALL fire the event for each chunk whose ticket level changed since the last world tick, with the old and the new vanilla level. A chunk without a ticket SHALL have the level `ChunkLevel.MAX_LEVEL + 1`. The event SHALL fire with no lock held. Status: planned (task 6.64).
+
+#### Scenario: A player comes near
+- **WHEN** a chunk becomes entity ticking
+- **THEN** the event has a new level of 31 or less
+
+#### Scenario: The last ticket goes
+- **WHEN** a chunk loses its last ticket
+- **THEN** the event has the new level 45
+
+#### Scenario: A handler that adds a ticket
+- **WHEN** a handler adds a chunk ticket
+- **THEN** the call returns, and the next tick fires its change
+
+### Requirement: Chunk data load event
+The server SHALL fire the load event for each chunk that it reads from the disk, before `ChunkLoad` of the same chunk. The event SHALL give the chunk data and its type. A chunk that the server generates SHALL NOT fire it. A chunk that does not read SHALL NOT fire it. Status: planned (task 6.65).
+
+#### Scenario: A full chunk
+- **WHEN** a full chunk loads from the disk
+- **THEN** the event has the type `Level` and the live chunk, and `ChunkLoad` fires after it
+
+#### Scenario: A chunk in generation
+- **WHEN** a chunk with an unfinished generation loads
+- **THEN** the event has the type `Proto`
+
+#### Scenario: A chunk that needs light
+- **WHEN** a full chunk without stored light loads and a handler sets an attachment
+- **THEN** the attachment is in the chunk after the light pass
+
+### Requirement: Chunk data save event
+The server SHALL fire the save event for each chunk copy before it writes the copy. The event SHALL fire with no lock held. A change of the copy SHALL reach the file. The writes of two saves SHALL keep their order. Status: planned (task 6.65).
+
+#### Scenario: A changed copy
+- **WHEN** a handler changes a block of the copy
+- **THEN** the file has the change and the live chunk does not
+
+#### Scenario: Two saves
+- **WHEN** the handler of the first save is slow and a second save starts
+- **THEN** the file has the state of the second save
+
+#### Scenario: A handler that panics
+- **WHEN** a handler panics
+- **THEN** the chunk is written
+
+### Requirement: Entity size event
+The server SHALL fire the size event in the construction of an entity and in each refresh of its dimensions, with the pose, the old size and the new size. The size that a handler sets SHALL be the size and the eye height of the entity. Status: planned (task 6.66).
+
+#### Scenario: A crouching player
+- **WHEN** a player changes the pose and a handler sets a smaller size
+- **THEN** the bounding box and the eye height follow the size of the handler
+
+#### Scenario: A new entity
+- **WHEN** the server creates an entity
+- **THEN** the event has the entity type and the standing pose
+
+### Requirement: Changed default components
+A mod SHALL change the default components of an item, by its name or by a predicate, once before the first world opens. Each reader of a default component SHALL see the change. The modifiers of an item SHALL run before the modifiers with a predicate. A default SHALL be possible for a mod component type, and a stack SHALL be able to remove it. A save SHALL hold the patch only. Status: planned (task 6.67).
+
+#### Scenario: A smaller stack size
+- **WHEN** a mod sets the maximum stack size of an item to 16
+- **THEN** an inventory takes at most 16 of it in one slot
+
+#### Scenario: A removed default
+- **WHEN** a mod removes the food component of an item
+- **THEN** a player cannot eat the item
+
+#### Scenario: A mod component
+- **WHEN** a mod gives a vanilla item a default of its own component type and a stack removes it
+- **THEN** the removal is still there after a save and a load
+
+#### Scenario: The mod goes
+- **WHEN** a world with such stacks starts without the mod
+- **THEN** each stack has the vanilla default and its other data
+
+### Requirement: Changed defaults on a Display connection
+The server SHALL send each changed default to a `Display` connection as an entry of the stack. The hash check of a click SHALL use the same form. A `Real` connection SHALL get the patch without these entries. Status: planned (task 6.67).
+
+#### Scenario: A click
+- **WHEN** a vanilla client clicks a stack with a changed default
+- **THEN** the hashes agree and the server sends no correction
+
+#### Scenario: A removed default
+- **WHEN** a default is removed and a vanilla client gets the stack
+- **THEN** the patch has the removal
+
+### Requirement: Cauldron interactions
+A mod SHALL register a dispatcher for a cauldron block and an interaction for an item or a tag, in one dispatcher or in all. An unknown dispatcher SHALL be an error. A vanilla tag entry SHALL win over a mod entry, and a mod item entry SHALL win over a vanilla item entry. An interaction SHALL change the cauldron before an item moves. Status: planned (task 6.68).
+
+#### Scenario: A mod item
+- **WHEN** a player uses a mod item on a water cauldron
+- **THEN** the interaction of the mod runs
+
+#### Scenario: Two players
+- **WHEN** two players use the same cauldron at once
+- **THEN** the cauldron changes once and one player gets the item
+
+#### Scenario: A dispatcher of another mod
+- **WHEN** a mod registers an interaction for the dispatcher of a mod that loads later
+- **THEN** the interaction works
+
+### Requirement: Auxiliary light
+A chunk SHALL hold a light level from 0 to 15 per position. A block with dynamic light SHALL emit the level that its function gives for its state and the auxiliary level. A change of the level SHALL start a light check. No code of a mod SHALL run under a lock of the light engine. The spawn check SHALL use the light by position. Status: planned (task 6.69).
+
+#### Scenario: A lamp
+- **WHEN** a mod sets the auxiliary level of a dynamic block to 12
+- **THEN** the block emits 12 and the light reaches its neighbours
+
+#### Scenario: A chunk that loads
+- **WHEN** a chunk with auxiliary light runs its light pass
+- **THEN** the block light has the emission of each position
+
+#### Scenario: A block without dynamic light
+- **WHEN** the position of a stone block has an auxiliary level
+- **THEN** the block emits nothing
+
+### Requirement: Auxiliary light in a save
+A full chunk SHALL save its levels under `neoforge:aux_lights` in the NeoForge form, only when it has one. An entry that does not decode SHALL stay in the save unchanged. Status: planned (task 6.69).
+
+#### Scenario: A NeoForge world
+- **WHEN** a chunk from a NeoForge server with `neoforge:aux_lights` loads and saves
+- **THEN** the list has the same entries
+
+#### Scenario: An absent mod
+- **WHEN** the mod of the block is absent
+- **THEN** the entry stays in the save
+
+#### Scenario: A wrong entry
+- **WHEN** an entry has a position outside the chunk
+- **THEN** it has no effect and stays in the save
+
+### Requirement: Auxiliary light payload
+The server SHALL send the levels of a chunk to a `Real` connection in one bundle with the chunk packet, also when the chunk has none. A `Display` connection SHALL NOT get the payload. Status: planned (task 6.69).
+
+#### Scenario: A Real connection
+- **WHEN** a chunk goes to a `Real` connection
+- **THEN** the bundle has the chunk packet and `neoforge:auxiliary_light_data`
+
+#### Scenario: A Display connection
+- **WHEN** a chunk goes to a `Display` connection
+- **THEN** it gets the chunk packet only
+
+### Requirement: Entity data serializers
+A mod SHALL register an entity data serializer. Its network id SHALL be 256 plus its index in the sync row. The server SHALL leave out an entry with a mod serializer for a `Display` connection. Status: planned (task 6.70).
+
+#### Scenario: A Real connection
+- **WHEN** an entity has an entry with a mod serializer
+- **THEN** the metadata packet has the id of the serializer and the bytes of the mod
+
+#### Scenario: A Display connection
+- **WHEN** the same entity goes to a `Display` connection
+- **THEN** the packet has the other entries only
 
 ### Requirement: Command argument types
 A mod SHALL register a command argument type in the id table before the freeze. A `Real` connection SHALL parse a command that uses it with the type of the mod. The command tree SHALL leave out the nodes of a mod argument type for a `Display` connection, as the NeoForge `CommandTreeCleaner` does. It SHALL leave out each node below them, and the remaining nodes SHALL have correct child and redirect indices. Status: planned (task 6.12).

@@ -21,8 +21,8 @@ How to read it:
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
-| Inventory, planned | 410 | 405 | 4 | 1 | 0 | 280 | 14 |
-| Inventory, not supported | 337 | 0 | 0 | 1 | 336 | 99 | 14 |
+| Inventory, planned | 405 | 400 | 4 | 1 | 0 | 284 | 14 |
+| Inventory, not supported | 342 | 0 | 0 | 1 | 341 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
 
@@ -119,6 +119,9 @@ How to read it:
 | `MobSpawnEvent` | 11 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PlayerEvent.ItemCraftedEvent` | 11 | event class | `event-bus.event::player-event-item-crafted-event` | supported |
 | `ChunkWatchEvent` | 11 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
+| `RegisterCauldronInteractionEvent` | 11 (21.1 `CauldronInteraction$InteractionMap`) | event class | `event-bus` doc, not supported | planned |
+| `RegisterCauldronInteractionEvent.Dispatcher` | 11 (21.1 `CauldronInteraction$InteractionMap`) | event class | `event-bus` doc, not supported | planned |
+| `RegisterCauldronInteractionEvent.Interaction` | 11 (21.1 `CauldronInteraction$InteractionMap`) | event class | `event-bus` doc, not supported | planned |
 | `EntityEvent` | 10 | event class | no case (abstract); fields in each subclass record of `event-bus` | planned |
 | `LivingEquipmentChangeEvent` | 10 | event class | `event-bus.event::living-equipment-change-event` | supported |
 | `PlayerContainerEvent` | 10 | event class | `pumpkin_core::plugin::player::PlayerContainerEvent` (concrete parent of `InventoryOpenEvent` and `InventoryCloseEvent`) | supported |
@@ -257,12 +260,9 @@ How to read it:
 | `CropGrowEvent.Pre` | 1 | event class | `pumpkin_core::plugin::level::CropGrowEventPre` | supported |
 | `RegisterCauldronFluidContentEvent` | 1 | event class | `event-bus` doc, not supported | planned |
 | `AddAttributeTooltipsEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
-| `DefaultDataComponentsBoundEvent` | 0 | event class | `event-bus` doc, not supported | planned |
+| `DefaultDataComponentsBoundEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherSkippedAttributeTooltipsEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `ModMismatchEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
-| `RegisterCauldronInteractionEvent` | 0 | event class | `event-bus` doc, not supported | planned |
-| `RegisterCauldronInteractionEvent.Dispatcher` | 0 | event class | `event-bus` doc, not supported | planned |
-| `RegisterCauldronInteractionEvent.Interaction` | 0 | event class | `event-bus` doc, not supported | planned |
 | `RegisterGameRuleCategoryEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `RegisterRecipePropertiesEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `RegisterStructureConversionsEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
@@ -306,7 +306,7 @@ How to read it:
 | `NoteBlockEvent.Change` | 0 | event class | `pumpkin_core::plugin::level::NoteBlockEventChange` | supported |
 | `PistonEvent.Post` | 0 | event class | `pumpkin_core::plugin::level::PistonEventPost` | supported |
 | `CreateFluidSourceEvent` | 0 | event class | `pumpkin_core::plugin::level::CreateFluidSourceEvent` | supported |
-| `RegisterRpcSchemaEvent` | 0 | event class | gap: the management server serves a fixed schema; M5 | planned |
+| `RegisterRpcSchemaEvent` | 0 | event class | gap: the management server serves a fixed schema | not supported |
 | `ServerLifecycleEvent` | 0 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `ModLifecycleEvent` | 0 | event class | no method (abstract); the `NativeMod` lifecycle methods run in `lifecycle` order | supported |
 | `GatherDataEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
@@ -642,6 +642,7 @@ How to read it:
 | `IPayloadContext#connection` | 5 | Payload registration and sending | `network` doc, not supported | not supported |
 | `IPayloadContext#reply` | 5 | Payload registration and sending | `ironpumpkin_mods::network::PayloadContext::reply` | supported |
 | `ICustomConfigurationTask` | 5 | Configuration tasks and other network types | `ironpumpkin_mods::network::CustomConfigurationTask`, `ironpumpkin_mods::network::TaskContext` | supported |
+| `neoforge:auxiliary_light_data` | 4 | Payloads | `network` doc, not supported | planned |
 | `PayloadRegistrar#commonBidirectional` | 3 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::common_bidirectional` | supported |
 | `MainThreadPayloadHandler` | 3 | Configuration tasks and other network types | `ironpumpkin_mods::network::HandlerThread::Main` | supported |
 | `PayloadRegistrar#configurationToServer` | 2 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::configuration_to_server` | supported |
@@ -656,7 +657,6 @@ How to read it:
 | `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::spawn_data_packet` | supported |
 | `neoforge:advanced_container_set_data` | 0 | Payloads | gap: 32-bit data slots of a mod menu; M5 | planned |
 | `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `IMenuProviderExtension#writeClientSideData` and mod menu types; M5 | planned |
-| `neoforge:auxiliary_light_data` | 0 | Payloads | `network` doc, not supported | planned |
 | `c:register` | 0 | Payloads | `ConfigurationTask::CommonRegister` (host-side wire protocol; no mod API) | supported |
 | `c:version` | 0 | Payloads | `ConfigurationTask::CommonVersion` (host-side wire protocol; no mod API) | supported |
 | `neoforge:config_file` | 0 | Payloads | `ConfigurationTask::SyncConfig` (host payload, the file of each synced config of `ironpumpkin_mods::config::ConfigType::Synced`) | supported |
@@ -801,7 +801,7 @@ How to read it:
 | `NotCondition` | 1 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `OrCondition` | 1 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `TagEmptyCondition` | 1 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
-| `NeoForgeLootContextParams` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
+| `NeoForgeLootContextParams` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | not supported |
 | `AlwaysCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `FeatureFlagsEnabledCondition` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | planned |
 | `NeoForgeConditions` | 0 | Loot modifiers, loot conditions and data conditions | `loot` doc, not supported | not supported |
@@ -1312,8 +1312,8 @@ How to read it:
 | `internal` | 1 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `IOUtilities` | 1 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `LenientUnboundedMapCodec` | 1 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
-| `common.advancements.critereon` | 0 | Packages outside the families above | `types` doc (other packages), not supported | planned |
-| `common.command` | 0 | Packages outside the families above | `types` doc (other packages), not supported | planned |
+| `common.advancements.critereon` | 0 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
+| `common.command` | 0 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `common.data` | 0 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `common.data.fixes` | 0 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `common.data.internal` | 0 | Packages outside the families above | `types` doc (other packages), not supported | not supported |

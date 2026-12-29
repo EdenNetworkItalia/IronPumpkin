@@ -1,6 +1,6 @@
 # Tasks
 
-Each task mirrors one GitHub issue of this repository. A task gets its issue number before it starts. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants) and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. The tasks 6.30 and 6.33 get a design note in their issue first.
+Each task mirrors one GitHub issue of this repository. A task gets its issue number before it starts. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants) and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. The task 6.30 gets a design note in its issue first.
 
 Milestone: M5 Modded gameplay parity. Task numbers start with 6, the phase number. A number is only a name: the table "Tasks and lanes" gives the order. No task has the number 6.24.
 
@@ -29,56 +29,56 @@ At most four lanes build at once. The three long chains start first, each in its
 
 A task starts when its start condition is true and a lane is free. "Needs done" means that each task in the column "Needs" is on master. A lane whose next task waits takes the next task of lane 4, or a small task.
 
-The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30 and 6.33 are open. Compare the files of these tasks with the running tasks before the start.
+The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30 are open. Compare the files of these tasks with the running tasks before the start.
 
 | Task | Needs | Shares a file with | Start condition |
 |:--|:--|:--|:--|
-| 6.2 Id table and run-time sync rows | nothing | none | now, first in lane 1 |
-| 6.4 Mod block entity types | 6.2 | 6.7, 6.13, 6.16, 6.25, 6.32, 6.41, 6.44, 6.47, 6.48, 6.49, 6.55, 6.56 | needs done |
-| 6.18 Fluid content kind | 6.2, 6.4, 6.41 | 6.13, 6.34, 6.44 | needs done |
+| 6.2 Id table and run-time sync rows | nothing | 6.61, 6.67, 6.69 | now, first in lane 1 |
+| 6.4 Mod block entity types | 6.2 | 6.7, 6.13, 6.16, 6.25, 6.32, 6.41, 6.44, 6.47, 6.48, 6.49, 6.55, 6.56, 6.60, 6.61, 6.64, 6.65, 6.67, 6.69 | needs done |
+| 6.18 Fluid content kind | 6.2, 6.4, 6.41 | 6.13, 6.34, 6.44, 6.60, 6.61, 6.69 | needs done |
 | 6.19 Mod fluid flow and contact rules | 6.17, 6.18, 6.47 | none | needs done |
-| 6.21 Entities in mod fluids | 6.19, 6.23 | 6.5, 6.6, 6.36, 6.44, 6.48 | needs done |
+| 6.21 Entities in mod fluids | 6.19, 6.23 | 6.5, 6.6, 6.36, 6.44, 6.48, 6.61, 6.62, 6.66 | needs done |
 | 6.38 Boats, items, plants and paths in mod fluids | 6.21 | 6.7, 6.43, 6.48 | needs done, and 6.7 is not in work (both edit `is_water_nearby`) |
-| 6.46 Own fluid states, heights, flow and shapes | 6.18, 6.19 | 6.7, 6.16, 6.49 | needs done |
+| 6.46 Own fluid states, heights, flow and shapes | 6.18, 6.19 | 6.7, 6.16, 6.49, 6.64, 6.65 | needs done |
 | 6.20 Buckets and the link check | 6.19, 6.43 | none | needs done |
 | 6.22 Cauldron content and transfer handlers | 6.20 | none | needs done |
-| 6.41 Data pack tags | nothing | 6.4, 6.6, 6.7, 6.8, 6.16, 6.43, 6.44 | now, first in lane 2 |
+| 6.41 Data pack tags | nothing | 6.4, 6.6, 6.7, 6.8, 6.16, 6.43, 6.44, 6.60, 6.61, 6.62 | now, first in lane 2 |
 | 6.9 Data conditions | 6.3, 6.41 | 6.6, 6.36, 6.37, 6.43, 6.81 | needs done |
 | 6.10 Mod recipe types and the recipe snapshot | 6.2, 6.9 | 6.23 | needs done; the bench can land before |
 | 6.11 Custom ingredients, recipe sync and recipe rows | 6.10, 6.47 | none | needs done |
-| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.32, 6.34, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49, 6.52, 6.55, 6.80, 6.81 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
+| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.32, 6.34, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49, 6.52, 6.55, 6.62, 6.66, 6.67, 6.80, 6.81 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
 | 6.14 Decoder registry use sites | 6.3, 6.9 | 6.6, 6.36 | needs done; the part in `pumpkin-util` needs only 6.3 |
 | 6.37 Enchantment effect registries | 6.3, 6.36 | 6.9 | needs done |
-| 6.25 Feature overlay | nothing | 6.4 | now, first in lane 3 |
+| 6.25 Feature overlay | nothing | 6.4, 6.69 | now, first in lane 3 |
 | 6.26 Runtime JSON reader and differential test | 6.8, 6.9, 6.25 | 6.36, 6.43, 6.45, 6.81 | needs done; the reader and its test need only 6.8 and 6.25 |
-| 6.28 Biome modifiers | 6.3, 6.26 | 6.36, 6.43, 6.44, 6.45, 6.49, 6.81 | needs done |
+| 6.28 Biome modifiers | 6.3, 6.26 | 6.36, 6.43, 6.44, 6.45, 6.49, 6.69, 6.81 | needs done |
 | 6.31 The last world generation design pass | nothing | 6.1 | done, on paper |
-| 6.32 Mod biomes at run time | 6.28, 6.31, 6.41, 6.45 | 6.4, 6.34, 6.36, 6.43, 6.44, 6.49, 6.81 | needs done |
-| 6.55 Mod structures and structure sets | 6.26, 6.32 | 6.4, 6.36, 6.49, 6.51, 6.52, 6.53, 6.54 | needs done |
-| 6.56 Mod structure types, pieces and placements | 6.27, 6.55 | 6.4 | needs done |
+| 6.32 Mod biomes at run time | 6.28, 6.31, 6.41, 6.45 | 6.4, 6.34, 6.36, 6.43, 6.44, 6.49, 6.62, 6.69, 6.81 | needs done |
+| 6.55 Mod structures and structure sets | 6.26, 6.32 | 6.4, 6.36, 6.49, 6.51, 6.52, 6.53, 6.54, 6.69 | needs done |
+| 6.56 Mod structure types, pieces and placements | 6.27, 6.55 | 6.4, 6.69 | needs done |
 | 6.51 Carver lists per biome and mod carver types | 6.3, 6.28, 6.32 | 6.52, 6.53, 6.54, 6.55, 6.58 | needs done |
-| 6.52 Mod dimensions | 6.32 | 6.15, 6.16, 6.36, 6.43, 6.51, 6.55, 6.58, 6.81 | needs done |
+| 6.52 Mod dimensions | 6.32 | 6.15, 6.16, 6.36, 6.43, 6.51, 6.55, 6.58, 6.65, 6.81 | needs done |
 | 6.53 Mod chunk generators and biome sources | 6.3, 6.45, 6.52 | 6.15, 6.51, 6.55 | needs done |
 | 6.54 Noise settings and density functions at run time | 6.3, 6.45, 6.53 | 6.51, 6.55, 6.58 | needs done; the reader and its differential test can start now |
 | 6.57 Mod structure processors and pool elements | 6.27, 6.55 | none | needs done |
-| 6.58 Structure modifiers | 6.28, 6.55 | 6.51, 6.52, 6.54 | needs done |
+| 6.58 Structure modifiers | 6.28, 6.55 | 6.51, 6.52, 6.54, 6.69 | needs done |
 | 6.59 Replaced vanilla features | 6.26 | 6.27 | needs done |
 | 6.27 Mod world generation types | 6.3, 6.26 | 6.59 | needs done |
 | 6.17 Shared flow code | nothing | none | now, first in lane 4 |
 | 6.3 Decoder registries | nothing | 6.6 | now; 6.9 waits for it |
-| 6.47 Fluid resources with components | nothing | 6.4, 6.36, 6.48 | now; 6.19 waits for it |
-| 6.16 Chunk tickets per mod | nothing | 6.4, 6.7, 6.15, 6.41, 6.46, 6.49, 6.52 | now |
-| 6.6 Item abilities | nothing | 6.3, 6.9, 6.14, 6.15, 6.21, 6.36, 6.41, 6.44 | now |
-| 6.7 Special plantables and farmland water | nothing | 6.4, 6.16, 6.34, 6.36, 6.38, 6.41, 6.46, 6.49, 6.80, 6.81 | now, and 6.38 is not in work (both edit `is_water_nearby`) |
+| 6.47 Fluid resources with components | nothing | 6.4, 6.36, 6.48, 6.67 | now; 6.19 waits for it |
+| 6.16 Chunk tickets per mod | nothing | 6.4, 6.7, 6.15, 6.41, 6.46, 6.49, 6.52, 6.64, 6.65 | now |
+| 6.6 Item abilities | nothing | 6.3, 6.9, 6.14, 6.15, 6.21, 6.36, 6.41, 6.44, 6.61, 6.62, 6.64, 6.65, 6.66 | now |
+| 6.7 Special plantables and farmland water | nothing | 6.4, 6.16, 6.34, 6.36, 6.38, 6.41, 6.46, 6.49, 6.64, 6.65, 6.80, 6.81 | now, and 6.38 is not in work (both edit `is_water_nearby`) |
 | 6.5 Mod menu types and data slots | 6.2 | 6.21, 6.36, 6.44, 6.48 | needs done |
-| 6.15 Mod game rules | 6.2 | 6.6, 6.16, 6.36, 6.52, 6.53 | needs done, and 6.36 is not in work (both edit `handle_dyn`) |
-| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.32, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48, 6.52, 6.81 | needs done |
+| 6.15 Mod game rules | 6.2 | 6.6, 6.16, 6.36, 6.52, 6.53, 6.64, 6.65 | needs done, and 6.36 is not in work (both edit `handle_dyn`) |
+| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.32, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48, 6.52, 6.62, 6.81 | needs done |
 | 6.12 `command_argument_type` | 6.2 | none | needs done |
-| 6.44 Block sound sets of mod blocks | nothing | 6.4, 6.5, 6.6, 6.13, 6.18, 6.21, 6.28, 6.32, 6.36, 6.41, 6.43, 6.45, 6.48, 6.49 | now |
-| 6.13 Mod-defined registries | 6.2, 6.3 | 6.4, 6.18, 6.29, 6.44, 6.49 | needs done |
-| 6.48 Custom holder sets | 6.2, 6.41 | 6.4, 6.5, 6.21, 6.36, 6.38, 6.43, 6.44, 6.47 | needs done |
-| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.32, 6.36, 6.44, 6.46, 6.55 | needs done, and 6.80 is not in work (both edit the job site behaviours) |
-| 6.45 Mod datapack registries | 6.9, 6.13 | 6.26, 6.28, 6.36, 6.43, 6.44, 6.81 | needs done |
+| 6.44 Block sound sets of mod blocks | nothing | 6.4, 6.5, 6.6, 6.13, 6.18, 6.21, 6.28, 6.32, 6.36, 6.41, 6.43, 6.45, 6.48, 6.49, 6.60, 6.61, 6.62, 6.66 | now |
+| 6.13 Mod-defined registries | 6.2, 6.3 | 6.4, 6.18, 6.29, 6.44, 6.49, 6.60 | needs done |
+| 6.48 Custom holder sets | 6.2, 6.41 | 6.4, 6.5, 6.21, 6.36, 6.38, 6.43, 6.44, 6.47, 6.62, 6.66, 6.67 | needs done |
+| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.32, 6.36, 6.44, 6.46, 6.55, 6.64, 6.65 | needs done, and 6.80 is not in work (both edit the job site behaviours) |
+| 6.45 Mod datapack registries | 6.9, 6.13 | 6.26, 6.28, 6.36, 6.43, 6.44, 6.62, 6.81 | needs done |
 | 6.29 Extension interface hooks, first group | 6.1, 6.4, 6.44 | 6.13, 6.49 | needs done |
 | 6.30 Extension interface hooks, next groups | 6.29 | open | needs done; one task per group |
 | 6.80 Keep the villager data of an absent mod | nothing | 6.7, 6.36, 6.81 | now, and 6.49 is not in work (both edit the job site behaviours) |
@@ -87,11 +87,22 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.82 Keep the brain memories of an absent mod | nothing | none | now |
 | 6.35 Mod memory types and sensor types | 6.82 | 6.34 | needs done |
 | 6.83 Mod activities | 6.35 | none | needs done |
-| 6.33 Remaining rows | 6.1, 6.2 | open | needs done; the design note can start now; the cauldron rows wait for 6.22 |
+| 6.33 Remaining rows | 6.1 | 6.1, 6.31 | done, on paper |
+| 6.60 Registry aliases | 6.2 | 6.4, 6.13, 6.18, 6.41, 6.44, 6.61, 6.62, 6.67, 6.68, 6.69, 6.70 | needs done |
+| 6.61 Part entities | nothing | 6.2, 6.4, 6.6, 6.18, 6.21, 6.41, 6.44, 6.60, 6.63, 6.66, 6.67, 6.69 | now |
+| 6.62 Death message types and damage effects of mods | nothing | 6.6, 6.21, 6.32, 6.36, 6.41, 6.43, 6.44, 6.45, 6.48, 6.60, 6.66, 6.67, 6.68, 6.70 | now |
+| 6.63 Shear functions for mods | nothing | 6.61, 6.69 | now |
+| 6.64 Chunk ticket level event | nothing | 6.4, 6.6, 6.7, 6.15, 6.16, 6.46, 6.49, 6.50, 6.65 | now, and 6.65 is not in work (both edit the drain of the chunk changes) |
+| 6.65 Chunk data events | nothing | 6.4, 6.6, 6.7, 6.15, 6.16, 6.46, 6.49, 6.50, 6.52, 6.64 | now, and 6.64 is not in work (both edit the drain of the chunk changes) |
+| 6.66 Entity size event | nothing | 6.6, 6.21, 6.36, 6.44, 6.48, 6.61, 6.62 | now |
+| 6.67 Default components of items | nothing | 6.2, 6.4, 6.36, 6.47, 6.48, 6.60, 6.61, 6.62, 6.68, 6.69, 6.70 | now |
+| 6.68 Cauldron interactions | 6.22 | 6.60, 6.62, 6.67, 6.70 | needs done |
+| 6.69 Auxiliary light and emission by position | nothing | 6.2, 6.4, 6.18, 6.25, 6.28, 6.32, 6.55, 6.56, 6.58, 6.60, 6.61, 6.63, 6.67 | now |
+| 6.70 Entity data serializers of mods | 6.2 | 6.60, 6.62, 6.67, 6.68 | needs done |
 | 6.42 Finish the inventory on 26.4.1 | nothing | none | now |
 | 6.1 Apply the scope rule to the inventory | 6.42 | 6.31 | needs done |
 | 6.8 Structure template palette keeps mod block properties (#135) | nothing | 6.41 | done with M4 as #135 |
-| 6.50 Attribute command and the return from the End | nothing | 6.6, 6.7, 6.16 | now |
+| 6.50 Attribute command and the return from the End | nothing | 6.6, 6.7, 6.16, 6.64, 6.65 | now |
 | 6.23 Entity tick bench | nothing | 6.10 | now; 6.21 and 6.36 compare with its baseline |
 | 6.39 Port one mod of the reference modpack | every task except 6.40 | none | needs done |
 | 6.40 Close the change | 6.39 | none | needs done; the M4 change is archived |
@@ -673,14 +684,125 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
   - Verify: requirement "Mod activities" of `neoforge-extension-hooks`.
   - Verify: the brain tests of vanilla mobs pass unchanged.
   - Verify: the row `activity` of the inventory is `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
-- [ ] 6.33 Remaining rows
-  - Needs: 6.1, 6.2.
-  - Files: named by the design note.
-  - Rows with demand that no other task names: `IRegistryExtension` (31 mods), the `entity` package with `PartEntity` (20), `common.damagesource` (18), `DeferredRegister#addAlias` (11), `IShearable` (11), `ChunkTicketLevelUpdatedEvent` (3), `RegisterRpcSchemaEvent` and `AlterGroundEvent`.
-  - Write a design note first, then one task per row. The note needs no other task. The three cauldron rows wait for 6.22, which edits `cauldron.rs`.
-  - Make each row `supported` with a test or `not supported` with the reason.
-  - Verify: requirement "Remaining rows" of `neoforge-extension-hooks`.
-  - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` passes, and no `M5 engine extension:` row stays `planned`, except the rows that an open task of this change names.
+- [x] 6.33 Remaining rows
+  - Needs: 6.1.
+  - Files: `docs/neoforge-inventory/inventory.md`, `docs/neoforge-inventory/mapping-table.md`, `openspec/changes/modded-gameplay-parity/design.md` (the section "The remaining rows"), `specs/neoforge-extension-hooks/spec.md` of this change.
+  - Decide each row of the section on paper, and write one task per row or per group of rows with one mechanism: 6.60 to 6.70.
+  - Close the five rows without demand in the inventory.
+  - Verify: requirement "Remaining rows without demand" of `neoforge-extension-hooks`.
+  - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` passes, and an open task of this change names each `M5 engine extension:` row that stays `planned`.
+
+### The remaining rows
+
+The section "The remaining rows" of design.md gives the decision, the signatures, the fire sites and the saved data of each task here. Each task sets its rows in `docs/neoforge-inventory/` to `supported`, with the name of its test, as requirement "Remaining rows" of `neoforge-extension-hooks` says. A free lane takes them in the order of the demand.
+
+- [ ] 6.60 Registry aliases
+  - Size: M.
+  - Needs: 6.2.
+  - Files: `data/aliases.rs` (new), `data/dynamic.rs` (`block_by_name`, `item_by_name`, `entity_type_by_name`, `RegistryError`), `data/dynamic_registries.rs` (the four `*_by_name` functions), `data/dynamic_ids.rs` (the lookup by name), `core/content/mod.rs` (`Manifest`, `manifest_of`, `register_placeholders`, `check_frozen_covers`), `core/net/java/configuration_tasks.rs`, `mods/registry.rs`, `mods/lib.rs`, `crates/ironpumpkin-test-mod/tests/neoforge_registry_sync.rs`, `crates/pumpkin-core/tests/registry_sync_payloads.rs`.
+  - Add `ModInit::add_alias`, `Registry::resolve` and the errors `AliasConflict` and `AliasLoop`, with the rules of `BaseMappedRegistry.addAlias`.
+  - Resolve after a miss in the cold lookup functions only. Leave `Registry::contains` as it is, and let `Registry::id_of` resolve.
+  - Send the aliases of each synced registry to a `Real` connection. The two tests that expect an empty alias list change to a test with an alias.
+  - Keep the entry and the alias of an old name in the content manifest. Register no placeholder for a name that resolves.
+  - Verify: requirements "Registry aliases" and "Aliases in a save" of `neoforge-extension-hooks`.
+  - Verify: a test that removes the mod, saves, and adds the mod again, for a block, an item in a chest and an entity.
+- [ ] 6.61 Part entities
+  - Size: M.
+  - Needs: nothing.
+  - Files: `data/dynamic.rs` (`EntityTypeDefinition`), `core/entity/part.rs` (new), `core/entity/mod.rs`, `core/entity/type.rs` (`entity_id_count`), `core/world/entities/entity_index.rs`, `core/world/entities/query.rs`, `core/content/mod.rs`, `mods/content.rs`, `core/net/java/play/interact.rs` (the spectator camera).
+  - Add `parts` to the entity type registration, and reserve the ids of the parts with the id of the parent.
+  - Add `EntityBase::collect_parts`, whose default calls `Mob::collect_sub_entities`, and call it for each entity in `Index::rebuild`.
+  - Add `Entity::new_part`, `Entity::parent`, `Entity::is_part` and `World::get_parts_at_box`. Leave the code of the dragon as upstream has it.
+  - Give the camera the parent of a part.
+  - Verify: requirement "Part entities" of `neoforge-extension-hooks`.
+  - Verify: the test `dragon_tail_outside_parent_box_tracks_parent_lifetime` passes unchanged.
+  - Verify: the performance guardrail, with the entity tick bench when 6.23 is done.
+- [ ] 6.62 Death message types and damage effects of mods
+  - Size: M.
+  - Needs: nothing.
+  - Files: `data/damage_extensions.rs` (new), `core/data/datapack/damage_type_loader.rs`, `core/entity/combat.rs`, `core/entity/living.rs` (`get_death_message`), `core/net/java/configuration_payloads.rs`, `core/net/java/login/known_packs.rs`, `mods/damage.rs` (new), `mods/lib.rs`.
+  - Add `ModInit::register_death_message_type` and `ModInit::register_damage_effects`.
+  - Read both names in the damage type loader, and log a file that does not decode through `load_error.rs`.
+  - Copy the two combat entries under the lock of the tracker, and call the provider after it is released.
+  - Fill the extension data of the two enums, in the order mod id, then constant name.
+  - Replace a mod effect by `hurt` and leave out a mod message type in the registry data of a `Display` connection.
+  - Verify: requirements "Death message types and damage effects" and "Extended damage enums on the wire" of `neoforge-extension-hooks`.
+  - Verify: a byte test of the payload against the stream codec of `ExtensibleEnumDataPayload`.
+- [ ] 6.63 Shear functions for mods
+  - Size: M.
+  - Needs: nothing.
+  - Files: `mods/shearing.rs` (new), `mods/content.rs` (`BlockBuilder`), `core/block/shearable.rs` (new), `core/entity/shearable.rs`, `core/entity/passive/sheep.rs`, `core/entity/passive/mooshroom.rs`, `core/entity/mob/skeleton/bogged.rs`, `core/entity/mob/sulfur_cube.rs`, `core/world/ironpumpkin.rs` (`capture_item_drops`).
+  - Add the trait `ShearableBlock`, its registration and the functions of `mods/shearing.rs`.
+  - Change the block with `set_block_state_if` before the drops exist.
+  - Let the four mobs that call `World::spawn_entity` for their drops spawn through a captured function. Keep the position and the motion.
+  - Open `capture_item_drops` for mods. It is the counterpart of `IEntityExtension#captureDrops`.
+  - Leave the check of the shears item to 6.6.
+  - Verify: requirement "Shear functions" of `neoforge-extension-hooks`.
+  - Verify: a test for each vanilla `Shearable` that counts the drops in the result and in the world.
+  - Verify: a test with two threads that shear one block and one sheep.
+- [ ] 6.64 Chunk ticket level event
+  - Size: S.
+  - Needs: nothing.
+  - Files: `core/plugin/api/events/level/chunk_ticket_level_updated.rs` (new), `core/plugin/level_events.rs`, `core/world/mod.rs` (the drain of the level changes).
+  - Keep the list of `take_level_changes` when a handler listens. Fire after all guards of the tick step drop, before `chunk_changes`.
+  - Give the event the vanilla levels, with 45 for a chunk without a ticket. Check 45 against `ChunkLevel.MAX_LEVEL + 1` of the vanilla source.
+  - Verify: requirement "Chunk ticket level event" of `neoforge-extension-hooks`.
+- [ ] 6.65 Chunk data events
+  - Size: M.
+  - Needs: nothing.
+  - Files: `core/plugin/api/events/world/chunk_data.rs` (new), `core/plugin/level_events.rs` (`chunk_changes`), `core/world/mod.rs` (the drain of the chunk changes), `core/world/snapshot.rs` (`Saves::write` and its queue), `world/level.rs` (`LoadedChunkChange`), `world/level/saves.rs` (a reader of the copies), `world/chunk_system/schedule.rs` (`receive_chunk`), `world/chunk_system/worker_logic.rs` (`process_loaded_chunk`).
+  - Add `LoadedChunkChange::Read` and push it before `Loaded`, only while a handler listens. A chunk that runs its light pass again pushes it when the pass publishes the chunk.
+  - Fire the load event in the world tick, before `ChunkLoad` of the same chunk.
+  - Add the gate to each entry of the save queue. Fire the save event in the task of the entry, before it takes the lock `writer`. Open the gate also after a panic.
+  - Verify: requirements "Chunk data load event" and "Chunk data save event" of `neoforge-extension-hooks`.
+  - Verify: a test with two saves in a row and a slow handler of the first one. The files hold the second state.
+  - Verify: the tests of `world/tests/ride_save_tests/` in `pumpkin-core` pass unchanged.
+- [ ] 6.66 Entity size event
+  - Size: S.
+  - Needs: nothing.
+  - Files: `core/plugin/api/events/entity/entity_size.rs` (new), `core/plugin/entity_events.rs`, `core/entity/mod.rs` (`from_uuid_with_id`, `refresh_dimensions_into`). A caller of the refresh in `core/entity/living.rs`, `core/entity/mob/shulker.rs`, `core/entity/ageable.rs` or `core/entity/area_effect_cloud.rs` changes only when it holds a lock.
+  - Fire the event in the constructor and before the swap of the dimensions.
+  - Check each caller of the refresh for a held lock, and list the result in the issue.
+  - Verify: requirement "Entity size event" of `neoforge-extension-hooks`.
+  - Verify: the performance guardrail.
+- [ ] 6.67 Default components of items
+  - Size: M.
+  - Needs: nothing.
+  - Files: `data/default_components.rs` (new), `data/item_stack/mod.rs`, `data/item_stack/ironpumpkin.rs`, `data/item_stack/unread.rs`, `data/data_component_impl/hash_ops.rs`, `crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs`, `crates/pumpkin-protocol/src/codec/data_component.rs`, `core/entity/decoration/cushion.rs`, `core/entity/passive/animal.rs`, `core/entity/passive/villager/data.rs`, `core/world/loot/predicates.rs`, `core/net/java/play/set_creative_slot.rs`, `core/content/mod.rs`, `mods/default_components.rs` (new), `mods/lib.rs`, and the tests that read `custom_components`.
+  - Add `Item::default_components()` with the frozen table, and move each reader of `Item.components` to it.
+  - Make an entry of `custom_components` a value or a removal. Read and write the removal in NBT and on the network.
+  - Add the hook `modify_default_components` and run it once after the content freeze.
+  - Give `client_form` the connection mode, and add the changed defaults for a `Display` connection in each encoder and in `HashedStack::matches`.
+  - Verify: requirements "Changed default components" and "Changed defaults on a Display connection" of `neoforge-extension-hooks`.
+  - Verify: a click test on a `Display` connection with a changed item. The server sends no correction.
+  - Verify: the performance guardrail.
+- [ ] 6.68 Cauldron interactions
+  - Size: M.
+  - Needs: 6.22.
+  - Files: `core/block/cauldron_interactions.rs` (new), `core/block/blocks/cauldron.rs` (the top of `use_with_item`, `change_cauldron`), `mods/fluids/cauldron.rs`, `mods/lib.rs`.
+  - Add the hook `register_cauldron_interactions`, with the dispatchers of all mods first and the interactions second.
+  - Look up the vanilla tags, the mod tags, the mod items and then the vanilla chain.
+  - Change the cauldron with `CauldronUse::change` before an item moves.
+  - Verify: requirement "Cauldron interactions" of `neoforge-extension-hooks`.
+  - Verify: a test with two players that use one cauldron at once. One of them gets the item.
+- [ ] 6.69 Auxiliary light and emission by position
+  - Size: L.
+  - Needs: nothing.
+  - Files: `data/dynamic_light.rs` (new), `world/chunk/aux_light.rs` (new), `world/chunk/mod.rs`, `world/chunk/format/mod.rs`, `world/chunk/palette.rs` (`max_luminance`), `world/lighting/provider.rs`, `world/lighting/section_flags.rs`, `world/lighting/runtime/mod.rs`, `world/lighting/runtime/block.rs`, `world/lighting/engine/mod.rs`, `world/lighting/engine/block.rs`, `world/generation/proto_chunk.rs`, `core/world/light.rs` (new), `core/world/spawner/natural_spawner.rs`, `core/net/chunk_sender.rs`, `crates/pumpkin-protocol/src/java/neoforge/auxiliary_light.rs` (new), `core/content/mod.rs`, `mods/content.rs`.
+  - Record the `cargo bench -p pumpkin-world` baseline before the first edit.
+  - Add the light map of a chunk, its save form and the four functions of `World`.
+  - Evaluate the emission of each dynamic state at the freeze, and read the table through `emission_at` at each site that design.md names.
+  - Send the payload in one bundle with the chunk packet to a `Real` connection.
+  - Verify: requirements "Auxiliary light", "Auxiliary light in a save" and "Auxiliary light payload" of `neoforge-extension-hooks`.
+  - Verify: a byte test of the payload against the stream codec of `AuxiliaryLightDataPayload`.
+  - Verify: the performance guardrail.
+- [ ] 6.70 Entity data serializers of mods
+  - Size: S.
+  - Needs: 6.2.
+  - Files: `data/dynamic_ids.rs` (the row `neoforge:entity_data_serializers`), `crates/pumpkin-protocol/src/java/client/play/entity_metadata.rs`, `mods/entity_data.rs` (new), `mods/lib.rs`.
+  - Add `ModInit::register_entity_data_serializer`, and give the names to the row of 6.2.
+  - Leave out an entry with an id of 256 or more for a `Display` connection.
+  - Verify: requirement "Entity data serializers" of `neoforge-extension-hooks`.
 
 ### Small tasks between the lanes
 
