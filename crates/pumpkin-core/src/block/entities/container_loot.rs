@@ -18,6 +18,7 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+use crate::plugin::guest_call;
 use crate::world::World;
 use crate::world::loot::{
     LootContextParameters, RollRandom, generate_loot_from_handle_with_rng, place_items_in_slots,
@@ -232,6 +233,17 @@ impl ContainerLoot {
     ///
     /// A table that no data pack has stays pending: it gives its loot when the pack returns.
     pub fn unpack<const N: usize>(
+        &self,
+        entity: &dyn BlockEntity,
+        items: &RwLock<[ItemStack; N]>,
+        access: LootAccess<'_>,
+    ) -> bool {
+        // An import of a Wasm plugin reaches a roll through many calls. A Wasm handler of its
+        // events would wait for the store that the import holds.
+        guest_call::native_handlers_only(|| self.unpack_in_place(entity, items, access))
+    }
+
+    fn unpack_in_place<const N: usize>(
         &self,
         entity: &dyn BlockEntity,
         items: &RwLock<[ItemStack; N]>,

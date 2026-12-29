@@ -1,6 +1,7 @@
 use super::BlockEntity;
 use super::container_loot::log_unknown_table;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+use crate::plugin::guest_call;
 use crate::world::World;
 use crate::world::loot::{
     LootContextParameters, RollRandom, generate_loot_from_handle_with_rng, place_items_in_slots,
@@ -311,6 +312,11 @@ impl DecoratedPotBlockEntity {
     }
 
     fn unpack_loot_table_in(&self, world: &Arc<World>, removal: bool) -> bool {
+        // As `ContainerLoot::unpack`: no Wasm handler runs inside an import.
+        guest_call::native_handlers_only(|| self.roll_table(world, removal))
+    }
+
+    fn roll_table(&self, world: &Arc<World>, removal: bool) -> bool {
         let Some(key) = self.loot_table_key() else {
             return false;
         };
