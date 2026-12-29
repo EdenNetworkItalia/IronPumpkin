@@ -64,9 +64,14 @@ impl SavedName {
     /// The name of an item.
     #[must_use]
     pub fn of_item(stack: &ItemStack) -> Option<Self> {
-        let name = stack.get_data_component::<CustomNameImpl>()?.name.clone();
-        let saved = stack.saved_component(DataComponent::CustomName);
-        Some(Self::with_saved(name, saved.map(Cow::into_owned)))
+        let saved = stack
+            .saved_component(DataComponent::CustomName)
+            .map(Cow::into_owned);
+        match stack.get_data_component::<CustomNameImpl>() {
+            Some(value) => Some(Self::with_saved(value.name.clone(), saved)),
+            // A name that is no text at all stays on the stack as it is.
+            None => saved.map(|saved| Self::with_saved(TextComponent::empty(), Some(saved))),
+        }
     }
 
     pub fn put_on(self, stack: &mut ItemStack) {

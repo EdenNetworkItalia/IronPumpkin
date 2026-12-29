@@ -301,3 +301,45 @@ fn a_block_entity_sends_no_undecodable_name() {
         );
     }
 }
+
+#[test]
+fn a_name_that_is_no_text_goes_from_the_item_to_the_block() {
+    let pos = BlockPos::new(1, 64, 2);
+    let name = NbtTag::Int(5);
+    let mut stack = ItemStack::new(1, &Item::STONE);
+    load::<ChestBlockEntity>(&holder_nbt("CustomName", &name), pos)
+        .collect_loot_components(&mut stack, None);
+    assert_eq!(item_name_tag(&stack), Some(name.clone()));
+    for (holder, field, load) in HOLDERS {
+        let placed = load(&NbtCompound::new(), pos);
+        placed.apply_item_components(&reload(&stack));
+        assert_eq!(
+            saved_name(placed.as_ref(), field),
+            Some(name.clone()),
+            "{holder}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_is_no_text_goes_from_the_item_to_an_entity() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let mut record = NbtCompound::new();
+    record.put_string("id", "minecraft:armor_stand".to_string());
+    record.put_int("count", 1);
+    record.put_compound(
+        "components",
+        holder_nbt("minecraft:custom_name", &NbtTag::Int(5)),
+    );
+    let item = ItemStack::read_item_stack(&record).unwrap();
+    let stand = ArmorStandEntity::new(Entity::new(
+        world,
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::ARMOR_STAND,
+    ));
+    crate::item::items::spawn_egg::apply_entity_variant(&item, &stand, None);
+    let mut saved = NbtCompound::new();
+    stand.get_entity().write_nbt(&mut saved);
+    assert_eq!(saved.get("CustomName"), Some(&NbtTag::Int(5)));
+}
