@@ -2408,7 +2408,12 @@ mod tests {
                     brain
                         .get(types::NEAREST_VISIBLE_WANTED_ITEM)
                         .map(|item| item.get_entity().entity_id),
-                    brain.has_memory_value(types::WALK_TARGET.id()),
+                    // A random stroll sets a walk target too.
+                    brain.get(types::WALK_TARGET).is_some_and(|walk| {
+                        walk.target().tracked_entity().is_some_and(|target| {
+                            target.get_entity().entity_id == gold_ingot.get_entity().entity_id
+                        })
+                    }),
                 )
             })
         };
