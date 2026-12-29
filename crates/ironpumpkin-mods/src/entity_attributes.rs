@@ -150,8 +150,9 @@ pub fn modifiers(entity: &LivingEntity, attribute: &Attributes) -> Vec<Attribute
         .map_or_else(Vec::new, |instance| instance.modifiers.clone())
 }
 
-/// Adds the modifier to the attribute on the entity, replacing a modifier with the same id. The
-/// save of the entity has it, and a player loses it at a death.
+/// Adds the modifier to the attribute on the entity, replacing a modifier with the same id.
+///
+/// The save of the entity has it, and a player loses it at a death.
 /// `NeoForge`: `AttributeInstance#addOrReplacePermanentModifier`.
 pub fn add_modifier(entity: &LivingEntity, attribute: &Attributes, modifier: AttributeModifier) {
     entity.update_attribute(attribute, |instance| {
