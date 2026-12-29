@@ -181,19 +181,18 @@ impl CommandExecutor for BaseResetExecutor {
 
         let attribute = AttributeArgumentType::get(context, ARG_ATTRIBUTE)?;
 
-        let has_attr = living
-            .attributes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&attribute.id);
-        if !has_attr {
+        if living.lacks_attribute(&attribute) {
             return Err(NO_ATTRIBUTE_ERROR.create_without_context(
                 target.get_name(),
                 TextComponent::translate(attribute_translation_key(&attribute), []),
             ));
         }
 
-        let default_val = attribute.default_value;
+        // Vanilla `AttributeMap#resetBaseValue`: the base value of the entity type.
+        let default_val = crate::content::attributes::default_attributes(living.entity.entity_type)
+            .iter()
+            .find(|(a, _)| a.id == attribute.id)
+            .map_or(attribute.default_value, |(_, base)| *base);
         living.set_attribute_base(&attribute, default_val);
         crate::entity::attributes::send_attribute_updates_for_living(
             living,
@@ -498,4 +497,63 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             ),
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::{attributes::Attributes, dimension::Dimension, entity::EntityType};
+    use pumpkin_util::{math::vector2::Vector2, math::vector3::Vector3, text::TextComponent};
+
+    use crate::command::{CommandSender, context::command_source::CommandSource};
+    use crate::entity::r#type::from_type;
+    use crate::test_support::TestServer;
+
+    /// Vanilla `AttributeMap#resetBaseValue` takes the base value of the supplier of the type.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_reset_gives_the_base_value_of_the_entity_type() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let uuid = uuid::Uuid::new_v4();
+        let zombie = from_type(
+            &EntityType::ZOMBIE,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            uuid,
+        );
+        assert!(world.spawn_entity(zombie.clone()));
+        let living = zombie.get_living_entity().unwrap();
+        let source = CommandSource::new(
+            CommandSender::Console,
+            world.clone(),
+            None,
+            Vector3::default(),
+            Vector2::default(),
+            "Test".to_string(),
+            TextComponent::text("Test"),
+            Arc::clone(&server),
+        )
+        .with_silent();
+        let run = |command: String| {
+            server
+                .command_dispatcher
+                .load()
+                .execute_input(&command, &source)
+                .map_err(|err| err.message.get_text())
+        };
+
+        let base = living.get_attribute_base(&Attributes::MOVEMENT_SPEED);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 0.5);
+        run(format!(
+            "attribute {uuid} minecraft:movement_speed base reset"
+        ))
+        .unwrap();
+        assert_eq!(living.get_attribute_base(&Attributes::MOVEMENT_SPEED), base);
+
+        run(format!(
+            "attribute {uuid} minecraft:flying_speed base reset"
+        ))
+        .unwrap_err();
+    }
 }
