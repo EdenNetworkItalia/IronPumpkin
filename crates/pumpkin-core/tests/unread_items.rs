@@ -288,7 +288,7 @@ fn a_player_keeps_unreadable_equipment() {
     let _serial = start();
     let player = support::player("unread_wearer");
     // No id and no component: no stack.
-    let unreadable = parse(r#"{count:3}"#);
+    let unreadable = parse("{count:3}");
     let tail = parse(&format!("{{{BACKPACK}}}"));
     let mut equipment = NbtCompound::new();
     equipment.put_compound("head", unreadable.clone());
