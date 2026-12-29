@@ -10,12 +10,15 @@ use pumpkin_protocol::java::client::play::CEntityVelocity;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::signum;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_world::block::BlockStateCodec;
+use pumpkin_world::block::state_nbt::{
+    block_state_from_nbt, block_state_to_nbt, unregistered_block_name,
+};
 use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::owner::ProjectileOwner;
 use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_self};
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
+use crate::entity::unread::KeptBlockState;
 use crate::entity::{Entity, EntityBase, MoverType};
 use crate::server::Server;
 
@@ -36,6 +39,7 @@ pub struct ArrowFlight {
     pub shake_time: AtomicU8,
     /// The block the arrow is stuck in, it falls once that block changes.
     pub last_state: AtomicCell<Option<BlockStateId>>,
+    saved_block: KeptBlockState,
     /// Entities a piercing arrow already went through.
     pub pierced: Mutex<Vec<i32>>,
     /// Snapshots of pierced entities that died from a hit on this arrow's flight.
@@ -57,6 +61,7 @@ impl ArrowFlight {
             life: AtomicU32::new(0),
             shake_time: AtomicU8::new(0),
             last_state: AtomicCell::new(None),
+            saved_block: KeptBlockState::new(),
             pierced: Mutex::new(Vec::new()),
             pierced_and_killed: Mutex::new(Vec::new()),
         }
@@ -89,23 +94,26 @@ impl ArrowFlight {
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("life", self.life.load(Ordering::Relaxed) as i16);
         if let Some(state) = self.last_state.load() {
-            nbt.put_compound("inBlockState", BlockStateCodec::state_to_nbt(state));
+            nbt.put_compound("inBlockState", block_state_to_nbt(state));
         }
+        self.saved_block.write_over(nbt, "inBlockState");
         nbt.put_byte("shake", self.shake_time.load(Ordering::Relaxed) as i8);
         nbt.put_bool("inGround", self.is_in_ground());
     }
 
     /// Reads the shared flight fields from `nbt` and returns `inGround` so callers
     /// can update synced metadata through their `set_in_ground` implementation.
-    pub fn read_nbt(&self, nbt: &NbtCompound) -> bool {
+    pub fn read_nbt(&self, entity: &Entity, nbt: &NbtCompound) -> bool {
         self.life.store(
             nbt.get_numeric_short("life").unwrap_or(0).max(0) as u32,
             Ordering::Relaxed,
         );
         self.last_state.store(
-            nbt.get_compound("inBlockState")
-                .and_then(BlockStateCodec::state_from_nbt),
+            nbt.get("inBlockState")
+                .filter(|tag| unregistered_block_name(tag).is_none())
+                .and_then(block_state_from_nbt),
         );
+        self.saved_block.keep(entity, nbt, "inBlockState");
         self.shake_time.store(
             nbt.get_numeric_byte("shake").unwrap_or(0) as u8,
             Ordering::Relaxed,
@@ -324,6 +332,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
                 let state = world.get_block_state(&block_hit.block_pos);
                 if !state.is_air() {
                     arrow.flight().last_state.store(Some(state.id));
+                    arrow.flight().saved_block.forget();
                 }
                 hit_target_or_deflect_self(caller, hit, server);
                 entity.velocity_dirty.store(true, Ordering::Relaxed);

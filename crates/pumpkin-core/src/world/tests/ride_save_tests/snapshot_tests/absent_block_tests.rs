@@ -239,6 +239,8 @@ async fn an_entity_keeps_the_unknown_property_of_a_known_block() -> TestResult {
         ("minecraft:enderman", "carriedBlockState"),
         ("minecraft:minecart", "DisplayState"),
         ("minecraft:tnt", "block_state"),
+        ("minecraft:arrow", "inBlockState"),
+        ("minecraft:trident", "inBlockState"),
     ] {
         let entity = load(&world, &record(kind, key, log.clone()).0)?;
         assert_eq!(saved(&entity).get(key), Some(&log), "{kind}");
@@ -254,6 +256,18 @@ async fn an_entity_keeps_the_unknown_property_of_a_known_block() -> TestResult {
             display.set_block_state(i32::from(stone.as_u16()));
             assert_eq!(saved(&entity).get(key), Some(&stone_tag), "{kind}");
         }
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arrow_keeps_the_block_of_an_absent_mod() -> TestResult {
+    const KEY: &str = "inBlockState";
+    let (_folder, server, world) = started(&[HERE]).await?;
+    for kind in ["minecraft:arrow", "minecraft:trident"] {
+        let entity = load(&world, &record(kind, KEY, lamp()).0)?;
+        assert_eq!(saved(&entity).get(KEY), Some(&lamp()), "{kind}");
     }
     server.shutdown().await;
     Ok(())
