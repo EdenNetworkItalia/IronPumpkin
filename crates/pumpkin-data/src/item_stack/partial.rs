@@ -16,7 +16,6 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 
 use super::ItemStack;
-use crate::entity_type::EntityType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -258,6 +257,12 @@ pub fn text(tag: &NbtTag) -> Option<TextComponent> {
     Some(text)
 }
 
+/// The saved text `tag` as a client decodes it, when that differs from `tag`.
+#[must_use]
+pub fn text_for_client(tag: &NbtTag) -> Option<NbtTag> {
+    TextComponent::without_bad_style(tag, &is_known_event)
+}
+
 /// The most items inside each other, through the hover events of texts in the data of a holder, that
 /// a client gets. The check of each one reads all that is in it again.
 const MAX_HOVER_ITEMS: u32 = 4;
@@ -275,7 +280,7 @@ fn is_known_event(event: &NbtCompound) -> bool {
         }
         Some("show_entity") => event
             .get_string("id")
-            .is_some_and(|id| EntityType::from_name(id).is_some()),
+            .is_some_and(crate::data_component_impl::is_known_entity),
         Some("show_dialog") => event
             .get_string("dialog")
             .is_none_or(crate::dialogs::is_known),

@@ -2,8 +2,8 @@ use super::BlockEntity;
 use crate::saved_name::SavedName;
 use crate::world::World;
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{BannerPatternsImpl, DataComponentImpl, read_data};
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::data_component_impl::{BannerPatternsImpl, DataComponentImpl, get, read_data};
+use pumpkin_data::item_stack::{ItemStack, read_saved_component};
 use pumpkin_data::{Block, BlockStateId, dye_color::DyeColor, tag};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 struct BannerData {
     custom_name: Option<SavedName>,
     patterns: BannerPatternsImpl,
+    /// The saved `patterns`, when they do not load in full.
+    saved_patterns: Option<NbtTag>,
     components: Vec<Box<dyn DataComponentImpl>>,
 }
 
@@ -57,11 +59,27 @@ impl BannerBlockEntity {
             }
             stack.set_data_component_dyn(id, component.clone_dyn());
         }
-        stack.set_data_component(data.patterns.clone());
+        match &data.saved_patterns {
+            Some(saved) => stack.set_saved_component(DataComponent::BannerPatterns, saved),
+            None => stack.set_data_component(data.patterns.clone()),
+        }
         if let Some(name) = &data.custom_name {
             name.clone().put_on(stack);
         }
     }
+}
+
+/// The layers of saved `patterns`, and the tag when they do not load in full.
+fn read_patterns(tag: &NbtTag) -> (BannerPatternsImpl, Option<NbtTag>) {
+    read_saved_component("banner", DataComponent::BannerPatterns, tag).map_or_else(
+        || (BannerPatternsImpl::EMPTY, Some(tag.clone())),
+        |value| {
+            (
+                get::<BannerPatternsImpl>(value.as_ref()).clone(),
+                value.saved_form().map(std::borrow::Cow::into_owned),
+            )
+        },
+    )
 }
 
 impl BlockEntity for BannerBlockEntity {
@@ -74,14 +92,15 @@ impl BlockEntity for BannerBlockEntity {
     }
 
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
+        let (patterns, saved_patterns) = nbt
+            .get("patterns")
+            .map_or_else(Default::default, read_patterns);
         let data = BannerData {
             custom_name: nbt
                 .get("CustomName")
                 .map(|tag| SavedName::read("banner", tag)),
-            patterns: nbt
-                .get("patterns")
-                .and_then(BannerPatternsImpl::read_data)
-                .unwrap_or_default(),
+            patterns,
+            saved_patterns,
             components: nbt
                 .get_compound("components")
                 .into_iter()
@@ -114,7 +133,9 @@ impl BlockEntity for BannerBlockEntity {
         if let Some(name) = &data.custom_name {
             nbt.put("CustomName", name.write());
         }
-        if !data.patterns.layers.is_empty() {
+        if let Some(saved) = &data.saved_patterns {
+            nbt.put("patterns", saved.clone());
+        } else if !data.patterns.layers.is_empty() {
             nbt.put("patterns", data.patterns.write_data());
         }
         let mut components = NbtCompound::new();
@@ -127,6 +148,18 @@ impl BlockEntity for BannerBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         self.write_nbt(&mut nbt);
+        let data = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(name) = &data.custom_name {
+            nbt.put("CustomName", name.client_tag());
+        }
+        // A client gets only the layers that load.
+        nbt.child_tags.remove("patterns");
+        if !data.patterns.layers.is_empty() {
+            nbt.put("patterns", data.patterns.write_data());
+        }
         Some(nbt)
     }
 
@@ -204,6 +237,9 @@ impl BlockEntity for BannerBlockEntity {
                 .get_data_component::<BannerPatternsImpl>()
                 .cloned()
                 .unwrap_or_default(),
+            saved_patterns: stack
+                .saved_component(DataComponent::BannerPatterns)
+                .map(std::borrow::Cow::into_owned),
             components,
         };
     }
@@ -411,5 +447,37 @@ mod tests {
         );
         let first = pat_list[0].extract_compound().expect("compound");
         assert_eq!(first.get_string("Pattern"), Some("ts"));
+    }
+
+    /// The pattern of an absent data pack stays in the save and on the item, and no client gets it.
+    #[test]
+    fn a_banner_keeps_the_pattern_of_an_absent_pack() {
+        let pos = BlockPos::new(1, 64, 2);
+        let patterns = pumpkin_nbt::snbt::parse_snbt(concat!(
+            r#"[{pattern:"minecraft:creeper",color:"lime"},"#,
+            r#"{pattern:"gone:cat",color:"red"}]"#,
+        ))
+        .unwrap();
+        let mut nbt = NbtCompound::new();
+        nbt.put("patterns", patterns.clone());
+        let banner = BannerBlockEntity::from_nbt(&nbt, pos);
+        let saved = |banner: &BannerBlockEntity| {
+            let mut saved = NbtCompound::new();
+            banner.write_nbt(&mut saved);
+            saved.get("patterns").cloned()
+        };
+        assert_eq!(saved(&banner), Some(patterns.clone()));
+        let sent = banner.chunk_data_nbt().unwrap();
+        let sent = sent.get_list("patterns").unwrap();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+
+        let mut drop = ItemStack::new(1, &Item::WHITE_BANNER);
+        banner.collect_loot_components(&mut drop, None);
+        let record = drop.to_nbt().unwrap();
+        let components = record.get_compound("components").unwrap();
+        assert_eq!(components.get("minecraft:banner_patterns"), Some(&patterns));
+        let placed = BannerBlockEntity::from_nbt(&NbtCompound::new(), pos);
+        placed.apply_item_components(&ItemStack::read_item_stack(&record).unwrap());
+        assert_eq!(saved(&placed), Some(patterns));
     }
 }

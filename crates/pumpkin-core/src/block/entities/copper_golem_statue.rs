@@ -1,4 +1,4 @@
-use crate::saved_name::SavedName;
+use crate::saved_name::{SavedName, read_saved_text};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
@@ -32,7 +32,7 @@ impl BlockEntity for CopperGolemStatueBlockEntity {
         let (custom_name, kept_custom_name) = nbt
             .get_compound(COMPONENTS)
             .and_then(|components| components.get(CUSTOM_NAME_COMPONENT))
-            .map(TextComponent::from_saved_nbt)
+            .map(|tag| read_saved_text("copper golem statue", tag))
             .unzip();
         // Earlier Pumpkin saves kept the name as plain text under `custom_name`.
         let custom_name = custom_name.or_else(|| {

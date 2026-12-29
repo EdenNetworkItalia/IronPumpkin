@@ -370,11 +370,26 @@ impl ItemStack {
         put_patch_entry(self.item, &mut self.patch, id, Some(component));
     }
 
-    /// The saved form of the component `id`, when it did not load in full.
+    /// The saved form of the component `id`, when it did not load in full or at all.
     #[must_use]
     pub fn saved_component(&self, id: DataComponent) -> Option<Cow<'_, NbtTag>> {
-        let (_, value) = self.patch.iter().find(|(entry, _)| *entry == id)?;
-        value.as_deref()?.saved_form()
+        match self.patch.iter().find(|(entry, _)| *entry == id) {
+            Some((_, value)) => value.as_deref()?.saved_form(),
+            None => self.unread_component(id).map(Cow::Borrowed),
+        }
+    }
+
+    /// The saved component `id` that does not load.
+    fn unread_component(&self, id: DataComponent) -> Option<&NbtTag> {
+        // The store of an unknown item holds its whole record.
+        if self.is_unknown() {
+            return None;
+        }
+        let name = id.to_name();
+        self.unread.get(name).or_else(|| {
+            self.unread
+                .get(name.strip_prefix("minecraft:").unwrap_or(name))
+        })
     }
 
     /// Sets the component `id` from its saved form. The stack keeps the form when it does not load

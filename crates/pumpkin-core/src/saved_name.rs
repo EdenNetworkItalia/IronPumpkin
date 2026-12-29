@@ -48,21 +48,30 @@ impl SavedName {
         )
     }
 
+    /// The tag that goes to a client: the form that it decodes.
+    #[must_use]
+    pub fn client_tag(&self) -> NbtTag {
+        self.name
+            .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4)
+    }
+
     /// The tag that a holder saves.
     #[must_use]
     pub fn write(&self) -> NbtTag {
-        self.saved.clone().unwrap_or_else(|| {
-            self.name
-                .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4)
-        })
+        self.saved.clone().unwrap_or_else(|| self.client_tag())
     }
 
     /// The name of an item.
     #[must_use]
     pub fn of_item(stack: &ItemStack) -> Option<Self> {
-        let name = stack.get_data_component::<CustomNameImpl>()?.name.clone();
-        let saved = stack.saved_component(DataComponent::CustomName);
-        Some(Self::with_saved(name, saved.map(Cow::into_owned)))
+        let saved = stack
+            .saved_component(DataComponent::CustomName)
+            .map(Cow::into_owned);
+        match stack.get_data_component::<CustomNameImpl>() {
+            Some(value) => Some(Self::with_saved(value.name.clone(), saved)),
+            // A name that is no text at all stays on the stack as it is.
+            None => saved.map(|saved| Self::with_saved(TextComponent::empty(), Some(saved))),
+        }
     }
 
     pub fn put_on(self, stack: &mut ItemStack) {
@@ -81,9 +90,32 @@ impl SavedName {
     }
 
     pub fn set_on(self, entity: &dyn EntityBase) {
-        entity.set_custom_name(self.name);
-        if let Some(saved) = self.saved {
-            entity.get_entity().keep_name_tag(saved);
-        }
+        entity.set_saved_custom_name(self.name, self.saved);
     }
+}
+
+/// [`SavedName::read`] for a holder that keeps a text and its saved tag apart.
+#[must_use]
+pub fn read_saved_text(holder: &'static str, tag: &NbtTag) -> (TextComponent, Option<NbtTag>) {
+    let SavedName { name, saved } = SavedName::read(holder, tag);
+    (name, saved)
+}
+
+/// [`read_saved_text`] for a holder that older Pumpkin saves give a JSON string.
+#[must_use]
+pub fn read_legacy_text(holder: &'static str, tag: &NbtTag) -> (TextComponent, Option<NbtTag>) {
+    let legacy = match tag {
+        NbtTag::String(json) if json.starts_with('{') => {
+            pumpkin_util::serde_json::from_str::<TextComponent>(json).ok()
+        }
+        _ => None,
+    };
+    legacy.map_or_else(
+        || read_saved_text(holder, tag),
+        |legacy| {
+            let component = legacy.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4);
+            let (text, filtered) = read_saved_text(holder, &component);
+            (text, filtered.map(|_| tag.clone()))
+        },
+    )
 }

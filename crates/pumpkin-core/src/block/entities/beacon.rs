@@ -410,6 +410,9 @@ impl BlockEntity for BeaconBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         self.write_nbt(&mut nbt);
+        if let Some(name) = self.metadata.saved_name() {
+            nbt.put("CustomName", name.client_tag());
+        }
         Some(nbt)
     }
 

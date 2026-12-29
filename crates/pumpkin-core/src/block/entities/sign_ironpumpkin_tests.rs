@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use pumpkin_data::data_component_impl::SignTextFrontImpl;
 use pumpkin_data::dimension::Dimension;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::dye_color::DyeColor;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_inventory::inventory::Clearable;
 use pumpkin_nbt::snbt::to_snbt;
@@ -51,6 +54,19 @@ fn saved_line(sign: &NbtCompound, side: &str, line: usize) -> NbtTag {
         .get_list("messages")
         .unwrap()[line]
         .clone()
+}
+
+/// The save of the sign that the picked `item` of `sign` places, as vanilla `BlockItem.place`
+/// with the block entity data of the pick.
+fn place_sign(sign: &SignBlockEntity, item: &ItemStack) -> NbtCompound {
+    let mut data = NbtCompound::new();
+    sign.write_nbt(&mut data);
+    sign.remove_components_from_tag(&mut data);
+    let placed = SignBlockEntity::from_nbt(&data, BlockPos::new(2, 64, 2));
+    placed.apply_item_components(item);
+    let mut saved = NbtCompound::new();
+    placed.write_nbt(&mut saved);
+    saved
 }
 
 fn plain_text(message: &str) -> String {
@@ -250,4 +266,164 @@ async fn a_picked_sign_keeps_an_unreadable_line() -> Result<(), Box<dyn std::err
         world.set_block_state(&support, Block::AIR.default_state.id, BlockFlags::empty());
     }
     Ok(())
+}
+
+/// A client does not decode a line that the server keeps, and then it drops the whole side.
+#[test]
+fn a_client_gets_an_empty_line_for_a_kept_line() {
+    let position = BlockPos::new(1, 64, 2);
+    let unread = NbtTag::Compound(
+        pumpkin_nbt::snbt::parse_snbt("{zzz:1}")
+            .unwrap()
+            .extract_compound()
+            .unwrap()
+            .clone(),
+    );
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, unread.clone()));
+    let signs: [Arc<dyn BlockEntity>; 2] = [
+        Arc::new(SignBlockEntity::from_nbt(&nbt, position)),
+        Arc::new(HangingSignBlockEntity::from_nbt(&nbt, position)),
+    ];
+    for sign in signs {
+        let sent = sign.chunk_data_nbt().unwrap();
+        let line = saved_line(&sent, "front_text", 0);
+        assert_eq!(
+            TextComponent::try_from_nbt(&line),
+            Some(TextComponent::empty())
+        );
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_line(&saved, "front_text", 0), unread);
+    }
+}
+
+/// A client does not decode the style, so it gets the line without it. The save and a picked sign
+/// keep it.
+#[test]
+fn a_sign_line_with_a_bad_style_goes_to_no_client() {
+    let position = BlockPos::new(1, 64, 2);
+    let bad =
+        pumpkin_nbt::snbt::parse_snbt(r#"{text:"a",click_event:{action:"open_file",path:"a"}}"#)
+            .unwrap();
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, bad.clone()));
+    let sign = SignBlockEntity::from_nbt(&nbt, position);
+    let sent = sign.chunk_data_nbt().unwrap();
+    let line = saved_line(&sent, "front_text", 0);
+    assert!(!to_snbt(&line).contains("open_file"), "{}", to_snbt(&line));
+    assert_eq!(TextComponent::from_nbt(&line).get_text(), "a");
+
+    let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+    sign.collect_item_components(&mut item);
+    let sent = for_client(|| item.to_nbt()).unwrap();
+    assert!(!format!("{sent:?}").contains("open_file"), "{sent:?}");
+    let placed = place_sign(&sign, &item);
+    assert_eq!(saved_line(&placed, "front_text", 0), bad);
+}
+
+/// Vanilla `SignText.CODEC` reads no such side. The save keeps it until a player changes it.
+#[test]
+fn a_sign_side_with_an_unknown_color_keeps_its_lines() {
+    let position = BlockPos::new(1, 64, 2);
+    for side in [
+        r#"{messages:["a","b","c","d"],color:"gone:pink",has_glowing_text:0b}"#,
+        r#"{messages:["a","b","c"],color:"black",has_glowing_text:0b}"#,
+        r#"{messages:["a","b","c","d"],filtered_messages:["e"],color:"black",has_glowing_text:0b}"#,
+    ] {
+        let side = pumpkin_nbt::snbt::parse_snbt(side).unwrap();
+        let mut nbt = NbtCompound::new();
+        nbt.put("front_text", side.clone());
+        let sign = SignBlockEntity::from_nbt(&nbt, position);
+        let saved_side = |saved: &NbtCompound| saved.get("front_text").cloned();
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_side(&saved), Some(side.clone()));
+
+        let sent = sign.chunk_data_nbt().unwrap();
+        let sent = sent.get_compound("front_text").unwrap();
+        assert_eq!(sent.get_list("messages").unwrap().len(), 4);
+        assert_ne!(sent.get_string("color"), Some("gone:pink"));
+
+        let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+        sign.collect_item_components(&mut item);
+        assert_eq!(saved_side(&place_sign(&sign, &item)), Some(side.clone()));
+
+        // A closed editor sends the lines that it shows.
+        let shown = std::array::from_fn(|line| {
+            plain_text(&sign.front_text.get_message(line, false)).into_boxed_str()
+        });
+        let shown = shown.map(|line: Box<str>| {
+            if line.starts_with('<') {
+                "".into()
+            } else {
+                line
+            }
+        });
+        sign.front_text.set_client_messages(&shown);
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_side(&saved), Some(side));
+
+        sign.front_text
+            .set_client_messages(&["new".into(), "".into(), "".into(), "".into()]);
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        let line = saved_line(&saved, "front_text", 0);
+        assert_eq!(TextComponent::from_nbt(&line).get_text(), "new");
+    }
+}
+
+/// An item of a vanilla world holds the side in its component.
+#[test]
+fn a_sign_side_that_does_not_read_goes_from_the_item_to_the_sign() {
+    let side = r#"{messages:["a","b","c","d"],color:"gone:pink",has_glowing_text:0b}"#;
+    let side = pumpkin_nbt::snbt::parse_snbt(side).unwrap();
+    let mut components = NbtCompound::new();
+    components.put("minecraft:sign_text_front", side.clone());
+    let mut record = NbtCompound::new();
+    record.put_string("id", "minecraft:oak_sign".to_string());
+    record.put_int("count", 1);
+    record.put_compound("components", components);
+    let item = ItemStack::read_item_stack(&record).unwrap();
+    let sign = SignBlockEntity::from_nbt(&NbtCompound::new(), BlockPos::new(1, 64, 2));
+    sign.apply_item_components(&item);
+    let mut saved = NbtCompound::new();
+    sign.write_nbt(&mut saved);
+    assert_eq!(saved.get("front_text"), Some(&side));
+}
+
+/// A picked sign has the kept line in its block entity data. An empty line that a command or a
+/// player sets on its item is not that line.
+#[test]
+fn an_empty_line_set_on_purpose_replaces_a_kept_line() {
+    let position = BlockPos::new(1, 64, 2);
+    let deep = extra_chain(256);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, deep.clone()));
+    let sign = SignBlockEntity::from_nbt(&nbt, position);
+    let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+    sign.collect_item_components(&mut item);
+    let item = ItemStack::read_item_stack(&item.to_nbt().unwrap()).unwrap();
+    assert_eq!(saved_line(&place_sign(&sign, &item), "front_text", 0), deep);
+
+    let mut emptied = item.clone();
+    let mut side = SignTextFrontImpl::DEFAULT;
+    side.color = DyeColor::Red;
+    emptied.set_data_component(side);
+    assert_ne!(
+        saved_line(&place_sign(&sign, &emptied), "front_text", 0),
+        deep
+    );
+
+    // A sign without the block entity data has no line to restore.
+    let fresh = SignBlockEntity::from_nbt(&NbtCompound::new(), position);
+    fresh.apply_item_components(&item);
+    let mut saved = NbtCompound::new();
+    fresh.write_nbt(&mut saved);
+    let line = saved_line(&saved, "front_text", 0);
+    assert_eq!(
+        TextComponent::try_from_nbt(&line),
+        Some(TextComponent::empty())
+    );
 }

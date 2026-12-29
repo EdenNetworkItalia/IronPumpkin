@@ -70,6 +70,12 @@ impl Unread<NbtCompound> {
         self.0.get_or_insert_default().put(name, tag);
     }
 
+    /// The entry `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&NbtTag> {
+        self.0.as_ref()?.get(name)
+    }
+
     /// Drops the entry `name` and returns it. Call it when the game removes or replaces the value
     /// that the entry belongs to, or the next save brings the old one back.
     pub fn remove(&mut self, name: &str) -> Option<NbtTag> {

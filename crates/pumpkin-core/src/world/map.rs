@@ -1,5 +1,6 @@
 use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
 use crate::entity::player::Player;
+use crate::saved_name::read_saved_text;
 use crate::world::snapshot::{MarkAgain, SaveJob, all_of, guarded};
 use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
@@ -471,7 +472,11 @@ impl MapData {
             clamp_map_coordinate(x),
             clamp_map_coordinate(z),
             direction,
-            banner.name.as_ref().and_then(TextComponent::try_from_nbt),
+            banner
+                .name
+                .as_ref()
+                .filter(|name| TextComponent::try_from_nbt(name).is_some())
+                .map(|name| read_saved_text("map banner", name).0),
         ))
     }
 
@@ -1066,5 +1071,23 @@ mod tests {
         assert_eq!(markers().len(), 1);
         assert_eq!(markers()[0].pos, [8, 64, 1]);
         Ok(())
+    }
+
+    /// The name of a banner marker goes to a client in the map packet.
+    #[test]
+    fn a_banner_marker_sends_no_undecodable_name() {
+        let map = MapData::new(Dimension::OVERWORLD, 0, 0, 0);
+        let banner = MapBannerSaveData {
+            pos: [0, 64, 0],
+            color: "white".to_owned(),
+            name: pumpkin_nbt::snbt::parse_snbt(
+                r#"{text:"x",click_event:{action:"open_file",path:"a"}}"#,
+            ),
+        };
+        let icon = map.banner_icon(&banner, None).unwrap();
+        let sent = icon.display_name.map(|name| {
+            name.to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
+        });
+        assert_eq!(sent, Some(pumpkin_nbt::tag::NbtTag::String("x".into())));
     }
 }
