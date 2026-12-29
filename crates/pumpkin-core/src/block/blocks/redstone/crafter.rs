@@ -137,12 +137,17 @@ impl CrafterBlock {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let recipe = match_crafting_recipe(
-            crafter,
-            server
-                .as_deref()
-                .map(|s| &*s.recipe_manager as &dyn RecipeProvider),
-        );
+        // An empty grid stays unread: vanilla `asCraftInput` unpacks no loot table.
+        let recipe = if grid.iter().all(ItemStack::is_empty) {
+            None
+        } else {
+            match_crafting_recipe(
+                crafter,
+                server
+                    .as_deref()
+                    .map(|s| &*s.recipe_manager as &dyn RecipeProvider),
+            )
+        };
         if let Some(recipe_result) = recipe
             && Item::from_registry_key(
                 recipe_result

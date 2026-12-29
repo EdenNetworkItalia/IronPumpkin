@@ -79,7 +79,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        self.metadata.loot.write_nbt(nbt, &self.items, true);
         self.metadata.write_nbt(nbt);
     }
 
@@ -110,24 +110,44 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.metadata.loot.collect_item_components(stack);
         Self::set_contents(stack, items.iter().cloned(), &self.metadata.unread_slots);
     }
 
     fn take_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
         self.metadata.collect_item_components(stack);
-        let items = std::mem::replace(
-            &mut *self
-                .items
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            from_fn(|_| ItemStack::EMPTY.clone()),
-        );
+        let items = self.metadata.loot.take_into_item(&self.items, stack);
         Self::set_contents(stack, items.into_iter(), &self.metadata.unread_slots);
         self.metadata.unread_slots.set(Unread::default());
     }
 
+    fn set_world(&self, world: std::sync::Weak<crate::world::World>) {
+        self.metadata.loot.set_world(world);
+    }
+
+    fn container_loot(&self) -> Option<&super::ContainerLoot> {
+        Some(&self.metadata.loot)
+    }
+
+    fn unpack_loot(&self, access: super::LootAccess<'_>) {
+        if self.metadata.loot.unpack(self, &self.items, access) {
+            self.mark_dirty();
+        }
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            self.metadata
+                .loot
+                .move_to(&self.items, &to.metadata.loot, &to.items);
+            self.mark_dirty();
+            to.mark_dirty();
+        }
+    }
+
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.metadata.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -145,8 +165,25 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.metadata.get_custom_name()
     }
 
+    // Read without an unpack: this runs before a listener can veto the break.
     fn drops_for_creative_player(&self) -> bool {
-        !self.is_empty()
+        self.has_loot_table()
+            || self
+                .items
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|stack| !stack.is_empty())
+    }
+
+    /// Vanilla `ShulkerBoxBlock.playerWillDestroy`.
+    fn player_will_destroy(&self, player: &crate::entity::player::Player) {
+        // Creative reads the box through `isEmpty`, which unpacks with no player.
+        self.unpack_loot(if player.is_creative() {
+            super::LootAccess::Slot
+        } else {
+            super::LootAccess::Open(player)
+        });
     }
 
     fn is_comparator_dirty(&self) -> bool {
@@ -354,6 +391,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -362,6 +400,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -370,6 +409,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -380,6 +420,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -394,6 +435,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -407,6 +449,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         self.closed.update(&self.items, slot, update)
     }
 

@@ -18,10 +18,6 @@ macro_rules! impl_block_entity_for_chest {
             where
                 Self: Sized,
             {
-                // Read deferred loot-table fields first.
-                let loot_table_key = nbt.get_string("LootTable").map(|s| s.to_string());
-                let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-
                 let mut chest = Self {
                     position,
                     closed: pumpkin_inventory::Closed::default(),
@@ -31,52 +27,23 @@ macro_rules! impl_block_entity_for_chest {
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
-                    loot_table: StdMutex::new(loot_table_key),
-                    loot_table_seed,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
-                // Only read saved items when there is no pending loot table.
-                let has_loot_table = chest
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
-                if !has_loot_table {
-                    let unread = pumpkin_inventory::sync_read_items_from_nbt(
-                        nbt,
-                        chest
-                            .items
-                            .get_mut()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                    chest.metadata.unread_slots.set(unread);
-                }
+                let unread = pumpkin_inventory::sync_read_items_from_nbt(
+                    nbt,
+                    chest
+                        .items
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                chest.metadata.unread_slots.set(unread);
 
                 chest
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                use pumpkin_inventory::Inventory;
-
-                let loot_table_key = {
-                    let guard = self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.clone()
-                };
-
-                if let Some(key) = loot_table_key {
-                    // Persist deferred loot: write the key and seed; skip items.
-                    nbt.put_string("LootTable", key);
-                    if self.loot_table_seed != 0 {
-                        nbt.put_long("LootTableSeed", self.loot_table_seed);
-                    }
-                } else {
-                    // Loot has already been generated, so persist the actual items.
-                    self.write_inventory_nbt(nbt, true);
-                }
+                self.metadata.loot.write_nbt(nbt, &self.items, true);
                 self.metadata.write_nbt(nbt);
             }
 
@@ -134,66 +101,33 @@ macro_rules! impl_block_entity_for_chest {
                 self
             }
 
-            fn unpack_loot_table_with(
-                &self,
-                generate: &mut dyn FnMut(
-                    String,
-                    i64,
-                )
-                    -> (Vec<ItemStack>, $crate::world::loot::RollRandom),
-            ) {
-                if $crate::world::loot::unpack_loot_into_slots(
-                    &self.loot_table,
-                    self.loot_table_seed,
-                    &self.items,
-                    |key, seed| generate(key, seed),
-                )
-                .is_some()
-                {
+            fn set_world(&self, world: std::sync::Weak<$crate::world::World>) {
+                self.metadata.loot.set_world(world);
+            }
+
+            fn container_loot(&self) -> Option<&$crate::block::entities::ContainerLoot> {
+                Some(&self.metadata.loot)
+            }
+
+            fn unpack_loot(&self, access: $crate::block::entities::LootAccess<'_>) {
+                if self.metadata.loot.unpack(self, &self.items, access) {
                     pumpkin_inventory::Inventory::mark_dirty(self);
                 }
             }
 
             fn move_content(self: Arc<Self>, to: &Arc<dyn $crate::block::entities::BlockEntity>) {
-                let Some(to) = to.as_any().downcast_ref::<Self>() else {
-                    return;
-                };
-                let loot_table = self
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                *to.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = loot_table;
-                $crate::block::entities::move_slots(self.as_ref(), to);
-            }
-
-            fn loot_table_key(&self) -> Option<String> {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone()
-            }
-
-            fn has_loot_table(&self) -> bool {
-                self.loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
+                if let Some(to) = to.as_any().downcast_ref::<Self>() {
+                    self.metadata
+                        .loot
+                        .move_to(&self.items, &to.metadata.loot, &to.items);
+                    pumpkin_inventory::Inventory::mark_dirty(self.as_ref());
+                    pumpkin_inventory::Inventory::mark_dirty(to);
+                }
             }
 
             fn apply_item_components(&self, stack: &ItemStack) {
                 self.metadata.apply_item_components(stack);
-                if let Some(loot) = stack
-                    .get_data_component::<pumpkin_data::data_component_impl::ContainerLootImpl>()
-                {
-                    *self
-                        .loot_table
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(loot.loot_table.clone());
-                }
+                self.metadata.loot.apply_item_components(stack);
                 let mut items = self
                     .items
                     .write()
@@ -216,6 +150,7 @@ macro_rules! impl_block_entity_for_chest {
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 $crate::block::entities::collect_container_items_from_slice(&*items, stack);
+                self.metadata.loot.collect_item_components(stack);
             }
 
             fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -239,6 +174,10 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn is_empty(&self) -> bool {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 let items = self
                     .items
                     .read()
@@ -247,6 +186,10 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn get_stack(&self, slot: usize) -> ItemStack {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 let items = self
                     .items
                     .read()
@@ -255,6 +198,10 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack(&self, slot: usize) -> ItemStack {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 let mut items = self
                     .items
                     .write()
@@ -265,6 +212,10 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 let mut items = self
                     .items
                     .write()
@@ -279,6 +230,10 @@ macro_rules! impl_inventory_for_chest {
             }
 
             fn set_stack(&self, slot: usize, stack: ItemStack) {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 let mut items = self
                     .items
                     .write()
@@ -296,6 +251,10 @@ macro_rules! impl_inventory_for_chest {
                 slot: usize,
                 update: &mut dyn FnMut(&mut ItemStack) -> bool,
             ) -> bool {
+                $crate::block::entities::BlockEntity::unpack_loot(
+                    self,
+                    $crate::block::entities::LootAccess::Slot,
+                );
                 self.closed.update(&self.items, slot, update)
             }
 
@@ -408,7 +367,6 @@ macro_rules! impl_chest_helper_methods {
             #[must_use]
             pub fn new(position: pumpkin_util::math::position::BlockPos) -> Self {
                 use std::array::from_fn;
-                use std::sync::Mutex as StdMutex;
                 use std::sync::RwLock;
                 use std::sync::atomic::AtomicBool;
 
@@ -419,8 +377,6 @@ macro_rules! impl_chest_helper_methods {
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::at(position),
-                    loot_table: StdMutex::new(None),
-                    loot_table_seed: 0,
                     metadata: $crate::block::entities::ContainerMetadata::default(),
                 }
             }
@@ -551,24 +507,29 @@ mod tests {
         use pumpkin_inventory::Inventory;
 
         let chest = ChestBlockEntity::new(BlockPos::new(0, 64, 0));
-        *chest
-            .loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some("minecraft:chests/simple_dungeon".into());
-        chest.unpack_loot_table_with(&mut |_key, seed| {
-            // Generation runs with neither lock held, so a concurrent insert can happen here.
+        let loot = &chest.metadata.loot;
+        loot.set("minecraft:chests/simple_dungeon".into(), 0);
+        let ended = loot.roll_into(&chest.items, |_key, seed| {
+            // Generation runs with no lock held, so a concurrent insert can happen here.
             assert!(chest.items.try_write().is_ok());
-            assert!(chest.loot_table.try_lock().is_ok());
+            // A save during the roll has the table.
+            let mut saved = pumpkin_nbt::compound::NbtCompound::new();
+            chest.write_nbt(&mut saved);
+            assert_eq!(
+                saved.get_string("LootTable"),
+                Some("minecraft:chests/simple_dungeon")
+            );
             chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
-            (
+            Some((
                 vec![
                     ItemStack::new(1, &Item::STONE),
                     ItemStack::new(1, &Item::DIRT),
                 ],
                 crate::world::loot::RollRandom::seeded(seed),
-            )
+                (),
+            ))
         });
+        assert_eq!(ended.as_deref(), Some("minecraft:chests/simple_dungeon"));
         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
         let placed: Vec<_> = (1..ChestBlockEntity::INVENTORY_SIZE)
             .filter_map(|slot| {
@@ -579,20 +540,16 @@ mod tests {
         assert_eq!(placed.len(), 2);
         assert!(placed.contains(&Item::STONE.id));
         assert!(placed.contains(&Item::DIRT.id));
-        assert!(
-            chest
-                .loot_table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
-        );
+        assert!(!loot.is_pending());
 
-        chest.unpack_loot_table_with(&mut |_key, seed| {
-            (
+        let again = loot.roll_into(&chest.items, |_key, seed| {
+            Some((
                 vec![ItemStack::new(1, &Item::GOLD_INGOT)],
                 crate::world::loot::RollRandom::seeded(seed),
-            )
+                (),
+            ))
         });
+        assert_eq!(again, None);
         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
         assert!(
             (0..ChestBlockEntity::INVENTORY_SIZE)

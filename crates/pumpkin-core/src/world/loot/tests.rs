@@ -1065,23 +1065,26 @@ fn loot_fill_skips_occupied_slots() {
 
 #[test]
 fn unpack_loot_into_slots_preserves_concurrent_inserts() {
-    use std::sync::{Mutex, RwLock};
+    use crate::block::entities::ContainerLoot;
+    use std::sync::RwLock;
 
-    let loot_table = Mutex::new(Some("minecraft:chests/simple_dungeon".to_string()));
+    let loot_table = ContainerLoot::default();
+    loot_table.set("minecraft:chests/simple_dungeon".to_string(), 1);
     let items = RwLock::new([
         ItemStack::new(8, &Item::DIAMOND),
         ItemStack::EMPTY.clone(),
         ItemStack::EMPTY.clone(),
     ]);
-    let key = unpack_loot_into_slots(&loot_table, 1, &items, |key, seed| {
+    let key = loot_table.roll_into(&items, |key, seed| {
         assert_eq!(key, "minecraft:chests/simple_dungeon");
-        (
+        Some((
             vec![ItemStack::new(1, &Item::STONE)],
             RollRandom::seeded(seed),
-        )
+            (),
+        ))
     });
     assert_eq!(key.as_deref(), Some("minecraft:chests/simple_dungeon"));
-    assert!(loot_table.lock().unwrap().is_none());
+    assert!(!loot_table.is_pending());
     let slots = items.read().unwrap();
     assert_eq!(slots[0].item.id, Item::DIAMOND.id);
     assert_eq!(
@@ -1092,13 +1095,15 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
         1
     );
     assert!(
-        unpack_loot_into_slots(&loot_table, 1, &items, |_, seed| {
-            (
-                vec![ItemStack::new(1, &Item::GOLD_INGOT)],
-                RollRandom::seeded(seed),
-            )
-        })
-        .is_none()
+        loot_table
+            .roll_into(&items, |_, seed| {
+                Some((
+                    vec![ItemStack::new(1, &Item::GOLD_INGOT)],
+                    RollRandom::seeded(seed),
+                    (),
+                ))
+            })
+            .is_none()
     );
     assert!(
         items
@@ -1118,19 +1123,21 @@ fn stone_slot(rng: &mut RandomGenerator) -> usize {
 
 #[test]
 fn fill_places_with_the_random_source_of_the_roll() {
-    use std::sync::{Mutex, RwLock};
+    use crate::block::entities::ContainerLoot;
+    use std::sync::RwLock;
 
     let mut moved = false;
     for seed in 1..17 {
-        let loot_table = Mutex::new(Some("minecraft:chests/simple_dungeon".to_string()));
+        let loot_table = ContainerLoot::default();
+        loot_table.set("minecraft:chests/simple_dungeon".to_string(), seed);
         let items = RwLock::new(std::array::from_fn::<_, 27, _>(|_| {
             ItemStack::EMPTY.clone()
         }));
         // The roll draws once, as `LootTable.fill` rolls before it shuffles.
-        unpack_loot_into_slots(&loot_table, seed, &items, |_, seed| {
+        loot_table.roll_into(&items, |_, seed| {
             let mut random = RollRandom::seeded(seed);
             random.rng().next_i64();
-            (vec![ItemStack::new(1, &Item::STONE)], random)
+            Some((vec![ItemStack::new(1, &Item::STONE)], random, ()))
         });
         let placed = items
             .read()

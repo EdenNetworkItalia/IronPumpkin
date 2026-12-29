@@ -21,7 +21,7 @@ pub struct DropperBlockEntity {
 
 impl BlockEntity for DropperBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        self.metadata.loot.write_nbt(nbt, &self.items, true);
         self.metadata.write_nbt(nbt);
     }
 
@@ -50,8 +50,33 @@ impl BlockEntity for DropperBlockEntity {
         dropper
     }
 
+    fn set_world(&self, world: std::sync::Weak<crate::world::World>) {
+        self.metadata.loot.set_world(world);
+    }
+
+    fn container_loot(&self) -> Option<&super::ContainerLoot> {
+        Some(&self.metadata.loot)
+    }
+
+    fn unpack_loot(&self, access: super::LootAccess<'_>) {
+        if self.metadata.loot.unpack(self, &self.items, access) {
+            self.mark_dirty();
+        }
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            self.metadata
+                .loot
+                .move_to(&self.items, &to.metadata.loot, &to.items);
+            self.mark_dirty();
+            to.mark_dirty();
+        }
+    }
+
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.metadata.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -70,6 +95,7 @@ impl BlockEntity for DropperBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
+        self.metadata.loot.collect_item_components(stack);
     }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -141,6 +167,7 @@ impl DropperBlockEntity {
     }
 
     pub fn get_random_slot(&self) -> Option<(usize, ItemStack)> {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -166,6 +193,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -174,6 +202,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -182,6 +211,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -192,6 +222,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -206,6 +237,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self
             .items
             .write()
@@ -219,6 +251,7 @@ impl Inventory for DropperBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         self.closed.update(&self.items, slot, update)
     }
 
