@@ -357,7 +357,7 @@ macro_rules! impl_viewer_count_listener_for_chest {
 /// as well as `new()` and `get_viewer_count()` methods.
 #[macro_export]
 macro_rules! impl_chest_helper_methods {
-    ($struct_name:ty, $block:expr) => {
+    ($struct_name:ty) => {
         impl $struct_name {
             /// Returns the number of players currently viewing this chest
             pub fn get_viewer_count(&self) -> u16 {
@@ -387,9 +387,7 @@ macro_rules! impl_chest_helper_methods {
                 );
 
                 let (block, state) = world.get_block_and_state(&self.position);
-                // `ChestLikeProperties` also covers the copper chest variants, which this entity
-                // does not represent, so compare against the exact block this entity belongs to.
-                if block.id != $block.id {
+                if !<pumpkin_data::block_properties::ChestLikeProperties as pumpkin_data::block_properties::BlockProperties>::handles_block_id(block.id) {
                     return;
                 }
                 let properties =
@@ -416,10 +414,10 @@ macro_rules! impl_chest_helper_methods {
                     }
                 };
 
-                let sound = if pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS
-                    .built_in_ids()
-                    .contains(&block.id.as_u16())
-                {
+                let sound = if pumpkin_data::tag::Taggable::has_built_in_tag(
+                    block,
+                    &pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS,
+                ) {
                     $crate::block::blocks::chests::CopperChestBlock::get_hinge_sound(block, open)
                 } else if open {
                     pumpkin_data::sound::Sound::BlockChestOpen

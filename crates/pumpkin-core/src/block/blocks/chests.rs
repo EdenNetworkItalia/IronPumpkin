@@ -12,7 +12,7 @@ use pumpkin_data::block_properties::{
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::tag::{self, RegistryKey, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, translation};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::double::DoubleInventory;
@@ -513,7 +513,11 @@ impl CopperChestBlock {
         }
     }
 
+    /// A mod chest sounds like the copper chest it is made of.
     pub(crate) fn get_hinge_sound(block: &Block, open: bool) -> Sound {
+        let block = pumpkin_data::dynamic_types::tag_source(RegistryKey::Block, block.id.as_u16())
+            .and_then(BlockId::new)
+            .map_or(block, |source| source.to_block());
         let (open_sound, close_sound) = if block == &Block::WEATHERED_COPPER_CHEST
             || block == &Block::WAXED_WEATHERED_COPPER_CHEST
         {
