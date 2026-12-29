@@ -14,14 +14,14 @@
 
 use std::{
     collections::HashMap,
-    fmt,
     sync::{
-        Arc, LazyLock, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, LazyLock,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_util::decoder_registry::{DecoderRegistry, DecoderRegistryError};
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::loot_table::parser::parse_condition_with_predicates;
 use pumpkin_util::random::RandomGenerator;
@@ -65,40 +65,11 @@ pub type LootModifierDecoder =
     Box<dyn Fn(&Value) -> Result<Box<dyn GlobalLootModifier>, String> + Send + Sync>;
 
 /// Why a modifier type registration failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LootModifierError {
-    /// A modifier type with this id exists.
-    Duplicate(String),
-    /// The registration phase ended: the registries are frozen.
-    RegistrationClosed,
-    /// The id is not a valid resource location.
-    InvalidId(String),
-    /// The id has no namespace or the `minecraft` namespace.
-    ReservedNamespace(String),
-}
-
-impl fmt::Display for LootModifierError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Duplicate(id) => write!(f, "the loot modifier type \"{id}\" is registered twice"),
-            Self::RegistrationClosed => f.write_str("the loot modifier types are frozen"),
-            Self::InvalidId(id) => write!(f, "invalid loot modifier type id \"{id}\""),
-            Self::ReservedNamespace(id) => {
-                write!(
-                    f,
-                    "the loot modifier type \"{id}\" must use its own namespace"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for LootModifierError {}
+pub type LootModifierError = DecoderRegistryError;
 
 /// The registry `neoforge:global_loot_modifier_serializers`.
 pub struct LootModifierTypes {
-    decoders: RwLock<HashMap<String, LootModifierDecoder>>,
-    closed: AtomicBool,
+    decoders: DecoderRegistry<dyn GlobalLootModifier>,
 }
 
 /// The modifier types of the process. It starts with [`ADD_TABLE`].
@@ -108,11 +79,9 @@ impl LootModifierTypes {
     /// A registry with the built-in type [`ADD_TABLE`].
     #[must_use]
     pub fn new() -> Self {
-        let mut decoders: HashMap<String, LootModifierDecoder> = HashMap::new();
-        decoders.insert(ADD_TABLE.to_owned(), Box::new(AddTableLootModifier::decode));
         Self {
-            decoders: RwLock::new(decoders),
-            closed: AtomicBool::new(false),
+            decoders: DecoderRegistry::new("global_loot_modifier_serializers")
+                .with_built_in(ADD_TABLE, Box::new(AddTableLootModifier::decode)),
         }
     }
 
@@ -129,37 +98,12 @@ impl LootModifierTypes {
         id: &str,
         decoder: LootModifierDecoder,
     ) -> Result<(), LootModifierError> {
-        // Before the lock: a decoder that registers during a load would wait for itself.
-        if self.closed.load(Ordering::Acquire) {
-            return Err(LootModifierError::RegistrationClosed);
-        }
-        // As the content registries of `pumpkin_data::dynamic` do.
-        match id.split_once(':') {
-            Some((namespace, _)) if !namespace.is_empty() && namespace != "minecraft" => {}
-            _ => return Err(LootModifierError::ReservedNamespace(id.to_owned())),
-        }
-        let id = normalize_id(id).ok_or_else(|| LootModifierError::InvalidId(id.to_owned()))?;
-        let mut decoders = self
-            .decoders
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if self.closed.load(Ordering::Acquire) {
-            return Err(LootModifierError::RegistrationClosed);
-        }
-        if decoders.contains_key(&id) {
-            return Err(LootModifierError::Duplicate(id));
-        }
-        decoders.insert(id, decoder);
-        Ok(())
+        self.decoders.register(id, decoder)
     }
 
     /// Ends the registration phase. Later registrations fail.
     pub fn close(&self) {
-        let _guard = self
-            .decoders
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.closed.store(true, Ordering::Release);
+        self.decoders.close();
     }
 
     /// Decodes the modifier files of one data load, `files` by modifier id, into the modifiers in
@@ -170,11 +114,10 @@ impl LootModifierTypes {
         files: HashMap<String, Result<Value, String>>,
         predicates: &dyn Fn(&str) -> Option<Value>,
     ) -> LootModifiers {
-        let decoders = self.decoders.read().unwrap_or_else(PoisonError::into_inner);
         let mut sorted: Vec<LoadedLootModifier> = files
             .into_iter()
             .filter_map(|(id, file)| {
-                match file.and_then(|json| decode(&decoders, &json, predicates)) {
+                match file.and_then(|json| decode(&self.decoders, &json, predicates)) {
                     Ok((priority, condition, modifier)) => Some(LoadedLootModifier {
                         id,
                         priority,
@@ -210,7 +153,7 @@ fn normalize_id(id: &str) -> Option<String> {
 type Decoded = (i32, Option<ModifierCondition>, Box<dyn GlobalLootModifier>);
 
 fn decode(
-    decoders: &HashMap<String, LootModifierDecoder>,
+    decoders: &DecoderRegistry<dyn GlobalLootModifier>,
     json: &Value,
     predicates: &dyn Fn(&str) -> Option<Value>,
 ) -> Result<Decoded, String> {
@@ -218,9 +161,10 @@ fn decode(
         .get("type")
         .and_then(Value::as_str)
         .ok_or("no modifier type")?;
-    let decoder = normalize_id(kind)
-        .and_then(|kind| decoders.get(&kind))
-        .ok_or_else(|| format!("unknown modifier type \"{kind}\""))?;
+    let unknown = || format!("unknown modifier type \"{kind}\"");
+    if !decoders.contains(kind) {
+        return Err(unknown());
+    }
     let priority = match json.get("priority") {
         None => DEFAULT_PRIORITY,
         Some(priority) => int_value(priority).ok_or("the priority is not an int")?,
@@ -231,8 +175,9 @@ fn decode(
             ModifierCondition::parse(condition, predicates, 0).ok_or("unknown or invalid condition")
         })
         .transpose()?;
-    let modifier =
-        guarded_call(|| decoder(json)).map_err(|_| "the decoder panicked".to_owned())??;
+    let modifier = guarded_call(|| decoders.decode(kind, json))
+        .map_err(|_| "the decoder panicked".to_owned())?
+        .ok_or_else(unknown)??;
     Ok((priority, condition, modifier))
 }
 

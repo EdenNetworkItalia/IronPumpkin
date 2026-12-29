@@ -88,6 +88,7 @@ pub mod content;
 pub mod data_components;
 pub mod data_maps;
 pub mod data_pack;
+pub mod decoders;
 pub mod entity_attributes;
 pub mod imc;
 pub mod lifecycle;
