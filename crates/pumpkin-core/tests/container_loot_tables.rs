@@ -29,7 +29,8 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockStateId,
+    block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
     data_component_impl::{ContainerImpl, ContainerLootImpl},
     item::Item,
     item_stack::ItemStack,
@@ -694,4 +695,71 @@ fn a_moved_container_takes_its_table_along() {
         assert_eq!(moved.loot_table_key().as_deref(), Some(TABLE), "{id}");
         assert!(dropped(from).is_empty(), "{id}");
     }
+}
+
+/// A live container with the loot table [`TABLE`] and a lock that a stick opens.
+fn place_locked(id: &str, pos: BlockPos, state: BlockStateId) -> Arc<dyn BlockEntity> {
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, state, BlockFlags::empty());
+    let mut lock = NbtCompound::new();
+    lock.put_string("items", "minecraft:stick".to_string());
+    let mut nbt = saved(id, pos, TABLE);
+    nbt.put_compound("lock", lock);
+    let entity = block_entity_from_nbt(&nbt).unwrap();
+    world.add_block_entity(entity.clone());
+    entity
+}
+
+fn hold_key(player: &Arc<Player>) {
+    let inventory = player.inventory();
+    let slot = usize::from(inventory.get_selected_slot());
+    inventory.set_stack(slot, ItemStack::new(1, &Item::STICK));
+}
+
+/// `RandomizableContainerBlockEntity.createMenu`: `canOpen` comes before the unpack.
+#[test]
+fn a_locked_container_stays_packed_without_the_key() {
+    let _serial = support::serial();
+    for (index, (id, block)) in (0..).zip(TYPES) {
+        let pos = BlockPos::new(10_600 + index * 16, 150, 0);
+        let entity = place_locked(id, pos, block.default_state.id);
+        let player = player_at("Stranger", pos);
+        use_block(&player, pos);
+        assert!(entity.has_loot_table(), "{id}: unpacked without the key");
+
+        hold_key(&player);
+        use_block(&player, pos);
+        assert!(!entity.has_loot_table(), "{id}: the key did not open it");
+    }
+}
+
+/// `ChestBlock.getMenuProvider` of a double chest: `canOpen` of both halves, then both unpack.
+#[test]
+fn a_double_chest_with_one_locked_half_stays_packed() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(10_800, 150, 0);
+    let half = |chest_type| {
+        let mut properties = ChestLikeProperties::default(&Block::CHEST);
+        properties.facing = HorizontalFacing::North;
+        properties.r#type = chest_type;
+        properties.to_state_id(&Block::CHEST)
+    };
+    // The clicked half has no lock.
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, half(ChestType::Left), BlockFlags::empty());
+    let open = block_entity_from_nbt(&saved("chest", pos, TABLE)).unwrap();
+    world.add_block_entity(open.clone());
+    let locked = place_locked("chest", pos.add(1, 0, 0), half(ChestType::Right));
+
+    let player = player_at("Stranger", pos);
+    use_block(&player, pos);
+    assert!(open.has_loot_table(), "the clicked half unpacked");
+    assert!(locked.has_loot_table(), "the locked half unpacked");
+
+    hold_key(&player);
+    use_block(&player, pos);
+    assert!(!open.has_loot_table());
+    assert!(!locked.has_loot_table());
 }

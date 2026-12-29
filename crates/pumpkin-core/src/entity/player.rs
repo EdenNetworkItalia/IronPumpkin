@@ -9021,19 +9021,46 @@ impl Player {
             .is::<PlayerScreenHandler>()
     }
 
-    /// Vanilla `RandomizableContainerBlockEntity.createMenu`: `canOpen`, then the unpack.
-    /// Returns `false` when a spectator gets no menu of a packed container.
-    fn unpack_for_menu(&self, block_pos: Option<BlockPos>) -> bool {
-        let Some(be) = block_pos
-            .and_then(|pos| self.world().get_block_entity(&pos))
-            .filter(|be| be.has_loot_table())
-        else {
+    /// Vanilla `createMenu` of a container: `canOpen` of each block entity of the menu (a double
+    /// chest has two), then the unpack of each. Returns `false` when the player gets no menu.
+    fn unlock_for_menu(&self, block_pos: Option<BlockPos>, display_name: &TextComponent) -> bool {
+        let Some(pos) = block_pos else {
             return true;
         };
+        let world = self.world();
+        let other = crate::block::blocks::chests::other_half_at(&world, &pos);
+        let entities: Vec<_> = std::iter::once(pos)
+            .chain(other)
+            .filter_map(|pos| world.get_block_entity(&pos))
+            .collect();
+        // `canOpen`: a lock never stops a spectator, a packed loot table does.
         if self.gamemode.load() == GameMode::Spectator {
+            return !entities.iter().any(|entity| entity.has_loot_table());
+        }
+        let held = self.inventory.held_item();
+        if entities
+            .iter()
+            .filter_map(|entity| entity.get_lock())
+            .any(|lock| !lock.unlocks_with(&held))
+        {
+            self.send_system_message_raw(
+                &TextComponent::translate("container.isLocked", [display_name.clone()]),
+                true,
+            );
+            let mut center = pos.to_centered_f64();
+            if let Some(other) = other {
+                center = (center + other.to_centered_f64()) * 0.5;
+            }
+            world.play_sound(
+                pumpkin_data::sound::Sound::BlockChestLocked,
+                pumpkin_data::sound::SoundCategory::Blocks,
+                &center,
+            );
             return false;
         }
-        be.unpack_loot(crate::block::entities::LootAccess::Open(self));
+        for entity in &entities {
+            entity.unpack_loot(crate::block::entities::LootAccess::Open(self));
+        }
         true
     }
 
@@ -9047,25 +9074,7 @@ impl Player {
             .and_then(|be| be.get_custom_name());
         let display_name = custom_name.unwrap_or_else(|| screen_handler_factory.get_display_name());
 
-        if let Some(pos) = block_pos
-            && let Some(be) = self.world().get_block_entity(&pos)
-            && let Some(lock) = be.get_lock()
-            && self.gamemode.load() != GameMode::Spectator
-            && !lock.unlocks_with(&self.inventory.held_item())
-        {
-            self.send_system_message_raw(
-                &TextComponent::translate("container.isLocked", [display_name]),
-                true,
-            );
-            self.world().play_sound(
-                pumpkin_data::sound::Sound::BlockChestLocked,
-                pumpkin_data::sound::SoundCategory::Blocks,
-                &pos.to_centered_f64(),
-            );
-            return None;
-        }
-
-        if !self.unpack_for_menu(block_pos) || !self.close_previous_screen() {
+        if !self.unlock_for_menu(block_pos, &display_name) || !self.close_previous_screen() {
             return None;
         }
 
