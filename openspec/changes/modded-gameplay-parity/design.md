@@ -645,7 +645,7 @@ Rejected alternatives:
 
 ### The last world generation design pass
 
-This section covers the carvers, the mod biomes, the mod structures, the structure modifiers and the mod dimensions with their generators. Each row has at least one mod in the reference modpack, so each row is in scope. The counts come from the 414 jars, from the registrations in the classes and from the JSON files:
+This section covers the carvers, the mod biomes, the mod structures, the structure modifiers and the mod dimensions with their generators. Each registry row has at least one mod in the reference modpack, so each one is in scope. The biome modifier types `add_carvers` and `remove_carvers` have no mod and no row of their own. The counts come from the 414 jars, from the registrations in the classes and from the JSON files:
 
 | Row | Demand | Task |
 |:--|:--|:--|
