@@ -232,6 +232,8 @@ pub mod world {
     pub use super::world_event::*;
 }
 
+pub mod dynamic_features;
+
 #[rustfmt::skip]
 #[path = "generated/placed_feature.rs"]
 pub mod placed_feature;

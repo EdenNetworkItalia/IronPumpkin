@@ -58,20 +58,23 @@ pub fn build_enum() -> TokenStream {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum PlacedFeature {
             #(#variants)*
+            /// A placed feature of a mod: see [`crate::dynamic_features`].
+            Mod(u16),
         }
 
         impl PlacedFeature {
             pub fn from_name(name: &str) -> Option<Self> {
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                match name {
+                match name.strip_prefix("minecraft:").unwrap_or(name) {
                     #(#from_name_arms)*
-                    _ => None,
+                    _ => crate::dynamic_features::placed_feature(name),
                 }
             }
 
-            pub const fn to_name(&self) -> &'static str {
+            /// The name without the namespace, or the full name of a mod feature.
+            pub fn to_name(&self) -> &'static str {
                 match self {
                     #(#to_name_arms)*
+                    Self::Mod(index) => crate::dynamic_features::placed_feature_name(*index),
                 }
             }
 
