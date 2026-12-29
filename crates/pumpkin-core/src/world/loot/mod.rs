@@ -687,6 +687,12 @@ pub fn get_context_loot_table(
         .map_or_else(|| get_loot_table(key), |world| world.get_loot_table(key))
 }
 
+/// `LootTable.EMPTY`, the table of `minecraft:empty`. It has no file and it is not unknown.
+static EMPTY_TABLE: pumpkin_util::loot_table::LootTable = pumpkin_util::loot_table::LootTable {
+    pools: &[],
+    functions: &[],
+};
+
 #[must_use]
 pub fn get_loot_table(key: &str) -> Option<LootTableHandle> {
     let full_key = if key.contains(':') {
@@ -695,7 +701,8 @@ pub fn get_loot_table(key: &str) -> Option<LootTableHandle> {
         format!("minecraft:{key}")
     };
     let table = pumpkin_data::loot_table::get_loot_table(key)
-        .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))?;
+        .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))
+        .or_else(|| (full_key == "minecraft:empty").then_some(&EMPTY_TABLE))?;
     Some(LootTableHandle::new(LootTableRef::Static(table), full_key))
 }
 

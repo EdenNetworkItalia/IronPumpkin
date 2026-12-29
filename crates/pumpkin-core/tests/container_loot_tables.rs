@@ -987,3 +987,14 @@ fn a_creative_break_drops_no_box_that_rolls_empty() {
 
     assert!(dropped(pos).is_empty());
 }
+
+/// `minecraft:empty` is `LootTable.EMPTY`: the roll gives nothing and ends the table.
+#[test]
+fn the_empty_table_ends_with_no_loot() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_700, 150, 0);
+    let entity = place("chest", &Block::CHEST, pos, "minecraft:empty");
+
+    assert_eq!(total(inventory(&entity).as_ref()), 0);
+    assert!(!entity.has_loot_table());
+}

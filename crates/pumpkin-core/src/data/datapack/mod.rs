@@ -767,9 +767,7 @@ impl DatapackManager {
             ));
         }
 
-        let table = pumpkin_data::loot_table::get_loot_table(key)
-            .or_else(|| pumpkin_data::loot_table::get_loot_table(&full_key))?;
-        Some(LootTableHandle::new(LootTableRef::Static(table), full_key))
+        crate::world::loot::get_loot_table(key)
     }
 
     /// The global loot modifiers of the last data load, in application order.
