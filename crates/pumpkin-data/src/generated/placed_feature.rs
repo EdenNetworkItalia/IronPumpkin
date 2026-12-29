@@ -300,11 +300,12 @@ pub enum PlacedFeature {
     WildflowersMeadow,
     YellowPoplar,
     YellowPoplarLeafLitter,
+    #[doc = r" A placed feature of a mod: see [`crate::dynamic_features`]."]
+    Mod(u16),
 }
 impl PlacedFeature {
     pub fn from_name(name: &str) -> Option<Self> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        match name {
+        match name.strip_prefix("minecraft:").unwrap_or(name) {
             "acacia" => Some(Self::Acacia),
             "acacia_checked" => Some(Self::AcaciaChecked),
             "amethyst_geode" => Some(Self::AmethystGeode),
@@ -604,10 +605,11 @@ impl PlacedFeature {
             "wildflowers_meadow" => Some(Self::WildflowersMeadow),
             "yellow_poplar" => Some(Self::YellowPoplar),
             "yellow_poplar_leaf_litter" => Some(Self::YellowPoplarLeafLitter),
-            _ => None,
+            _ => crate::dynamic_features::placed_feature(name),
         }
     }
-    pub const fn to_name(&self) -> &'static str {
+    #[doc = r" The name without the namespace, or the full name of a mod feature."]
+    pub fn to_name(&self) -> &'static str {
         match self {
             Self::Acacia => "acacia",
             Self::AcaciaChecked => "acacia_checked",
@@ -908,6 +910,7 @@ impl PlacedFeature {
             Self::WildflowersMeadow => "wildflowers_meadow",
             Self::YellowPoplar => "yellow_poplar",
             Self::YellowPoplarLeafLitter => "yellow_poplar_leaf_litter",
+            Self::Mod(index) => crate::dynamic_features::placed_feature_name(*index),
         }
     }
     #[must_use]
