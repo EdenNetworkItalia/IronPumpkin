@@ -702,7 +702,10 @@ impl ItemStack {
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()
         {
-            return item_name.name.to_string();
+            return item_name.component.as_ref().map_or_else(
+                || item_name.name.to_string(),
+                |component| component.as_ref().clone().get_text(),
+            );
         }
         self.item.registry_key.to_string()
     }
@@ -1695,12 +1698,7 @@ mod tests {
         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
         stack.patch.push((
             DataComponent::ItemName,
-            Some(
-                ItemNameImpl {
-                    name: Cow::Borrowed("filled_map.mansion"),
-                }
-                .to_dyn(),
-            ),
+            Some(ItemNameImpl::translatable(Cow::Borrowed("filled_map.mansion")).to_dyn()),
         ));
 
         let compound = stack.to_nbt().expect("stack saves");

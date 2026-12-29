@@ -561,7 +561,7 @@ impl VillagerEntity {
         // name; older data trades a plain filled map that has to be named here.
         let mut stack = if given.is_empty() || given.item.id == Item::FILLED_MAP.id {
             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
-            stack.set_data_component(ItemNameImpl { name: name.into() });
+            stack.set_data_component(ItemNameImpl::translatable(name.into()));
             stack
         } else {
             given.clone()
