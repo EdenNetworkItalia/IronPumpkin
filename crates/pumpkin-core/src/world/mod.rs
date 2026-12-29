@@ -8244,6 +8244,14 @@ impl World {
         )
     }
 
+    /// See [`DatapackManager::loot_generation`]. 0 with no server: remember nothing.
+    #[must_use]
+    pub(crate) fn loot_generation(&self) -> u64 {
+        self.server
+            .upgrade()
+            .map_or(0, |server| server.datapack_manager.loot_generation())
+    }
+
     pub fn generate_loot(&self, loot_table: String) {
         let loot_event =
             crate::plugin::api::events::world::loot_generate::LootGenerateEvent::new(loot_table);

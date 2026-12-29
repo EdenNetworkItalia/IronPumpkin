@@ -4,7 +4,7 @@
 //! appears under one lock, so a save, a second player or a hopper sees one of both.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 
 use pumpkin_data::data_component_impl::ContainerLootImpl;
@@ -63,11 +63,27 @@ pub(super) fn log_unknown_table(
     }
 }
 
+/// The data pack load that did not have the pending table. A hopper reads each slot on each pass:
+/// until the next load, those reads pay no second lookup.
+#[derive(Default)]
+pub(super) struct MissedTable(AtomicU64);
+
+impl MissedTable {
+    pub(super) fn is_in(&self, generation: u64) -> bool {
+        generation != 0 && self.0.load(Ordering::Relaxed) == generation
+    }
+
+    pub(super) fn set(&self, generation: u64) {
+        self.0.store(generation, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 pub struct ContainerLoot {
     world: OnceLock<Weak<World>>,
     pending: Mutex<Option<Pending>>,
     unknown_logged: AtomicBool,
+    missed: MissedTable,
 }
 
 thread_local! {
@@ -114,6 +130,7 @@ impl ContainerLoot {
 
     pub fn set(&self, table: String, seed: i64) {
         *self.lock() = Some(Pending { table, seed });
+        self.missed.set(0);
     }
 
     #[must_use]
@@ -204,6 +221,7 @@ impl ContainerLoot {
         let (pending, taken) = self.take(items);
         let mut to_items = to_items.write().unwrap_or_else(PoisonError::into_inner);
         *to.lock() = pending;
+        to.missed.set(0);
         *to_items = taken;
     }
 
@@ -280,7 +298,9 @@ impl ContainerLoot {
                         .get_live_block_entity(&position)
                         .is_some_and(|live| std::ptr::addr_eq(Arc::as_ptr(&live), entity))
         };
-        if !is_live() {
+        // Read before the lookup, so a reload in between is not missed.
+        let generation = world.loot_generation();
+        if !removal && self.missed.is_in(generation) || !is_live() {
             return;
         }
         let player = match access {
@@ -291,6 +311,7 @@ impl ContainerLoot {
         let ended = self.roll_into(items, |key, seed| {
             let Some(table) = world.get_loot_table(key) else {
                 let id = entity.resource_location();
+                self.missed.set(generation);
                 log_unknown_table(&self.unknown_logged, id, position, key, removal);
                 return None;
             };

@@ -1,5 +1,5 @@
 use super::BlockEntity;
-use super::container_loot::log_unknown_table;
+use super::container_loot::{MissedTable, log_unknown_table};
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::plugin::guest_call;
 use crate::world::World;
@@ -30,6 +30,7 @@ pub struct DecoratedPotBlockEntity {
     pub loot_table_seed: AtomicI64,
     rolling_loot: AtomicBool,
     unknown_logged: AtomicBool,
+    missed: MissedTable,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -158,6 +159,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
                 .unwrap_or_else(PoisonError::into_inner);
             self.loot_table_seed.store(loot.seed, Ordering::Relaxed);
             *table = Some(loot.loot_table.clone());
+            self.missed.set(0);
         }
         let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
         items[0] = ItemStack::EMPTY.clone();
@@ -218,6 +220,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         );
         to.loot_table_seed.store(seed, Ordering::Relaxed);
         *to.loot_table.lock().unwrap_or_else(PoisonError::into_inner) = table;
+        to.missed.set(0);
         to.items.write().unwrap_or_else(PoisonError::into_inner)[0] = stack;
         self.mark_dirty();
         to.mark_dirty();
@@ -264,6 +267,7 @@ impl DecoratedPotBlockEntity {
             loot_table_seed: AtomicI64::new(0),
             rolling_loot: AtomicBool::new(false),
             unknown_logged: AtomicBool::new(false),
+            missed: MissedTable::default(),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -294,7 +298,7 @@ impl DecoratedPotBlockEntity {
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
             return false;
         };
-        if !self.has_loot_table() {
+        if !self.has_loot_table() || self.missed.is_in(world.loot_generation()) {
             return false;
         }
         // Unload unpublishes the chunk before saving it. Check both identities under the hold.
@@ -322,11 +326,14 @@ impl DecoratedPotBlockEntity {
         if !removal && MenuScope::is_entered() {
             return false;
         }
+        // Read before the lookup, so a reload in between is not missed.
+        let generation = world.loot_generation();
         let Some(key) = self.loot_table_key() else {
             return false;
         };
         // The table of an absent data pack stays, it can roll when the pack is back.
         let Some(table) = world.get_loot_table(&key) else {
+            self.missed.set(generation);
             let logged = &self.unknown_logged;
             log_unknown_table(logged, Self::ID, self.position, &key, removal);
             return false;

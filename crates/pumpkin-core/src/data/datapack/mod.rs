@@ -26,6 +26,7 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pumpkin_world::world_info::{
     DEFAULT_ENABLED_DATA_PACK, Dimensions, GeneratorSettings, LevelData, WorldInfoError,
@@ -105,6 +106,9 @@ pub struct DatapackManager {
     damage_types: RwLock<DamageTypeRegistry>,
     loot_tables: RwLock<HashMap<String, Arc<DynamicLootTable>>>,
     loot_modifiers: RwLock<Arc<LootModifiers>>,
+    /// Counts the changes of `loot_tables`, from 1. A container remembers the one that did not
+    /// have its table.
+    loot_generation: AtomicU64,
     dynamic_registries: RwLock<HashMap<String, HashMap<String, RegistryEntryData>>>,
     pub dynamic_registry_manager: Arc<dynamic_registry_manager::DynamicRegistryManager>,
     trade_registry: RwLock<TradeRegistry>,
@@ -240,6 +244,7 @@ impl DatapackManager {
             context_float_providers: RwLock::new(HashMap::new()),
             damage_types: RwLock::new(HashMap::new()),
             loot_tables: RwLock::new(HashMap::new()),
+            loot_generation: AtomicU64::new(1),
             loot_modifiers: RwLock::default(),
             dynamic_registries: RwLock::new(HashMap::new()),
             dynamic_registry_manager: Arc::new(
@@ -491,6 +496,7 @@ impl DatapackManager {
             .loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
+        self.loot_generation.fetch_add(1, Ordering::Release);
         let loot_modifiers =
             loot_modifier_loader::decode_loot_modifiers(all_loot_modifiers, &all_predicates);
         *self
@@ -790,11 +796,17 @@ impl DatapackManager {
         names
     }
 
+    #[must_use]
+    pub fn loot_generation(&self) -> u64 {
+        self.loot_generation.load(Ordering::Acquire)
+    }
+
     pub fn insert_loot_table(&self, key: String, table: Arc<DynamicLootTable>) {
         self.loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, table);
+        self.loot_generation.fetch_add(1, Ordering::Release);
     }
 
     pub fn remove_loot_table(&self, key: &str) {
@@ -802,6 +814,7 @@ impl DatapackManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(key);
+        self.loot_generation.fetch_add(1, Ordering::Release);
     }
 
     #[must_use]
