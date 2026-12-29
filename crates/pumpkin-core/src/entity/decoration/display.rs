@@ -1,4 +1,4 @@
-use crate::saved_name::read_legacy_text;
+use crate::saved_name::{read_legacy_text, write_legacy_text};
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
@@ -1104,11 +1104,10 @@ impl EntityBase for TextDisplayEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if let Some(kept) = kept {
-            nbt.put("text", kept);
-        } else if let Ok(text_json) = pumpkin_util::serde_json::to_string(&self.get_text()) {
-            nbt.put_string("text", text_json);
-        }
+        nbt.put(
+            "text",
+            kept.unwrap_or_else(|| write_legacy_text(&self.get_text())),
+        );
         nbt.put_int("line_width", self.line_width.load(Ordering::Relaxed));
         nbt.put_int("background", self.background.load(Ordering::Relaxed));
         nbt.put_byte("text_opacity", self.text_opacity.load(Ordering::Relaxed));
