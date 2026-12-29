@@ -37,7 +37,7 @@ The status of each row comes from hand-written mapping tables next to the genera
 |:--|:--|:--|:--|:--|:--|
 | Events, server and common | 283 | 236 | 25 | 1 | 21 |
 | Events, client | 174 | 0 | 0 | 174 | 0 |
-| Registries | 147 | 36 | 62 | 0 | 49 |
+| Registries | 147 | 36 | 63 | 0 | 48 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
 | Attachments | 26 | 23 | 0 | 0 | 3 |
 | Data maps | 26 | 25 | 1 | 0 | 0 |
@@ -48,7 +48,7 @@ The status of each row comes from hand-written mapping tables next to the genera
 | Extension interfaces | 478 | 11 | 278 | 33 | 156 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 88 | 23 | 23 | 0 | 42 |
-| Total | 1498 | 523 | 409 | 228 | 338 |
+| Total | 1498 | 523 | 410 | 228 | 337 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -691,7 +691,7 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `point_of_interest_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `memory_module_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `sensor_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `activity` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `activity` | no | both | planned | engine extension point (M5) | M5 engine extension: the brain has a closed activity enum; 1 mod registers one through the helper of Moonlight (Supplementaries, `scared_by_noteblock`) |
 | `loot_pool_entry_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
 | `loot_function_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
 | `loot_condition_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |

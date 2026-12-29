@@ -41,7 +41,7 @@ The table maps the 156 rows outside the extension interface tables to the decisi
 
 | Decision | Rows | Planned |
 |:--|--:|--:|
-| Shapes of the static registries | 78 | 41 |
+| Shapes of the static registries | 78 | 42 |
 | Data conditions | 17 | 15 |
 | Mod-defined registries and holder sets | 12 | 12 |
 | Fluids | 8 | 8 |
@@ -54,7 +54,7 @@ The table maps the 156 rows outside the extension interface tables to the decisi
 | Game rules | 1 | 1 |
 | The remaining rows | 13 | 13 |
 | No decision | 4 | 3 |
-| Total | 156 | 115 |
+| Total | 156 | 116 |
 
 The rows with no decision are `AlterGroundEvent`, `RegisterRpcSchemaEvent`, `common.damagesource` and `entity`.
 
@@ -86,7 +86,7 @@ Rejected alternatives:
 - Full NeoForge parity: about 30 to 40 percent more work in this change, for rows that no mod of the scan uses.
 - A threshold of 5 mods: it leaves out rows that 1 to 4 mods need, for example `FarmlandWaterManager`.
 
-Task 6.1 applies the rule to the inventory before the first implementation task. Under the rule, 37 of the 79 static registries become `not supported`. The other 42 are 5 in group (a), 15 in group (b) and 22 in group (c): 16 for world generation, `command_suggestion_type`, which needs no entry, and 5 others.
+Task 6.1 applies the rule to the inventory before the first implementation task. Under the rule, 36 of the 79 static registries become `not supported`. The other 43 are 5 in group (a), 15 in group (b) and 23 in group (c): 16 for world generation, `command_suggestion_type`, which needs no entry, and 6 others.
 
 The rule gives these results for the parts that 26.4.1 adds or changes. The counts come from a scan of the 414 jars of the reference modpack (Minecraft 21.1) for calls and overrides of the old member.
 
@@ -148,7 +148,7 @@ The point of interest store holds each record with the name of its type (`PoiEnt
 
 The two enchantment registries build on the decision "Data pack enchantments": task 6.36 makes the effects of a data pack enchantment run, and task 6.37 adds the mod effect types. `height_provider_type` and `int_provider_type` decode inside placements, so their use site is the runtime JSON reader of the World generation decision.
 
-Under the scope rule, the group (c) registries outside world generation are `command_argument_type` (21 mods), `fluid` (16), `villager_profession` (7), `memory_module_type` (3) and `sensor_type` (2). `fluid` belongs to the Fluids decision. The sections "Villager professions" and "Brain memories and sensors" decide the last three. The client parses the command tree, so NeoForge syncs `command_argument_type` (`NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`), and it gets a registry sync row. In 26.4.1 the contract of an entry is `SerializableArgument.Type`: a stream codec for the packet and a map codec for JSON. The registry `command_suggestion_type` gets no entries, as the scope table says.
+Under the scope rule, the group (c) registries outside world generation are `command_argument_type` (21 mods), `fluid` (16), `villager_profession` (7), `memory_module_type` (3), `sensor_type` (2) and `activity` (1). `fluid` belongs to the Fluids decision. The sections "Villager professions" and "Brain memories and sensors" decide the last four. The client parses the command tree, so NeoForge syncs `command_argument_type` (`NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`), and it gets a registry sync row. In 26.4.1 the contract of an entry is `SerializableArgument.Type`: a stream codec for the packet and a map codec for JSON. The registry `command_suggestion_type` gets no entries, as the scope table says.
 
 The trait `ArgumentType` with `client_side_parser` is in `crates/pumpkin-command/src/argument_types/argument_type.rs`, and `pumpkin_core::command` re-exports it. `client_side_parser` returns the protocol enum `ArgumentType`. This enum gets the arm `Mod { id: u16, data: Box<[u8]> }`: the id comes from the id table, and the encoder of the mod fills `data`. The packet names a node by its index. For a `Display` connection, `send_c_commands_packet` leaves out each node of a mod argument type and each node below it. Then it numbers the remaining nodes again, and the children and the redirects use the new numbers. A node whose redirect target is left out loses the redirect, as in the NeoForge `CommandTreeCleaner`.
 
@@ -1012,7 +1012,11 @@ The mod API has `brains::get_memory`, `set_memory` and `erase_memory` for code o
 
 Rejected alternative: an event per brain, as Moonlight has. It fires mod code while the server builds a brain, for a list that does not change after the start.
 
-Two parts stay outside these registries. The functions of a `BehaviorControl` run under the brain lock, so a mod behaviour moves its own code into `BrainTick::defer`. A mod activity needs the registry `activity`, which has its own row in the inventory.
+The functions of a `BehaviorControl` run under the brain lock, so a mod behaviour moves its own code into `BrainTick::defer`.
+
+#### Activities
+
+One mod registers an activity: Supplementaries adds `scared_by_noteblock` to the villager through Moonlight. The generated enum `Activity` stays, and `ActivityId(u8)` replaces it in the brain, with the mod ids after the 26 vanilla ones in name order. `ActivitySet` grows from 32 to 64 bits. The freeze fails with `BrainRegistryError::RangeExceeded` above 38 mod activities. `BrainExtension` gets a third list with the activity, its behaviours, the memories that it needs and the memories that it erases. A mod behaviour follows the form of `ModSensor`: it reads through a context, returns memory writes, and runs outside the brain lock. An activity is never saved and never on the wire.
 
 #### Lock rules
 

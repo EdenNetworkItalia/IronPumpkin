@@ -21,8 +21,8 @@ How to read it:
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
-| Inventory, planned | 409 | 404 | 4 | 1 | 0 | 279 | 14 |
-| Inventory, not supported | 338 | 0 | 0 | 1 | 337 | 99 | 14 |
+| Inventory, planned | 410 | 405 | 4 | 1 | 0 | 280 | 14 |
+| Inventory, not supported | 337 | 0 | 0 | 1 | 336 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
 
@@ -372,7 +372,7 @@ How to read it:
 | `loot_condition_type` | 7 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_processor` | 7 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `registries.callback` | 7 | Other registry packages | `registration` doc, not supported | planned |
-| `villager_profession` | 6 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `villager_profession` | 7 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_piece` | 6 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `potion` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `custom_stat` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -386,7 +386,7 @@ How to read it:
 | `enchantment_effect_component_type` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `DeferredRegister#getNamespace` | 2 | Registration API | `ModInit::namespace` | supported |
 | `DeferredRegister.Blocks#registerSimpleBlock` | 2 | Registration API | `ModInit::register_block` with `BlockBuilder::new` | supported |
-| `memory_module_type` | 2 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `memory_module_type` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `sensor_type` | 2 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `height_provider_type` | 2 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/trunk_placer_type` | 2 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -410,6 +410,7 @@ How to read it:
 | `entity_sub_predicate_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_entity_effect_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/carver_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `activity` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `command_suggestion_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `neoforge:structure_modifier` | 1 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `BaseMappedRegistry` | 0 | Registration API | `registration` doc, not supported | not supported |
@@ -430,7 +431,6 @@ How to read it:
 | `position_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `stat_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `villager_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
-| `activity` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `loot_nbt_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `loot_score_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 | `float_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |

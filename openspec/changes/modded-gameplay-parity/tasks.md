@@ -86,6 +86,7 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.34 Mod villager professions | 6.2, 6.49, 6.80, 6.81 | 6.7, 6.18, 6.32, 6.35, 6.36 | needs done |
 | 6.82 Keep the brain memories of an absent mod | nothing | none | now |
 | 6.35 Mod memory types and sensor types | 6.82 | 6.34 | needs done |
+| 6.83 Mod activities | 6.35 | none | needs done |
 | 6.33 Remaining rows | 6.1, 6.2 | open | needs done; the design note can start now; the cauldron rows wait for 6.22 |
 | 6.42 Finish the inventory on 26.4.1 | nothing | none | now |
 | 6.1 Apply the scope rule to the inventory | 6.42 | 6.31 | needs done |
@@ -665,6 +666,13 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
   - Verify: the encoder, the decoder, the factory, `sense` and the `Drop` of the value each assert `!holds_brain_lock()` and read the brain of the mob.
   - Verify: the entity tick bench of 6.23 shows no significant regression without a mod type, when that bench is on master.
   - Verify: the rows `memory_module_type` and `sensor_type` of the inventory are `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
+- [ ] 6.83 Mod activities
+  - Needs: 6.35. Size: small.
+  - Files: `core/entity/ai/brain/activity.rs`, `core/entity/ai/brain/mod.rs`, `core/entity/ai/brain/mod_types.rs`, `mods/brains.rs`.
+  - Add `ActivityId(u8)`, widen `ActivitySet` to 64 bits, and add the activity list to `BrainExtension`.
+  - Verify: requirement "Mod activities" of `neoforge-extension-hooks`.
+  - Verify: the brain tests of vanilla mobs pass unchanged.
+  - Verify: the row `activity` of the inventory is `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
 - [ ] 6.33 Remaining rows
   - Needs: 6.1, 6.2.
   - Files: named by the design note.

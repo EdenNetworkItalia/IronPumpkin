@@ -253,6 +253,13 @@ A mod SHALL add memory types and sensor types, of its own or of vanilla, to the 
 - **WHEN** a mod adds a sensor to `minecraft:zombie`
 - **THEN** the freeze fails with an error that names the entity type
 
+### Requirement: Mod activities
+A mod SHALL register an activity and add it to the brain of an entity type, with its behaviours and the memories that it needs. The server SHALL call the behaviour of a mod without the brain lock. Status: planned (task 6.83).
+
+#### Scenario: A villager flees
+- **WHEN** a mod sensor sets the memory that a mod activity of the villager needs, and the mod makes that activity active
+- **THEN** the behaviours of that activity run, and the villager returns to its schedule after the memory is gone
+
 ### Requirement: No mod code under the brain lock
 The server SHALL call the sensor, the factory, the encoder, the decoder and the destructor of a mod value without the brain lock. Status: planned (task 6.35).
 
