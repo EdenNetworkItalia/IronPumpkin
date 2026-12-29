@@ -154,6 +154,12 @@ pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
     }
 }
 
+/// The block name of a saved block state whose block is not registered.
+#[must_use]
+pub fn unregistered_block_name(tag: &NbtTag) -> Option<&str> {
+    palette_entry_name(tag).filter(|name| Block::from_name(name).is_none())
+}
+
 /// Whether `name` is a block outside the vanilla namespace that the registry does not know. No mod
 /// registers the placeholder: the file has the entries that it stands for.
 pub(crate) fn is_unregistered_mod_block(name: &str) -> bool {

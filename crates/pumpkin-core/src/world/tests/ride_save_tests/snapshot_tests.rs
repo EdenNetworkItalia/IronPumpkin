@@ -8,6 +8,7 @@ use crate::plugin::guest_call::{GuestCall, InGuestCall};
 use crate::server::{PluginWait, waiting_handler};
 use std::time::{Duration, Instant};
 
+mod absent_block_tests;
 mod duplication_tests;
 mod fault_tests;
 mod unread_copies_tests;

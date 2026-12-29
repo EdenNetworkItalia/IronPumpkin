@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::block::state_nbt::unregistered_block_name;
 use tracing::warn;
 
 use super::{Entity, living::LivingEntity};
@@ -33,6 +34,14 @@ pub fn warn_kept(kind: &str, id: &str, holder: impl Display) {
             "[ironpumpkin] {kind} \"{id}\" is not known to this server: it stays in the save of {holder}, inactive. Other cases are not logged"
         );
     }
+}
+
+/// The saved block state `key` of an entity that acts without it, because its block is not
+/// registered. The entity writes it back until its block changes.
+pub fn read_unread_block(entity: &Entity, nbt: &NbtCompound, key: &str) -> Option<NbtTag> {
+    let tag = nbt.get(key)?;
+    warn_kept("block", unregistered_block_name(tag)?, holder(entity));
+    Some(tag.clone())
 }
 
 fn entry_id(entry: &NbtTag) -> Option<&str> {

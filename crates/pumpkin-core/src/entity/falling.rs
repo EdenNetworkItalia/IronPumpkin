@@ -14,7 +14,7 @@ use pumpkin_protocol::bedrock::client::CUpdateBlock;
 use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::resource_location::ToResourceLocation;
-use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
+use pumpkin_world::block::state_nbt::{block_state_from_nbt, block_state_to_nbt};
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex, atomic::Ordering};
@@ -37,21 +37,15 @@ const TIME_OUT_OF_WORLD: i32 = 100;
 /// Vanilla `FallingBlockEntity.tick`: drop after this many ticks while still falling.
 const TIME_MAX: i32 = 600;
 
-fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
-    let block = Block::from_state_id(state_id);
-    let properties = block
-        .properties(state_id)
-        .map(|props| props.to_props())
-        .unwrap_or_default();
-    PaletteEntry::with_properties(block.to_resource_location(), properties).to_nbt_compound()
-}
+/// Vanilla `FallingBlockEntity.addAdditionalSaveData`.
+pub(crate) const BLOCK_STATE: &str = "BlockState";
 
-/// Vanilla falls back to sand when `BlockState` is missing or unknown.
+/// Sand stands for a `BlockState` that is missing or unknown, as in vanilla. A saved entity with
+/// the block of an absent mod does not get here: see `content::is_inactive_record`.
 fn state_from_nbt(nbt: &NbtCompound) -> BlockStateId {
-    nbt.get_compound("BlockState")
-        .and_then(|state| PaletteEntry::from_nbt_compound(state).ok())
-        .and_then(|entry| BlockStateResolver::resolve_simple(&entry))
-        .map_or(Block::SAND.default_state.id, |state| state.id)
+    nbt.get(BLOCK_STATE)
+        .and_then(block_state_from_nbt)
+        .unwrap_or(Block::SAND.default_state.id)
 }
 
 pub struct FallingEntity {
@@ -404,7 +398,7 @@ impl EntityBase for FallingEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_compound("BlockState", state_to_nbt(self.block_state_id.load()));
+        nbt.put_compound(BLOCK_STATE, block_state_to_nbt(self.block_state_id.load()));
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
         nbt.put_bool("HurtEntities", self.hurt_entities.load(Ordering::Relaxed));
@@ -513,14 +507,15 @@ impl EntityBase for FallingEntity {
 
 #[cfg(test)]
 mod tests {
-    use super::{state_from_nbt, state_to_nbt};
+    use super::state_from_nbt;
     use pumpkin_data::Block;
     use pumpkin_data::block_properties::Facing;
     use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_world::block::state_nbt::block_state_to_nbt;
 
     fn wrapped(state: pumpkin_data::BlockStateId) -> NbtCompound {
         let mut nbt = NbtCompound::new();
-        nbt.put_compound("BlockState", state_to_nbt(state));
+        nbt.put_compound("BlockState", block_state_to_nbt(state));
         nbt
     }
 
