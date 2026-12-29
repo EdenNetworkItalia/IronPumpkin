@@ -845,7 +845,7 @@ They take little time and go into any gap between two builds.
   - Add `custom_properties` to `PaletteEntry` and apply it in `block_state_resolver.rs`, as design.md says. `from_nbt_compound` fills the field, `to_nbt_compound` writes it, and `eq` and `hash` include it.
   - Keep mod properties in the processor rule outputs of `processor.rs` the same way.
   - Verify: requirement "Structure template palette keeps mod properties" of `neoforge-worldgen`.
-- [ ] 6.50 Attribute command and the return from the End
+- [x] 6.50 Attribute command and the return from the End
   - Needs: nothing.
   - Files: `core/command/commands/attribute.rs`, `crates/pumpkin-command/src/argument_types/` (the attribute argument), `core/world/mod.rs` (`respawn_player`).
   - Let `/attribute` take the attributes of NeoForge and of mods, in the argument and in its suggestions. `get`, `base` and `modifier` treat an attribute that NeoForge gives the entity as present, also before its first change.
