@@ -380,7 +380,10 @@ impl PoolElementKind {
                 "minecraft:list_pool_element"
             }
             Self::Feature(feature) => {
-                tag.put_string("feature", format!("minecraft:{}", feature.to_name()));
+                tag.put_string(
+                    "feature",
+                    pumpkin_data::dynamic::namespaced_name(feature.to_name()).into_owned(),
+                );
                 "minecraft:feature_pool_element"
             }
         };
@@ -1280,6 +1283,27 @@ mod tests {
                 std::mem::discriminant(&qualified)
             );
             assert!(parse(&format!("other:{name}")).is_err());
+        }
+    }
+
+    /// `FeaturePoolElement.CODEC` writes the id of the placed feature. Freezes the mod names, so it
+    /// needs its own process.
+    #[test]
+    fn a_feature_element_saves_the_full_name_of_its_feature() {
+        pumpkin_data::dynamic_features::freeze_placed_features(
+            ["examplemod:crystal".into()].into(),
+        )
+        .unwrap();
+        for name in ["minecraft:oak", "examplemod:crystal"] {
+            let element = serde_json::from_value::<RawPoolElement>(serde_json::json!({
+                "element_type": "minecraft:feature_pool_element",
+                "feature": name,
+                "projection": "rigid"
+            }))
+            .unwrap();
+            let (kind, projection) = element.into_element().unwrap();
+            let saved = kind.encode(projection);
+            assert_eq!(saved.get_string("feature"), Some(name));
         }
     }
 

@@ -991,7 +991,7 @@ fn sculk_patch_rejection_skips_overlay_and_random_draws() {
     let height = center.generation_height();
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(2));
     let city = PlacedFeature::SculkPatchAncientCity;
-    assert!(!PLACED_FEATURES[&city].generate(
+    assert!(!PLACED_FEATURES.get(&city).unwrap().generate(
         &mut grid,
         &TestBlockRegistry,
         min_y,

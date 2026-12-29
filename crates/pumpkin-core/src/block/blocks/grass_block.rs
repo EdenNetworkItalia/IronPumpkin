@@ -1,9 +1,12 @@
 use pumpkin_data::block_properties::{DoubleBlockHalf, TallSeagrassLikeProperties};
+use pumpkin_data::chunk::Biome;
+use pumpkin_data::configured_feature::ConfiguredFeature as ConfiguredFeatureKey;
 use pumpkin_data::{Block, BlockId, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro};
 use pumpkin_world::generation::feature::{
     configured_features::{BONE_MEAL_FEATURES, CONFIGURED_FEATURES, ConfiguredFeature},
+    mod_features,
     placed_features::{Feature, PLACED_FEATURES},
 };
 use pumpkin_world::tick::TickPriority;
@@ -162,13 +165,9 @@ fn place_tall_grass_upper(
     );
 }
 
-fn biome_bonemeal_state(
-    world: &crate::world::World,
-    position: BlockPos,
-) -> Option<(&'static BlockState, bool)> {
-    let features: Vec<_> = world
-        .get_biome(&position)
-        .features
+/// Vanilla `BiomeGenerationSettings.getBoneMealFeatures`.
+fn bone_meal_features(biome: &Biome) -> Vec<ConfiguredFeatureKey> {
+    mod_features::biome_features(biome)
         .iter()
         .flat_map(|step| step.iter())
         .filter_map(|key| PLACED_FEATURES.get(key))
@@ -176,7 +175,14 @@ fn biome_bonemeal_state(
             Feature::Named(key) if BONE_MEAL_FEATURES.contains(key) => Some(*key),
             Feature::Named(_) | Feature::Inlined(_) => None,
         })
-        .collect();
+        .collect()
+}
+
+fn biome_bonemeal_state(
+    world: &crate::world::World,
+    position: BlockPos,
+) -> Option<(&'static BlockState, bool)> {
+    let features = bone_meal_features(world.get_biome(&position));
     if features.is_empty() {
         return None;
     }
@@ -190,4 +196,36 @@ fn biome_bonemeal_state(
         .to_place
         .get_for_bonemeal(&mut random, position)
         .map(|state| (state, feature.schedule_tick.unwrap_or(false)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::{dynamic_features, placed_feature::PlacedFeature as PlacedFeatureKey};
+    use pumpkin_world::generation::feature::placed_features::PlacedFeature;
+
+    /// Freezes the overlay, so it needs its own process.
+    #[test]
+    fn bone_meal_reads_the_changed_features_of_a_biome() {
+        let plains = bone_meal_features(&Biome::PLAINS);
+        assert!(!plains.is_empty());
+
+        dynamic_features::freeze_placed_features(["examplemod:flowers".into()].into()).unwrap();
+        let flowers = PlacedFeatureKey::from_name("examplemod:flowers").unwrap();
+        let feature = PlacedFeature {
+            feature: Feature::Named(ConfiguredFeatureKey::FlowerPlain),
+            placement: Vec::new(),
+        };
+        mod_features::register_placed_feature(flowers, feature).unwrap();
+        mod_features::set_biome_features(&Biome::THE_VOID, vec![vec![flowers]]).unwrap();
+        mod_features::set_biome_features(&Biome::DESERT, Vec::new()).unwrap();
+        mod_features::freeze();
+
+        assert_eq!(
+            bone_meal_features(&Biome::THE_VOID),
+            [ConfiguredFeatureKey::FlowerPlain]
+        );
+        assert_eq!(bone_meal_features(&Biome::DESERT), []);
+        assert_eq!(bone_meal_features(&Biome::PLAINS), plains);
+    }
 }
