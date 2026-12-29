@@ -9,7 +9,8 @@ use pumpkin_data::Enchantment;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl,
-    DataComponentImpl, EnchantmentsImpl, ItemNameImpl, PotionContentsImpl, strip_for_client,
+    DataComponentImpl, EnchantmentsImpl, ItemNameImpl, PotionContentsImpl, SignTextFrontImpl,
+    strip_for_client,
 };
 use pumpkin_data::dynamic;
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
@@ -724,4 +725,26 @@ fn a_styled_item_name_keeps_all_of_its_text() {
     let key = stone(r#""minecraft:item_name":{translate:"a.b"}"#);
     let name = key.get_data_component::<ItemNameImpl>().unwrap();
     assert_eq!(name.name, "a.b");
+}
+
+/// An item of a vanilla world holds the text of a sign in its components.
+#[test]
+fn a_sign_line_past_the_text_bounds_stays_on_the_item() {
+    let mut text = compound(r#"{color:"red",has_glowing_text:0b}"#);
+    let lines = vec![
+        NbtTag::String("a".into()),
+        extra_chain(200),
+        NbtTag::String("".into()),
+        NbtTag::String("".into()),
+    ];
+    text.put_list("messages", lines);
+    let value = NbtTag::Compound(text);
+    for name in ["minecraft:sign_text_front", "minecraft:sign_text_back"] {
+        assert_saved_unchanged(name, &value);
+    }
+    frozen();
+    let saved = item("minecraft:oak_sign", "minecraft:sign_text_front", value);
+    let stack = ItemStack::read_item_stack(&saved).unwrap();
+    let front = stack.get_data_component::<SignTextFrontImpl>().unwrap();
+    assert_eq!(front.messages[1], "");
 }

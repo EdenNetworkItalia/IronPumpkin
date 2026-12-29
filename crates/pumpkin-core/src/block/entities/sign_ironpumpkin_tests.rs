@@ -1,9 +1,25 @@
+use std::sync::Arc;
+
+use pumpkin_data::dimension::Dimension;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{Block, BlockDirection};
+use pumpkin_inventory::inventory::Clearable;
+use pumpkin_nbt::snbt::to_snbt;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::java::server::play::SPickItemFromBlock;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::{GameMode, PermissionLvl};
+use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
 use super::{SignBlockEntity, SignText};
+use crate::block::BlockPlaceContext;
 use crate::block::entities::BlockEntity;
+use crate::block::entities::hanging_sign::HangingSignBlockEntity;
+use crate::entity::EntityBase;
+use crate::entity::ai::test_support;
+use crate::test_support::TestServer;
 
 /// A text of `levels` components, each in the `extra` of the one above, as vanilla saves it.
 fn extra_chain(levels: usize) -> NbtTag {
@@ -133,4 +149,105 @@ fn an_edited_line_drops_its_kept_tag() {
     };
     assert_eq!(line.get_string("text"), Some(""));
     assert!(line.get("extra").is_none());
+}
+
+/// Vanilla `ServerGamePacketListenerImpl.handlePickItemFromBlock` with data, and
+/// `BlockItem.place`. The picked sign and the sign that it places have the line that the server
+/// does not read.
+#[tokio::test]
+async fn a_picked_sign_keeps_an_unreadable_line() -> Result<(), Box<dyn std::error::Error>> {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Scribe")?;
+    let pos = BlockPos::new(4, 64, 4);
+    let target = BlockPos::new(8, 64, 4);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+    player.gamemode.store(GameMode::Creative);
+    player.permission_lvl.store(PermissionLvl::Four);
+
+    for (block, hanging) in [(&Block::OAK_SIGN, false), (&Block::OAK_HANGING_SIGN, true)] {
+        let deep = extra_chain(256);
+        let filtered = extra_chain(200);
+        let mut front = sign_text(1, deep.clone());
+        front.put_string("color", "red".to_string());
+        let mut lines = front.get_list("messages").ok_or("lines")?.to_vec();
+        lines[0] = NbtTag::String("kept".into());
+        front.put_list("messages", lines.clone());
+        let mut back = sign_text(0, NbtTag::String("back".into()));
+        let mut filtered_lines = back.get_list("messages").ok_or("lines")?.to_vec();
+        filtered_lines[2] = filtered.clone();
+        back.put_list("filtered_messages", filtered_lines);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("front_text", front);
+        nbt.put_compound("back_text", back);
+
+        world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+        let sign: Arc<dyn BlockEntity> = if hanging {
+            Arc::new(HangingSignBlockEntity::from_nbt(&nbt, pos))
+        } else {
+            Arc::new(SignBlockEntity::from_nbt(&nbt, pos))
+        };
+        world.add_block_entity(sign);
+        player.get_entity().set_pos(pos.add(0, 0, 2).to_f64());
+        player.inventory().clear();
+        player
+            .client
+            .java()
+            .ok_or("missing client")?
+            .handle_pick_item_from_block(
+                &player,
+                &SPickItemFromBlock {
+                    pos,
+                    include_data: true,
+                },
+            );
+        // The item goes to disk before it is placed.
+        let held = player.inventory().held_item();
+        let held = ItemStack::read_item_stack(&held.to_nbt().ok_or("empty")?).ok_or("unread")?;
+
+        let (support, face) = if hanging {
+            (target.up(), BlockDirection::Down)
+        } else {
+            (target.down(), BlockDirection::Up)
+        };
+        world.set_block_state(&support, Block::STONE.default_state.id, BlockFlags::empty());
+        player.get_entity().set_pos(target.add(0, 0, 2).to_f64());
+        let placed = server.block_registry.place_block(
+            &player,
+            block,
+            &server,
+            &BlockPlaceContext {
+                clicked_pos: support,
+                clicked_face: face,
+                cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+            },
+            &held,
+        );
+        assert!(matches!(placed, Ok(Some(_))), "{}", block.name);
+        let mut saved = NbtCompound::new();
+        world
+            .get_block_entity(&target)
+            .ok_or("missing sign")?
+            .write_nbt(&mut saved);
+        assert_eq!(saved_line(&saved, "front_text", 1), deep, "{}", block.name);
+        let front = saved.get_compound("front_text").ok_or("front")?;
+        assert_eq!(front.get_string("color"), Some("red"));
+        let back = saved.get_compound("back_text").ok_or("back")?;
+        assert_eq!(
+            back.get_list("filtered_messages").ok_or("filtered")?[2],
+            filtered
+        );
+        assert_eq!(
+            to_snbt(&saved_line(&saved, "front_text", 0)),
+            r#"{text:"kept"}"#
+        );
+        world.remove_block_entity(&pos);
+        world.remove_block_entity(&target);
+        world.set_block_state(&target, Block::AIR.default_state.id, BlockFlags::empty());
+        world.set_block_state(&support, Block::AIR.default_state.id, BlockFlags::empty());
+    }
+    Ok(())
 }

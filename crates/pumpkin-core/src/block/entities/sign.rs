@@ -18,6 +18,7 @@ use crate::command::{
 };
 use crate::entity::player::Player;
 use crate::world::World;
+use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{read_sign_line, write_sign_line};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -373,6 +374,86 @@ impl SignText {
             .is_some()
     }
 
+    fn has_kept_line(&self) -> bool {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .flatten()
+            .any(Option::is_some)
+    }
+
+    /// [`Self::set_message`] for a line of an item. An empty line there does not replace a kept
+    /// one: a picked sign has the saved tag in its block entity data, and an empty line in its
+    /// component.
+    fn set_item_message(&self, index: usize, message: Box<str>, filtered: Option<Box<str>>) {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let filtered = filtered.unwrap_or_else(|| message.clone());
+        let lines = [message, filtered];
+        self.set_message(index, lines[0].clone(), Some(lines[1].clone()));
+        let sides = [&self.messages, &self.filtered_messages];
+        for (side, (line, kept)) in sides.iter().zip(lines.iter().zip(&kept)) {
+            if line.is_empty()
+                && let Some(saved) = &kept[index]
+            {
+                side.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = saved.json.clone();
+            }
+        }
+        let mut now = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for ((now, kept), line) in now.iter_mut().zip(kept).zip(&lines) {
+            if line.is_empty() {
+                now[index].clone_from(&kept[index]);
+            }
+        }
+    }
+
+    /// Takes the text that an item holds for one side. `saved` is its saved form, when it did not
+    /// load in full.
+    fn apply_item_text(
+        &self,
+        saved: Option<Cow<'_, NbtTag>>,
+        messages: &[Cow<'static, str>; 4],
+        filtered: Option<&[Cow<'static, str>; 4]>,
+        color: DyeColor,
+        has_glowing_text: bool,
+    ) {
+        self.set_color(color);
+        self.set_has_glowing_text(has_glowing_text);
+        if let Some(saved) = saved {
+            let loaded = Self::from_nbt_tag(&saved, false);
+            for (side, other) in [
+                (&self.messages, loaded.get_messages(false)),
+                (&self.filtered_messages, loaded.get_messages(true)),
+            ] {
+                *side
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = other;
+            }
+            let kept = loaded
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            *self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = kept;
+            return;
+        }
+        for (i, message) in messages.iter().enumerate() {
+            let filtered = filtered.map(|lines| Box::<str>::from(lines[i].as_ref()));
+            self.set_item_message(i, Box::<str>::from(message.as_ref()), filtered);
+        }
+    }
+
     /// Replaces the raw lines and drops the saved tags kept for them.
     pub fn replace_messages(&self, messages: [Box<str>; 4]) {
         *self
@@ -540,7 +621,7 @@ impl BlockEntity for SignBlockEntity {
     }
 
     fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
-        SignEntityRef::remove_components(nbt);
+        SignEntityRef::Sign(self).remove_components(nbt);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -556,34 +637,26 @@ pub(crate) fn apply_sign_item_components(
 ) {
     use pumpkin_data::data_component_impl::{SignTextBackImpl, SignTextFrontImpl, WaxedImpl};
 
-    {
-        let front = stack
-            .get_data_component::<SignTextFrontImpl>()
-            .unwrap_or(&SignTextFrontImpl::DEFAULT);
-        front_text.set_color(front.color);
-        front_text.set_has_glowing_text(front.has_glowing_text);
-        for (i, msg) in front.messages.iter().enumerate() {
-            let filtered = front
-                .filtered_messages
-                .as_ref()
-                .map(|f| Box::<str>::from(f[i].as_ref()));
-            front_text.set_message(i, Box::<str>::from(msg.as_ref()), filtered);
-        }
-    }
-    {
-        let back = stack
-            .get_data_component::<SignTextBackImpl>()
-            .unwrap_or(&SignTextBackImpl::DEFAULT);
-        back_text.set_color(back.color);
-        back_text.set_has_glowing_text(back.has_glowing_text);
-        for (i, msg) in back.messages.iter().enumerate() {
-            let filtered = back
-                .filtered_messages
-                .as_ref()
-                .map(|f| Box::<str>::from(f[i].as_ref()));
-            back_text.set_message(i, Box::<str>::from(msg.as_ref()), filtered);
-        }
-    }
+    let front = stack
+        .get_data_component::<SignTextFrontImpl>()
+        .unwrap_or(&SignTextFrontImpl::DEFAULT);
+    front_text.apply_item_text(
+        stack.saved_component(DataComponent::SignTextFront),
+        &front.messages,
+        front.filtered_messages.as_ref(),
+        front.color,
+        front.has_glowing_text,
+    );
+    let back = stack
+        .get_data_component::<SignTextBackImpl>()
+        .unwrap_or(&SignTextBackImpl::DEFAULT);
+    back_text.apply_item_text(
+        stack.saved_component(DataComponent::SignTextBack),
+        &back.messages,
+        back.filtered_messages.as_ref(),
+        back.color,
+        back.has_glowing_text,
+    );
     is_waxed.store(
         stack.get_data_component::<WaxedImpl>().is_some(),
         Ordering::Relaxed,
@@ -804,10 +877,18 @@ impl<'a> SignEntityRef<'a> {
             .is_some_and(|id| id != player.gameprofile.id)
     }
 
-    pub(crate) fn remove_components(nbt: &mut NbtCompound) {
-        for key in ["front_text", "back_text", "is_waxed"] {
-            nbt.child_tags.remove(key);
+    /// Vanilla `SignBlockEntity.removeComponentsFromTag`. A component holds no saved tag, so a
+    /// side with a kept line stays in the data too.
+    pub(crate) fn remove_components(&self, nbt: &mut NbtCompound) {
+        for (key, text) in [
+            ("front_text", self.front_text()),
+            ("back_text", self.back_text()),
+        ] {
+            if !text.has_kept_line() {
+                nbt.child_tags.remove(key);
+            }
         }
+        nbt.child_tags.remove("is_waxed");
     }
 
     #[must_use]
