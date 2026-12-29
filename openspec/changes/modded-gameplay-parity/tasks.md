@@ -299,7 +299,7 @@ The chain 6.41, 6.9, 6.10, 6.11 comes first. 6.36 needs 6.41 and 6.23, so a free
 
 The chain 6.25, 6.26, 6.28, 6.32, 6.55, 6.56 comes first. The section "The last world generation design pass" of design.md gives the decisions for 6.32 and 6.51 to 6.59. A line "Size" estimates the changed lines without generated files: S is up to 500, M up to 1500, L more. The commit of a task with a codegen change holds the generated files.
 
-- [ ] 6.25 Feature overlay
+- [x] 6.25 Feature overlay
   - Needs: nothing.
   - Files: `core/server/mod.rs` (`load_datapacks`), `tools/pumpkin-codegen/src/placed_feature.rs`, `data/generated/placed_feature.rs` (by codegen), `data/dynamic_features.rs` (new), `world/generation/feature/mod_features.rs` (new), `world/generation/feature_order.rs`, `world/generation/feature/placed_features.rs`, `world/generation/proto_chunk.rs`, `world/generation/structure/structures/jigsaw.rs`, `core/block/blocks/grass_block.rs`, `tools/vanilla-oracle/FeatureOrderMod.java` (new), `tools/vanilla-oracle/record-feature-order.sh` (new), `tools/vanilla-oracle/README.md`, `world/generation/feature/testdata/neoforge_feature_order.txt` (new), `world/generation/feature/testdata/vanilla_feature_order.txt` (new).
   - First check that `cuboid`, `random_chance` and `randomly_selected` of #189 work on the 26.4.1 tree.
@@ -322,6 +322,8 @@ The chain 6.25, 6.26, 6.28, 6.32, 6.55, 6.56 comes first. The section "The last 
   - Start with the reader and the differential test: they need 6.8 and 6.25. The loader with its conditions waits for 6.9.
   - Add the reader in an IronPumpkin module of `pumpkin-world`, for the 12 feature types of design.md. Extend the parsers of `jigsaw.rs` and `processor.rs`.
   - Load `worldgen/feature` and `worldgen/placed_feature` of the enabled packs in `worldgen_feature_loader.rs`. Evaluate the conditions, collect the names of all files, then decode with the reader, because a selector names other placed features. Skip a file that does not decode or that names a skipped feature, and log it with the vanilla text. Fill the overlay of 6.25 before it freezes. Skip the files on a reload.
+  - Freeze the names of the placed features first, then decode, then register the features and set the biome lists.
+  - Add the variant `Feature::Mod` with the name of a feature of the overlay, and its arm in the `/place feature` command. A placed feature that names a mod feature keeps the name, because `BiomeGenerationSettings.getBoneMealFeatures` compares the feature with a tag.
   - Take the JSON values of mod code through `mods/worldgen.rs`, before the freeze of the content registry.
   - Derive `PartialEq` and `Debug` on the feature structs, one line per struct.
   - Copy the 26.4.1 datapack to the gitignored `assets/datapack/` of the worktree before the differential test. Check that `assets/datapack/data/minecraft/worldgen/feature/ice_crevasse.json` exists: only a 26.4 pack has it.
