@@ -182,6 +182,7 @@ impl BlockEntity for CrafterBlockEntity {
         Some(&self.metadata.loot)
     }
 
+    // A removal unpacks too, so a broken packed crafter drops its loot. Vanilla drops nothing: that loses data.
     fn unpack_loot(&self, access: super::LootAccess<'_>) {
         if self.metadata.loot.unpack(self, &self.items, access) {
             self.enable_filled_slots();
@@ -313,7 +314,6 @@ impl CrafterBlockEntity {
 
     #[must_use]
     pub fn get_redstone_signal(&self) -> u8 {
-        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -347,8 +347,8 @@ impl Inventory for CrafterBlockEntity {
         Self::INVENTORY_SIZE
     }
 
+    // Vanilla reads the list here and in `get_stack`: a read leaves a crafter packed.
     fn is_empty(&self) -> bool {
-        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -357,7 +357,6 @@ impl Inventory for CrafterBlockEntity {
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
-        self.unpack_loot(super::LootAccess::Slot);
         let items = self
             .items
             .read()
@@ -425,7 +424,6 @@ impl Inventory for CrafterBlockEntity {
     /// Vanilla `CrafterBlockEntity.canPlaceItem`: hoppers spread items, a slot only takes more while
     /// no later slot is empty or holds fewer of the same item.
     fn is_valid_slot_for(&self, slot: usize, _stack: &ItemStack) -> bool {
-        self.unpack_loot(super::LootAccess::Slot);
         if slot >= Self::INVENTORY_SIZE || self.is_slot_disabled(slot) {
             return false;
         }

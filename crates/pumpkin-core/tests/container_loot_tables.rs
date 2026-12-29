@@ -19,7 +19,7 @@ use pumpkin_core::{
     block::{
         calculate_comparator_output,
         entities::{
-            BlockEntity, block_entity_from_nbt, crafter::CrafterBlockEntity,
+            BlockEntity, LootAccess, block_entity_from_nbt, crafter::CrafterBlockEntity,
             dispenser::DispenserBlockEntity, hopper::HopperBlockEntity,
         },
     },
@@ -61,6 +61,16 @@ const TYPES: [(&str, &Block); 7] = [
     ("hopper", &Block::HOPPER),
     ("shulker_box", &Block::SHULKER_BOX),
     ("crafter", &Block::CRAFTER),
+    ("chest", &Block::CHEST),
+];
+
+/// The [`TYPES`] that a read unpacks. A crafter is not one, as in vanilla.
+const READ_UNPACKS: [(&str, &Block); 6] = [
+    ("barrel", &Block::BARREL),
+    ("dispenser", &Block::DISPENSER),
+    ("dropper", &Block::DROPPER),
+    ("hopper", &Block::HOPPER),
+    ("shulker_box", &Block::SHULKER_BOX),
     ("chest", &Block::CHEST),
 ];
 
@@ -177,6 +187,8 @@ fn total(inventory: &dyn Inventory) -> u32 {
 /// The number of items that one roll of [`TABLE`] with [`SEED`] gives in a container of the type.
 fn one_roll(id: &str, block: &Block, pos: BlockPos) -> u32 {
     let twin = place(id, block, pos.add(0, 4, 0), TABLE);
+    // A read leaves a crafter packed.
+    twin.unpack_loot(LootAccess::Slot);
     let count = total(inventory(&twin).as_ref());
     assert!(count > 0, "{id}: the table gives nothing");
     count
@@ -292,7 +304,7 @@ fn a_crafter_keeps_its_loot_table() {
 #[test]
 fn the_first_slot_access_gives_the_loot_once() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_100 + index * 16, 150, 0);
         let expected = one_roll(id, block, pos);
         let entity = place(id, block, pos, TABLE);
@@ -332,7 +344,7 @@ fn the_seed_sets_the_slots() {
 #[test]
 fn a_hopper_that_pulls_first_unpacks() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_400 + index * 16, 150, 0);
         let expected = one_roll(id, block, pos);
         let entity = place(id, block, pos, TABLE);
@@ -370,20 +382,14 @@ fn an_insert_unpacks_first_and_keeps_both() {
     }
 }
 
-/// `AbstractContainerMenu.getRedstoneSignalFromContainer` and `CrafterBlockEntity.getRedstoneSignal`.
+/// `AbstractContainerMenu.getRedstoneSignalFromContainer`.
 #[test]
 fn a_comparator_unpacks() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_800 + index * 16, 150, 0);
         let entity = place(id, block, pos, TABLE);
-        let signal = entity
-            .as_any()
-            .downcast_ref::<CrafterBlockEntity>()
-            .map_or_else(
-                || calculate_comparator_output(inventory(&entity).as_ref()),
-                CrafterBlockEntity::get_redstone_signal,
-            );
+        let signal = calculate_comparator_output(inventory(&entity).as_ref());
         assert!(signal > 0, "{id}");
         assert!(!entity.has_loot_table(), "{id}");
     }
@@ -916,4 +922,29 @@ fn an_edit_of_a_packed_container_keeps_the_items_beside_its_table() {
 
     let merged = support::world().get_block_entity(&pos).unwrap();
     assert_eq!(saved_items(merged.as_ref()), 1);
+}
+
+/// `CrafterBlockEntity` overrides `getItem` and `isEmpty` with a read of its list: a comparator, a
+/// hopper and `canPlaceItem` leave it packed. `setItem` and `removeItem` unpack.
+#[test]
+fn a_read_leaves_a_crafter_packed() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_400, 150, 0);
+    let entity = place("crafter", &Block::CRAFTER, pos, TABLE);
+    let crafter = entity
+        .as_any()
+        .downcast_ref::<CrafterBlockEntity>()
+        .unwrap();
+    let hopper = HopperBlockEntity::new(pos.down());
+
+    assert_eq!(crafter.get_redstone_signal(), 0);
+    assert!(crafter.is_empty());
+    assert!(crafter.get_stack(0).is_empty());
+    assert!(crafter.is_valid_slot_for(0, &ItemStack::new(1, &Item::DIAMOND)));
+    let _ = HopperBlockEntity::try_take_from_source(&hopper, inventory(&entity).as_ref());
+    assert_eq!(total(&hopper), 0);
+    assert!(entity.has_loot_table());
+
+    let _ = crafter.remove_stack(0);
+    assert!(!entity.has_loot_table(), "removeItem unpacks");
 }
