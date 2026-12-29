@@ -7073,6 +7073,17 @@ impl World {
             if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
                 pot.exclude_active_roll(&mut load_nbt);
             }
+            // Vanilla `loadAdditional` reads no items beside a table that loads. Items beside a
+            // table that no data pack has stay.
+            if (existing.container_loot().is_some()
+                || existing.as_any().is::<DecoratedPotBlockEntity>())
+                && let Some(table) = load_nbt.get_string("LootTable")
+                && before.get_string("LootTable") != Some(table)
+                && self.get_loot_table(table).is_some()
+            {
+                load_nbt.child_tags.remove("Items");
+                load_nbt.child_tags.remove("item");
+            }
             let Some(reloaded) = block_entity_from_nbt(&load_nbt) else {
                 return Ok(None);
             };

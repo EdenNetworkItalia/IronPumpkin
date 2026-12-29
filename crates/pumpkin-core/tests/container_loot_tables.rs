@@ -845,3 +845,75 @@ fn a_table_that_returns_under_an_open_menu_rolls_with_the_menu_unlocked() {
     assert!(!entity.has_loot_table(), "the update did not unpack");
     assert_eq!(*unlocked.lock().unwrap(), [true]);
 }
+
+/// A live container with no table and no item.
+fn place_empty(id: &str, block: &Block, pos: BlockPos) -> Arc<dyn BlockEntity> {
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", format!("minecraft:{id}"));
+    nbt.put_int("x", pos.0.x);
+    nbt.put_int("y", pos.0.y);
+    nbt.put_int("z", pos.0.z);
+    let entity = block_entity_from_nbt(&nbt).unwrap();
+    world.add_block_entity(entity.clone());
+    entity
+}
+
+fn merge_table(pos: BlockPos, table: &str) {
+    command(&format!(
+        "data merge block {} {} {} {{LootTable:\"{table}\",LootTableSeed:{SEED}L}}",
+        pos.0.x, pos.0.y, pos.0.z
+    ));
+}
+
+fn saved_items(entity: &dyn BlockEntity) -> usize {
+    let nbt = save(entity);
+    item_count(&nbt) + usize::from(nbt.get_compound("item").is_some())
+}
+
+/// `loadAdditional` of a container reads no items beside a table that loads. Items beside a table
+/// that no data pack has stay.
+#[test]
+fn a_merged_table_replaces_the_items_only_when_a_pack_has_it() {
+    let _serial = support::serial();
+    let types = TYPES.into_iter().chain([
+        ("trapped_chest", &Block::TRAPPED_CHEST),
+        ("decorated_pot", &Block::DECORATED_POT),
+    ]);
+    for (index, (id, block)) in (0..).zip(types) {
+        for (z, table, kept) in [(0, TABLE, 0), (16, UNKNOWN, 1)] {
+            let pos = BlockPos::new(11_100 + index * 16, 150, z);
+            let entity = place_empty(id, block, pos);
+            inventory(&entity).set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+            merge_table(pos, table);
+
+            let merged = support::world().get_block_entity(&pos).unwrap();
+            assert_eq!(merged.loot_table_key().as_deref(), Some(table), "{id}");
+            assert_eq!(saved_items(merged.as_ref()), kept, "{id} {table}");
+        }
+    }
+}
+
+/// Items that are beside a table already came there while no pack had it: an edit of another
+/// field keeps them.
+#[test]
+fn an_edit_of_a_packed_container_keeps_the_items_beside_its_table() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_300, 150, 0);
+    let entity = place_empty("chest", &Block::CHEST, pos);
+    inventory(&entity).set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let mut nbt = save(entity.as_ref());
+    nbt.put_string("LootTable", TABLE.to_string());
+    support::world().add_block_entity(block_entity_from_nbt(&nbt).unwrap());
+
+    command(&format!(
+        "data merge block {} {} {} {{CustomName:\"Kept\"}}",
+        pos.0.x, pos.0.y, pos.0.z
+    ));
+
+    let merged = support::world().get_block_entity(&pos).unwrap();
+    assert_eq!(saved_items(merged.as_ref()), 1);
+}
