@@ -142,6 +142,22 @@ impl FlowingLava {
 }
 
 impl FluidBehaviour for FlowingLava {
+    fn can_be_replaced_with(
+        &self,
+        state: Option<FlowingFluidProperties>,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        incoming: &'static Fluid,
+        _direction: BlockDirection,
+    ) -> bool {
+        state.is_none_or(|state| {
+            // Vanilla asks for a height of 4/9. Lava under lava is a full block high.
+            let is_high = state.level.to_index() + 1 >= 4
+                || world.get_fluid(&pos.up()).matches_type(&Fluid::LAVA);
+            is_high && incoming.has_tag(&tag::Fluid::MINECRAFT_WATER)
+        })
+    }
+
     fn placed(
         &self,
         world: &Arc<World>,
@@ -266,7 +282,7 @@ impl FlowingFluid for FlowingLava {
 
         // Vanilla `LavaFluid.spreadTo` down into water: water turns to stone, a waterlogged
         // block stays, and both fizz.
-        // TODO: pass the spread direction; a falling level 8 stands in for `direction == DOWN`.
+        // Water refuses lava from the side, so the lava comes from above here.
         if new_props.level == Level::L8
             && new_props.falling == Falling::True
             && world

@@ -5,7 +5,8 @@ use crate::{
     entity::EntityBase,
     world::World,
 };
-use pumpkin_data::fluid::Fluid;
+use pumpkin_data::fluid::{FlowingFluidProperties, Fluid};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
@@ -36,6 +37,18 @@ impl FlowingWater {
 }
 
 impl FluidBehaviour for FlowingWater {
+    fn can_be_replaced_with(
+        &self,
+        state: Option<FlowingFluidProperties>,
+        _world: &Arc<World>,
+        _pos: &BlockPos,
+        incoming: &'static Fluid,
+        direction: BlockDirection,
+    ) -> bool {
+        state.is_none()
+            || direction == BlockDirection::Down && !incoming.has_tag(&tag::Fluid::MINECRAFT_WATER)
+    }
+
     fn placed(
         &self,
         world: &Arc<World>,

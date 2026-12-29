@@ -1,4 +1,4 @@
-use super::{pathfinder, physics};
+use super::{pathfinder, physics, target_accepts};
 use crate::plugin::level_events;
 use crate::world::World;
 pub use pumpkin_data::fluid::FlowingFluidProperties;
@@ -162,13 +162,10 @@ pub trait FlowingFluid: Send + Sync {
         self.try_flow(world, fluid, block_pos, &state_for_spreading);
     }
 
-    /// Attempts to flow fluid from a position, prioritizing downward flow.
+    /// Spreads the fluid down when the target takes it, else to the sides (vanilla
+    /// `FlowingFluid#spread`).
     ///
-    /// Flow priority:
-    /// 1. Down - if space below, create falling fluid (level 8)
-    /// 2. Sides - spread horizontally using pathfinding
-    ///
-    /// Sources with 3+ adjacent sources also spread to sides when flowing down.
+    /// A flowing fluid over a hole that refuses it stays. A source spreads to the sides there.
     fn try_flow(
         &self,
         world: &Arc<World>,
@@ -177,25 +174,29 @@ pub trait FlowingFluid: Send + Sync {
         props: &FlowingFluidProperties,
     ) {
         let below_pos = block_pos.down();
-        let is_hole = physics::can_be_replaced(world.get_block(&below_pos));
+        let below_state_id = world.get_block_state_id(&below_pos);
+        let is_hole = physics::can_be_replaced(Block::from_state_id(below_state_id));
+        let below_is_same_source = self
+            .get_effective_props(fluid, below_state_id)
+            .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False);
 
-        // Try to flow down first
-        if is_hole {
+        if is_hole
+            && !below_is_same_source
+            && target_accepts(world, &below_pos, fluid, BlockDirection::Down)
+        {
             let falling_props = self.get_flowing(Level::L8, true);
             self.spread_to(world, fluid, block_pos, &below_pos, falling_props);
 
-            // Check if we should also spread to sides
-            if props.level == Level::L8 && props.falling == Falling::False {
-                let source_count = self.count_source_neighbors(world, fluid, block_pos);
-                if source_count >= 3 {
-                    self.flow_to_sides(world, fluid, block_pos, props);
-                }
+            if self.count_source_neighbors(world, fluid, block_pos) >= 3 {
+                self.flow_to_sides(world, fluid, block_pos, props);
             }
             return;
         }
 
-        // Check if fluid should flow to the side(s)
-        self.flow_to_sides(world, fluid, block_pos, props);
+        let is_source = props.level == Level::L8 && props.falling == Falling::False;
+        if is_source || !is_hole {
+            self.flow_to_sides(world, fluid, block_pos, props);
+        }
     }
 
     fn count_source_neighbors(
