@@ -512,6 +512,9 @@ pub(super) struct ModMenu {
     opened: Option<Arc<dyn Inventory>>,
     close_requested: bool,
     closing: bool,
+    /// The container slots that [`MenuAccess::clear_container`] took a stack from, for a
+    /// refused close.
+    cleared: Vec<usize>,
 }
 
 impl ModMenu {
@@ -549,6 +552,7 @@ impl ModMenu {
                 opened,
                 close_requested: false,
                 closing: false,
+                cleared: Vec::new(),
             };
             for (position, slot) in definition.slots.into_iter().enumerate() {
                 let is_shared = matches!(
@@ -625,6 +629,11 @@ impl ModMenu {
     /// the menu, and the client gets the whole menu again. Calls `slotsChanged` when the container
     /// of the menu changed.
     pub(super) fn run_action<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
+        self.run_scoped(action).0
+    }
+
+    /// [`Self::run_action`], and whether the action was refused and rolled back.
+    fn run_scoped<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> (R, bool) {
         let guard = scope::enter();
         if guard.owns() {
             self.undo_own_stacks();
@@ -633,7 +642,8 @@ impl ModMenu {
         if !scope::refused() {
             self.notify_slots_changed();
         }
-        if guard.finish() {
+        let refused = guard.finish();
+        if refused {
             if let Some(container) = &self.container {
                 container.changed.store(false, Ordering::Relaxed);
             }
@@ -641,7 +651,22 @@ impl ModMenu {
                 self.sync_state();
             }
         }
-        result
+        (result, refused)
+    }
+
+    /// The stacks of the slots that `clear_container` covered in a refused close. The rollback
+    /// put them back into the container of a menu that no one opens again.
+    fn take_cleared(&mut self) -> Vec<ItemStack> {
+        let Some(container) = self.container.clone() else {
+            return Vec::new();
+        };
+        let stacks = std::mem::take(&mut self.cleared)
+            .into_iter()
+            .map(|slot| container.remove_stack(slot))
+            .filter(|stack| !stack.is_empty())
+            .collect();
+        container.changed.store(false, Ordering::Relaxed);
+        stacks
     }
 
     /// Makes a refused action put the cursor and the container of the menu back. The root
@@ -709,10 +734,15 @@ impl ScreenHandler for ModMenu {
             return Vec::new();
         }
         self.closing = true;
-        let items = self.take_cursor_items();
+        let mut items = self.take_cursor_items();
         if let Some(player) = as_player(player) {
             let logic = self.logic.clone();
-            self.run_action(|menu| logic.removed(&mut MenuAccess::new(menu), player));
+            self.cleared.clear();
+            let ((), refused) =
+                self.run_scoped(|menu| logic.removed(&mut MenuAccess::new(menu), player));
+            if refused {
+                items.extend(self.take_cleared());
+            }
             if let Some(container) = self.opened.take()
                 && !player.is_spectator()
             {
@@ -907,7 +937,9 @@ impl<'a> MenuAccess<'a> {
     }
 
     /// `clearContainer` for the container of the menu: gives every stack back to the player or
-    /// drops it. Call it in [`MenuLogic::removed`] for a container that keeps no items.
+    /// drops it. Call it in [`MenuLogic::removed`] for a container that keeps no items: the
+    /// stacks that it takes go back to the player also when a resource handler refuses a write
+    /// of the close.
     pub fn clear_container(&mut self, player: &Player) {
         if let Some(container) = self.menu.container.clone() {
             let held = self.menu.held_player();
@@ -915,7 +947,11 @@ impl<'a> MenuAccess<'a> {
                 .as_ref()
                 .map_or(player as &dyn InventoryPlayer, |held| held);
             for index in 0..container.size() {
-                offer_or_drop_stack(player, container.remove_stack(index));
+                let stack = container.remove_stack(index);
+                if !stack.is_empty() {
+                    self.menu.cleared.push(index);
+                }
+                offer_or_drop_stack(player, stack);
             }
         }
     }

@@ -259,6 +259,8 @@ mod tests {
     use crate::{
         data::datapack::DatapackManager, server::recipe::RecipeManager, world::loot::LootTableRef,
     };
+    use pumpkin_data::dynamic::ContentIds;
+    use pumpkin_inventory::recipe_index;
 
     const LOOT_TABLE: &[u8] = br#"{"type":"minecraft:block","pools":[]}"#;
 
@@ -403,6 +405,10 @@ mod tests {
         assert!(loaded[0].known_packs.is_empty());
     }
 
+    /// A vanilla stonecutter recipe with another result.
+    const RECIPE: &[u8] = br#"{"type":"minecraft:stonecutting","ingredient":"minecraft:stone","result":{"id":"minecraft:emerald","count":3}}"#;
+    const RECIPE_ID: &str = "minecraft:stone_slab_from_stone_stonecutting";
+
     #[test]
     fn a_mod_pack_overrides_vanilla() {
         let vanilla = pools(&DatapackManager::new(), "minecraft:blocks/stone").unwrap();
@@ -410,9 +416,32 @@ mod tests {
             vanilla, 2,
             "the test needs a vanilla table that is not the override"
         );
-        let files: PackFiles = &[("data/minecraft/loot_table/blocks/stone.json", TWO_POOLS)];
-        let manager = load(&[pack("gems", files)], &[]);
+        let files: PackFiles = &[
+            ("data/minecraft/loot_table/blocks/stone.json", TWO_POOLS),
+            (
+                "data/minecraft/recipe/stone_slab_from_stone_stonecutting.json",
+                RECIPE,
+            ),
+        ];
+        let recipes = RecipeManager::default();
+        let world = tempfile::tempdir().unwrap();
+        let mod_root = tempfile::tempdir().unwrap();
+        let manager = DatapackManager::new();
+        manager.load_all_with_mod_packs(
+            world.path(),
+            &[],
+            &recipes,
+            &[pack("gems", files)],
+            mod_root.path(),
+        );
         assert_eq!(pools(&manager, "minecraft:blocks/stone"), Some(2));
+        // The recipe that the stonecutter offers under the vanilla id is the one of the mod.
+        let results: Vec<(String, u8)> = recipe_index::current()
+            .stonecutter_recipes(ContentIds::Real)
+            .filter(|recipe| recipe.recipe_id == RECIPE_ID)
+            .map(|recipe| (recipe.result.item_id.clone(), recipe.result.count))
+            .collect();
+        assert_eq!(results, [("minecraft:emerald".to_owned(), 3)]);
     }
 
     #[test]

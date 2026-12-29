@@ -30,25 +30,35 @@ use ironpumpkin_mods::{
         entity::{
             Entity, EntityBase,
             mob::conversion::{ConversionParams, convert_to},
+            player::Player,
             r#type::from_type,
         },
         net::java::neoforge::{ConnectionType, NegotiatedState},
         plugin::{
             BoxFuture, EventHandler, EventPriority, Payload,
-            api::events::network::ConnectionProtocol,
+            api::events::network::ConnectionProtocol, attachments as hooks,
+            network_events::send_to_player,
             player::player_spawn_location::PlayerSpawnLocationEvent, startup::STARTUP_HOOK,
         },
         server::Server,
         world::World,
     },
-    pumpkin_data::{dimension::Dimension, entity::EntityType},
+    pumpkin_data::{dimension::Dimension, entity::EntityType, packet::CURRENT_MC_VERSION},
     pumpkin_util::math::{vector2::Vector2, vector3::Vector3},
     pumpkin_world::chunk::io::Dirtiable,
     register_mod,
 };
 use pumpkin_config::world::LevelConfig;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::java::neoforge::{NetworkChannel, NetworkPayloadSetup};
+use pumpkin_protocol::{
+    java::{
+        client::play::CCustomPayload,
+        neoforge::{NetworkChannel, NetworkPayloadSetup},
+        packet_decoder::TCPNetworkDecoder,
+    },
+    packet::MultiVersionJavaPacket,
+    ser::NetworkReadExt,
+};
 use pumpkin_util::identifier::Identifier;
 use pumpkin_world::{dimension::into_level, world_info::LevelData};
 
@@ -62,6 +72,30 @@ static FRAGILE: OnceLock<AttachmentType<i32>> = OnceLock::new();
 static SOUL: OnceLock<AttachmentType<i32>> = OnceLock::new();
 /// Serialized, copy on death, with a copy handler that panics.
 static CURSED: OnceLock<AttachmentType<i32>> = OnceLock::new();
+/// Its clone waits at [`GATE`], so a read of the value holds its lock for as long as a test needs.
+static GATED: OnceLock<AttachmentType<Gated>> = OnceLock::new();
+/// The next clone of a [`Gated`] reports on the first channel and waits for the second.
+static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+
+struct Gated;
+
+/// A call that changes the value of [`Gated`] in the chunk.
+type Change = fn(&World, Vector2<i32>);
+
+impl Clone for Gated {
+    fn clone(&self) -> Self {
+        let gate = GATE.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        Self
+    }
+}
+
+fn gated() -> AttachmentType<Gated> {
+    *GATED.get().unwrap()
+}
 
 fn a() -> AttachmentType<i32> {
     *A.get().unwrap()
@@ -145,6 +179,12 @@ impl NativeMod for ReviewMod {
                 .unwrap(),
             )
             .unwrap();
+        GATED
+            .set(
+                cx.register_attachment_type("review:gated", AttachmentTypeBuilder::new(|| Gated))
+                    .unwrap(),
+            )
+            .unwrap_or_else(|_| panic!("one registration"));
         SOUL.set(
             cx.register_attachment_type(
                 "review:soul",
@@ -273,6 +313,137 @@ fn a_sync_predicate_reads_the_holder() {
     support::RUNTIME.block_on(world.remove_player(&player, false));
 }
 
+/// `AttachmentSync.syncInitialAttachments` asks `sendToPlayer` of each type for the new viewer.
+#[test]
+fn the_first_sync_asks_the_sync_handler() {
+    let world = started();
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("ReviewFirstSync", neoforge_client());
+    let entity = player.get_entity();
+    // The handler of `owner_gated` refuses every player while the holder has no `b`.
+    entity.set_data(owner_gated(), 7);
+    hooks::sync_player(&player);
+    let refused = sync_payloads_so_far(&player);
+    entity.set_data(b(), 1);
+    hooks::sync_player(&player);
+    let accepted = sync_payloads_so_far(&player);
+
+    support::RUNTIME.block_on(async {
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert_eq!(payloads_until(&mut decoder, refused).await, 0);
+        assert_eq!(payloads_until(&mut decoder, accepted).await, 1);
+    });
+    support::RUNTIME.block_on(world.remove_player(&player, false));
+}
+
+/// Sends a marker after the sync payloads sent so far.
+fn sync_payloads_so_far(player: &Player) -> &'static str {
+    send_to_player(player, "minecraft:brand", b"marker").unwrap();
+    "minecraft:brand"
+}
+
+/// The attachment sync payloads before the next marker.
+async fn payloads_until(
+    decoder: &mut TCPNetworkDecoder<tokio::io::BufReader<tokio::net::TcpStream>>,
+    marker: &str,
+) -> usize {
+    let mut found = 0;
+    loop {
+        let packet = tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        if packet.id != CCustomPayload::to_id(CURRENT_MC_VERSION) {
+            continue;
+        }
+        let channel = (&packet.payload[..]).get_str().unwrap().to_string();
+        if channel == marker {
+            return found;
+        }
+        found += usize::from(channel == SYNC_ATTACHMENTS_CHANNEL);
+    }
+}
+
+/// A save takes the unsaved mark before it copies the chunk, so the mark follows the change:
+/// also the change of a `with_data` that panics.
+#[test]
+fn a_save_during_a_change_leaves_the_chunk_unsaved() {
+    let world = started();
+    let pos = Vector2::new(4, 4);
+    load_chunk(&world, pos);
+    let raw = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
+    let holder = attachments::chunk(&world, pos).unwrap();
+    holder.set_data(soul(), 1);
+    // The calls that leave the chunk saved after their change.
+    let mut unmarked = Vec::new();
+
+    holder.with_data(soul(), |value| {
+        raw.mark_dirty(false);
+        *value += 1;
+    });
+    if !raw.is_dirty() {
+        unmarked.push("with_data");
+    }
+
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        holder.with_data(soul(), |value| {
+            raw.mark_dirty(false);
+            *value += 1;
+            panic!("a mod closure panics");
+        });
+    }));
+    assert!(panicked.is_err());
+    if !raw.is_dirty() {
+        unmarked.push("with_data that panics");
+    }
+
+    // `set_data` and `remove_data` wait for a reader of the value. The save runs meanwhile.
+    holder.set_data(gated(), Gated);
+    let changes: [(&str, Change); 2] = [
+        ("set_data", |world, pos| {
+            attachments::chunk(world, pos)
+                .unwrap()
+                .set_data(gated(), Gated);
+        }),
+        ("remove_data", |world, pos| {
+            attachments::chunk(world, pos).unwrap().remove_data(gated());
+        }),
+    ];
+    for (name, change) in changes {
+        let (entered, has_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        *GATE.lock().unwrap() = Some((entered, released));
+        let reader = {
+            let world = world.clone();
+            std::thread::spawn(move || {
+                attachments::chunk(&world, pos)
+                    .unwrap()
+                    .get_existing_data(gated());
+            })
+        };
+        has_entered.recv_timeout(HANG).unwrap();
+        raw.mark_dirty(false);
+        let writer = {
+            let world = world.clone();
+            std::thread::spawn(move || change(&world, pos))
+        };
+        // Time for the writer to reach the lock of the value: a mark that it set before is
+        // there by now.
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while !raw.is_dirty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        raw.mark_dirty(false);
+        release.send(()).unwrap();
+        reader.join().unwrap();
+        writer.join().unwrap();
+        if !raw.is_dirty() {
+            unmarked.push(name);
+        }
+    }
+    assert!(unmarked.is_empty(), "{unmarked:?}");
+}
+
 /// `NeoForge` catches a failing serializer read and loads the other attachments.
 #[test]
 fn a_panicking_serializer_read_skips_only_its_attachment() {
@@ -351,11 +522,7 @@ fn a_zombie_that_becomes_a_drowned_keeps_its_copy_on_death_types() {
     assert!(!drowned.has_data(a()), "no serializer");
 }
 
-/// `NeoForge` mods mark a chunk unsaved after an in-place change; `with_data` marks it.
-#[test]
-fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
-    let world = started();
-    let pos = Vector2::new(3, 3);
+fn load_chunk(world: &World, pos: Vector2<i32>) {
     {
         let mut loading = world.level.chunk_loading.lock().unwrap();
         loading.add_force_ticket(pos);
@@ -366,6 +533,14 @@ fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// `NeoForge` mods mark a chunk unsaved after an in-place change; `with_data` marks it.
+#[test]
+fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
+    let world = started();
+    let pos = Vector2::new(3, 3);
+    load_chunk(&world, pos);
     let raw = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
     let holder = attachments::chunk(&world, pos).unwrap();
     holder.set_data(soul(), 1);

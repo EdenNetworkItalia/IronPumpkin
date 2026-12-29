@@ -1366,3 +1366,120 @@ fn a_rolled_back_drop_makes_no_copy() {
     let after = u32::from(in_slot()) + dropped();
     assert_eq!((before, after), (5, 5), "in the slot {}", in_slot());
 }
+
+/// A menu with a preview result in its container and a handler that refuses every insert:
+/// `slots_changed` writes the handler once the menu is armed, so the close action is refused.
+struct Refusing {
+    log: Log,
+    armed: AtomicBool,
+    /// `removed` writes the handler before `clear_container`.
+    refused_first: bool,
+    clears: bool,
+}
+
+const RESULT: usize = 2;
+const TANK: usize = 3;
+
+impl MenuLogic for Refusing {
+    fn slots_changed(&self, menu: &mut MenuAccess<'_>) {
+        push(&self.log, "changed");
+        if self.armed.load(Ordering::Relaxed) {
+            menu.set_item(TANK, stack(1, &Item::DIAMOND));
+        }
+    }
+
+    fn removed(&self, menu: &mut MenuAccess<'_>, player: &Player) {
+        push(&self.log, "removed");
+        if self.refused_first {
+            menu.set_item(TANK, stack(1, &Item::DIAMOND));
+        }
+        if self.clears {
+            // The result is a preview: it does not go back.
+            menu.set_item(RESULT, ItemStack::EMPTY.clone());
+            menu.clear_container(player);
+        }
+    }
+}
+
+/// The rollback of a refused close leaves nothing behind in the closed menu: the slots that
+/// `clear_container` emptied go back to the player once, with the cursor. A preview that the mod
+/// removed before the call stays, and a menu that never calls it keeps its stacks.
+#[test]
+fn a_refused_close_returns_the_cleared_stacks_once() {
+    let _serial = support::serial();
+    for (name, refused_first, clears, disconnects) in [
+        ("RefusedCloser", false, true, false),
+        ("EarlyRefusedCloser", true, true, false),
+        ("RefusedLeaver", false, true, true),
+        ("RefusedKeeper", true, false, false),
+    ] {
+        let player = support::player(name);
+        let log: Log = Arc::default();
+        let mut tank = Recording::new(ItemStacksResourceHandler::new(1, 64), &log);
+        tank.refuse_insert = true;
+        let tank = Arc::new(tank);
+        let shared: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(5));
+        let mut definition = MenuDefinition::new(WindowType::Generic9x1, title()).with_container(3);
+        for index in 0..3 {
+            definition = definition.slot(SlotDefinition::new(SlotSource::MenuContainer, index));
+        }
+        definition = definition.slot(SlotDefinition::new(SlotSource::Handler(tank.clone()), 0));
+        for index in 0..5 {
+            definition = definition.slot(SlotDefinition::new(
+                SlotSource::Container(shared.clone()),
+                index,
+            ));
+        }
+        let logic = Arc::new(Refusing {
+            log: Arc::default(),
+            armed: AtomicBool::new(false),
+            refused_first,
+            clears,
+        });
+        let menu = open_menu(&player, definition.player_inventory(), logic.clone()).unwrap();
+        menu.with(|menu| {
+            menu.set_item(0, stack(5, &Item::NETHER_STAR));
+            menu.set_item(1, stack(3, &Item::COAL));
+            menu.set_item(RESULT, stack(1, &Item::EMERALD));
+            menu.set_carried(stack(2, &Item::GOLD_INGOT));
+        });
+        logic.armed.store(true, Ordering::Relaxed);
+
+        if disconnects {
+            finish_within(&player, |player| {
+                support::RUNTIME.block_on(player.remove(true));
+            });
+        } else {
+            finish_within(&player, |player| player.close_handled_screen());
+        }
+        // Neither a click nor a second close gives anything again.
+        click(&player, menu.sync_id(), 0, 0, SlotActionType::Pickup);
+        click(&player, menu.sync_id(), 0, 0, SlotActionType::QuickMove);
+        finish_within(&player, |player| player.close_handled_screen());
+
+        let held = [
+            &Item::NETHER_STAR,
+            &Item::COAL,
+            &Item::EMERALD,
+            &Item::GOLD_INGOT,
+            &Item::DIAMOND,
+        ]
+        .map(|item| player_count(&player, item));
+        let left = menu.with(|menu| [0, 1, RESULT].map(|slot| menu.get_item(slot).item_count));
+        if clears {
+            assert_eq!(held, [5, 3, 0, 2, 0], "{name}");
+            assert_eq!(left, [0, 0, 1], "{name}");
+        } else {
+            assert_eq!(held, [0, 0, 0, 2, 0], "{name}");
+            assert_eq!(left, [5, 3, 1], "{name}");
+        }
+        assert_eq!(tank.get_amount_as_long(0), 0, "{name}");
+        // The fill, then the close. `slots_changed` runs no second time for the close.
+        let expected: &[&str] = if refused_first {
+            &["changed", "removed"]
+        } else {
+            &["changed", "removed", "changed"]
+        };
+        assert_eq!(entries(&logic.log), expected, "{name}");
+    }
+}

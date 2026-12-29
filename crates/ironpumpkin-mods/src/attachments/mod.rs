@@ -212,7 +212,8 @@ where
 /// `NeoForge`: `AttachmentSyncHandler`. The `read` method of `NeoForge` runs on the client and
 /// has no server counterpart.
 pub trait AttachmentSyncHandler<T>: Send + Sync + 'static {
-    /// Whether `to` gets the value of `holder` when it changes. Default: every player.
+    /// Whether `to` gets the value of `holder`, when it changes and when `to` starts to see the
+    /// holder. Default: every player.
     fn send_to_player(&self, _holder: &AttachmentHolder<'_>, _to: &Player) -> bool {
         true
     }
@@ -746,16 +747,27 @@ mod private {
         fn changed(&self) {}
         /// `syncData` of the holder for a type with a sync handler.
         fn sync(&self, entry: &'static dyn ErasedType);
-        /// Runs `f` on the value of `ty` in `cell`, after `changed`.
+        /// Runs `f` on the value of `ty` in `cell`, then `changed`.
         fn with_cell<T: Send + Sync + 'static, R>(
             &self,
             ty: AttachmentType<T>,
             cell: &AttachmentCell,
             f: impl FnOnce(&mut T) -> R,
         ) -> R {
-            self.changed();
+            // Declared before the lock, so it drops after the unlock.
+            let _changed = Changed(self);
             let mut guard = cell::lock(cell, ty.name());
             f(typed(&mut guard, ty))
+        }
+    }
+
+    /// Calls [`Holder::changed`] when it drops. A save takes the unsaved mark before it copies
+    /// the values, so the mark follows the change, also when a closure of a mod panics.
+    pub struct Changed<'a, H: Holder + ?Sized>(pub &'a H);
+
+    impl<H: Holder + ?Sized> Drop for Changed<'_, H> {
+        fn drop(&mut self) {
+            self.0.changed();
         }
     }
 }
@@ -904,7 +916,7 @@ pub trait AttachmentAccess: private::Holder {
     ///
     /// `NeoForge`: `IAttachmentHolder#setData`.
     fn set_data<T: Send + Sync + 'static>(&self, ty: AttachmentType<T>, value: T) -> Option<T> {
-        self.changed();
+        let changed = private::Changed(self);
         let slot = self.slot();
         let inserted = insert(&slot, ty.index(), ty.name(), Box::new(value), &self.view());
         let previous = match inserted {
@@ -915,6 +927,7 @@ pub trait AttachmentAccess: private::Holder {
             }
         };
         drop(slot);
+        drop(changed);
         self.sync(ty.erased());
         previous
     }
@@ -923,7 +936,7 @@ pub trait AttachmentAccess: private::Holder {
     ///
     /// `NeoForge`: `IAttachmentHolder#removeData`.
     fn remove_data<T: Send + Sync + 'static>(&self, ty: AttachmentType<T>) -> Option<T> {
-        self.changed();
+        let changed = private::Changed(self);
         let slot = self.existing_slot()?;
         let (removed, replaced) = {
             let mut guard = slot.lock();
@@ -939,6 +952,7 @@ pub trait AttachmentAccess: private::Holder {
             let mut guard = cell::lock(&cell, ty.name());
             take_value(std::mem::replace(&mut *guard, Box::new(())))
         });
+        drop(changed);
         self.sync(ty.erased());
         previous
     }
