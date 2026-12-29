@@ -2115,6 +2115,42 @@ impl LivingEntity {
         self.reset_attributes_where(|id| id == attribute.id);
     }
 
+    /// The modifiers that stay at a respawn. Vanilla `ServerPlayer#restoreFrom` gives the new
+    /// player the base values, and the permanent modifiers only when the player did not die. The
+    /// equipment gives its modifiers again, so they stay here.
+    pub(crate) fn restore_attribute_modifiers(&self, keep_permanent: bool) {
+        let equipment: Vec<(u8, String)> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let mut changed = Vec::new();
+        for (id, instance) in self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            let worn = |modifier: &str| equipment.iter().any(|(a, m)| a == id && m == modifier);
+            let count = instance.modifiers.len();
+            instance
+                .permanent_modifiers
+                .retain(|modifier| keep_permanent || worn(modifier));
+            let permanent = &instance.permanent_modifiers;
+            instance
+                .modifiers
+                .retain(|modifier| worn(&modifier.id) || permanent.contains(&modifier.id));
+            if instance.modifiers.len() != count {
+                instance.mark_dirty();
+                changed.extend(attributes_by_id(*id).cloned());
+            }
+        }
+        crate::entity::attributes::send_attribute_updates_for_living(self, changed);
+    }
+
     fn reset_attributes_where(&self, is_reset: impl Fn(u8) -> bool) {
         let mut kept: Vec<(u8, String)> = self
             .equipment_attribute_modifier_ids

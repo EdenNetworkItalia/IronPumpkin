@@ -2,6 +2,7 @@
 //! dimension is missing or broken.
 
 use super::{board_boat, force_test_chunk, live_copies, saved_ride};
+use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::player::Player;
 use crate::entity::{EntityBase, NBTStorage, ai::test_support, r#type::from_type};
 use crate::plugin::{
@@ -10,6 +11,7 @@ use crate::plugin::{
 };
 use crate::server::Server;
 use crate::world::World;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::{dimension::Dimension, effect::StatusEffect, entity::EntityType};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
@@ -805,6 +807,43 @@ async fn a_return_from_the_end_keeps_inactive_data_and_a_death_drops_it() -> Tes
     assert!(ids(&saved, "active_effects").is_empty());
     let mana = attribute(&saved, "gone:max_mana").ok_or("the attribute is lost")?;
     assert!(!mana.has("modifiers"));
+    Ok(())
+}
+
+/// Vanilla `ServerPlayer#restoreFrom`: the new player takes the base values, and the permanent
+/// modifiers only when it did not die.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_respawn_restores_the_attributes_as_vanilla() -> TestResult {
+    let mut fixture = fixture().await?;
+    drain(std::mem::replace(&mut fixture.peer, tokio::io::duplex(1).0));
+    fixture.load_world_spawn().await;
+    let living = &fixture.player.living_entity;
+    let modifier = |id: &str| Modifier {
+        id: id.to_owned(),
+        amount: 2.0,
+        operation: ModifierOperation::Add,
+    };
+    let state = || {
+        (
+            living.get_attribute_base(&Attributes::MAX_HEALTH),
+            living.get_attribute_value(&Attributes::MAX_HEALTH),
+            living.get_attribute_value(&Attributes::ARMOR),
+        )
+    };
+    living.set_attribute_base(&Attributes::MAX_HEALTH, 30.0);
+    living.update_attribute(&Attributes::MAX_HEALTH, |instance| {
+        instance.add_or_replace_permanent_modifier(modifier("test:permanent"));
+    });
+    living.update_attribute(&Attributes::ARMOR, |instance| {
+        instance.add_or_replace_modifier(modifier("test:transient"));
+    });
+    assert_eq!(state(), (30.0, 32.0, 2.0));
+
+    without_answer(fixture.world.respawn_player(&fixture.player, true)).await;
+    assert_eq!(state(), (30.0, 32.0, 0.0));
+    without_answer(fixture.world.respawn_player(&fixture.player, false)).await;
+    assert_eq!(state(), (30.0, 30.0, 0.0));
+    assert_eq!(living.health.load(), 30.0);
     Ok(())
 }
 
