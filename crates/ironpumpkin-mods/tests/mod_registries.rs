@@ -47,7 +47,9 @@ use ironpumpkin_mods::{
         packet::CURRENT_MC_VERSION,
         sound::{Sound, SoundCategory},
     },
-    register_mod, registry,
+    register_mod,
+    registration::EntityAttributeModificationEvent,
+    registry,
     server::Server,
     sound_events::{self, RegisterSoundEvent, SoundEvent, SoundEventBuilder},
 };
@@ -134,6 +136,12 @@ impl NativeMod for RegMod {
             true,
             false,
         );
+    }
+
+    fn entity_attribute_modification(&self, event: &mut EntityAttributeModificationEvent) {
+        for entity_type in [GOLEM, "minecraft:player"] {
+            event.add(entity_type, MANA, 20.0).unwrap();
+        }
     }
 }
 
@@ -445,6 +453,35 @@ fn a_mod_attribute_on_a_mod_entity_has_its_base_value_and_accepts_modifiers() {
         entity_attributes::base_value(living, &Attributes::MAX_HEALTH),
         20.0
     );
+}
+
+/// `AttributeInstance#pack` saves the permanent modifiers only.
+#[test]
+fn the_save_has_the_permanent_modifiers_of_a_mod_attribute() {
+    server();
+    let player = support::player("Mana");
+    let living = &player.living_entity;
+    let modifier = |id: &str| AttributeModifier {
+        id: id.to_owned(),
+        amount: 1.0,
+        operation: ModifierOperation::Add,
+    };
+    entity_attributes::add_modifier(living, mana(), modifier("regmod:permanent"));
+    entity_attributes::add_transient_modifier(living, mana(), modifier("regmod:transient"));
+    assert_eq!(entity_attributes::value(living, mana()), 22.0);
+
+    let mut saved = NbtCompound::new();
+    living.write_living_nbt(&mut saved);
+    let saved: Vec<&str> = saved
+        .get_list("attributes")
+        .unwrap()
+        .iter()
+        .filter_map(NbtTag::extract_compound)
+        .filter(|entry| entry.get_string("id") == Some(MANA))
+        .flat_map(|entry| entry.get_list("modifiers").unwrap())
+        .filter_map(|modifier| modifier.extract_compound()?.get_string("id"))
+        .collect();
+    assert_eq!(saved, ["regmod:permanent"]);
 }
 
 /// Writes `component` for a client with `ids` and returns the bytes.

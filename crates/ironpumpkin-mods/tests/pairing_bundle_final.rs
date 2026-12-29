@@ -60,6 +60,7 @@ use ironpumpkin_mods::{
     },
     pumpkin_util::math::vector3::Vector3,
     register_mod,
+    registration::EntityAttributeModificationEvent,
 };
 use pumpkin_protocol::{
     ConnectionState, ServerPacket,
@@ -156,6 +157,10 @@ impl NativeMod for ReviewMod {
             spawn,
         )
         .unwrap();
+    }
+
+    fn entity_attribute_modification(&self, event: &mut EntityAttributeModificationEvent) {
+        event.add(TURRET, Attributes::MAX_HEALTH, 20.0).unwrap();
     }
 }
 

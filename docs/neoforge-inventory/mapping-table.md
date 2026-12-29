@@ -1767,7 +1767,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 | `net.minecraft.world.entity.ai.attributes.Attributes` | 79 | same | `entity_attributes::Attributes` (the generated constants), `entity_attributes::attribute` by name |
 | `net.minecraft.world.entity.ai.attributes.AttributeModifier` | 73 | same | `entity_attributes::AttributeModifier` |
 | `net.minecraft.world.entity.ai.attributes.AttributeModifier$Operation` | 65 | same | `types.attribute-operation` |
-| `net.minecraft.world.entity.ai.attributes.AttributeInstance` | 62 | same | `entity_attributes::base_value`, `set_base_value`, `modifiers`, `add_modifier`, `remove_modifier`, `value` |
+| `net.minecraft.world.entity.ai.attributes.AttributeInstance` | 62 | same | `entity_attributes::base_value`, `set_base_value`, `modifiers`, `add_modifier`, `add_transient_modifier`, `remove_modifier`, `value` |
 | `net.minecraft.world.entity.ai.attributes.Attribute` | 56 | same | `entity_attributes::Attributes`, `entity_attributes::attribute` by name; registered with `entity_attributes::AttributeBuilder` |
 | `net.minecraft.world.entity.ai.attributes.AttributeSupplier` | 38 | same | `registration.entity-attribute-creation-event` |
 | `net.minecraft.world.entity.ai.attributes.AttributeSupplier$Builder` | 38 | same | `types.attribute-value` |

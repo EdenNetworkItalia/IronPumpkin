@@ -4,11 +4,13 @@
 //! registered in `Registries.ATTRIBUTE`, and the `AttributeInstance` that
 //! `LivingEntity#getAttribute` returns: base value, modifiers and value.
 //!
-//! The functions answer for vanilla, `NeoForge` and mod attributes alike. An entity whose type
-//! has no base value for an attribute starts from the default value of the attribute. A change of
-//! a syncable attribute goes to the clients that know it: a vanilla client gets the vanilla
-//! attributes only. `IronPumpkin` does not save attributes, so a base value or modifier set here
-//! lasts until the entity unloads.
+//! The functions answer for vanilla, `NeoForge` and mod attributes alike. An entity has the
+//! attributes of its type: a mod gives its own to a type with
+//! [`EntityAttributeModificationEvent`](crate::registration::EntityAttributeModificationEvent). On
+//! an entity without the attribute, a read answers the default value and a change does nothing,
+//! where `LivingEntity#getAttribute` returns null. A change of a syncable attribute goes to the
+//! clients that know it: a vanilla client gets the vanilla attributes only. Base values and
+//! permanent modifiers are in the save of the entity.
 //!
 //! `IronPumpkin` registers the `NeoForge` attributes [`SWIM_SPEED`], [`CREATIVE_FLIGHT`] and
 //! [`GLIDING_FLIGHT`] with the defaults of `NeoForgeMod`. The swim speed scales the swim speed of
@@ -148,9 +150,23 @@ pub fn modifiers(entity: &LivingEntity, attribute: &Attributes) -> Vec<Attribute
         .map_or_else(Vec::new, |instance| instance.modifiers.clone())
 }
 
-/// Adds the modifier to the attribute on the entity, replacing a modifier with the same id.
+/// Adds the modifier to the attribute on the entity, replacing a modifier with the same id. The
+/// save of the entity has it, and a player loses it at a death.
 /// `NeoForge`: `AttributeInstance#addOrReplacePermanentModifier`.
 pub fn add_modifier(entity: &LivingEntity, attribute: &Attributes, modifier: AttributeModifier) {
+    entity.update_attribute(attribute, |instance| {
+        instance.add_or_replace_permanent_modifier(modifier);
+    });
+    send_attribute_updates_for_living(entity, vec![attribute.clone()]);
+}
+
+/// Adds the modifier as [`add_modifier`] does, until the entity unloads: the save does not have
+/// it. `NeoForge`: `AttributeInstance#addOrUpdateTransientModifier`.
+pub fn add_transient_modifier(
+    entity: &LivingEntity,
+    attribute: &Attributes,
+    modifier: AttributeModifier,
+) {
     entity.update_attribute(attribute, |instance| {
         instance.add_or_replace_modifier(modifier);
     });

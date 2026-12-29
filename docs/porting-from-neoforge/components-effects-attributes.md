@@ -20,7 +20,7 @@ In IronPumpkin, a mod registers them with `ModInit::register_data_component_type
 | **Effect in a command** | `/effect give @s othermod:speed`, with tab completion of every registered effect | The same. The `effect` argument resolves the full name, so `othermod:speed` is never vanilla speed and an unknown namespace is an error, and the tab completion lists the mod effects after the vanilla ones. |
 | **Effect on an entity** | `entity.addEffect(new MobEffectInstance(..))`, `hasEffect`, `getEffect`, `removeEffect` | `mob_effects::add_effect(entity, mob_effects::instance(..))`, `has_effect`, `get_effect`, `remove_effect` |
 | **Attribute** | `RangedAttribute`, `PercentageAttribute`, `BooleanAttribute`, `setSyncable` | `AttributeBuilder::ranged`, `AttributeBuilder::boolean`, `AttributeBuilder::new`, `.syncable(..)` |
-| **Attribute on an entity** | `entity.getAttribute(ATTR)` and its `AttributeInstance` | `entity_attributes::value`, `base_value`, `set_base_value`, `modifiers`, `add_modifier`, `remove_modifier` |
+| **Attribute on an entity** | `entity.getAttribute(ATTR)` and its `AttributeInstance` | `entity_attributes::value`, `base_value`, `set_base_value`, `modifiers`, `add_modifier` (permanent, in the save), `add_transient_modifier`, `remove_modifier` |
 | **NeoForge attributes** | `NeoForgeMod.SWIM_SPEED`, `CREATIVE_FLIGHT`, `GLIDING_FLIGHT` | `entity_attributes::SWIM_SPEED`, `CREATIVE_FLIGHT`, `GLIDING_FLIGHT`. The server registers them with the ids of a NeoForge server. |
 | **Vanilla client** | Not supported by NeoForge with these mods | Gets no mod component, mod effect or mod attribute. It plays a mod sound if its resource pack has it, and creative flight reaches it as the may-fly ability. |
 
@@ -206,4 +206,4 @@ A vanilla client gets none of them. It still sees the particles of a mod effect,
 - Do not send the id of a mod sound event from `registry::id_of` to a client. The sound event registry is not synced, so no client knows the id. Play the sound by name with `sound_events::play_sound`.
 - Do not give a component type a custom binary stream codec on the Java side without `DataComponentTypeBuilder::stream_codec`: the client reads other bytes than the server writes and disconnects.
 - Do not expect a vanilla client to show a mod component, a mod effect or a mod attribute.
-- Do not expect attributes in a save. Pumpkin does not save the attributes of an entity yet, so a base value or a modifier lasts until the entity unloads.
+- Do not change a mod attribute on an entity type that does not have it: as on NeoForge, the entity has no instance of it and the change does nothing. Give it to the type with `NativeMod::entity_attribute_modification`.
