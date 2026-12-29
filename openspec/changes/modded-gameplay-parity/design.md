@@ -95,7 +95,7 @@ The rule gives these results for the parts that 26.4.1 adds or changes. The coun
 | Mod datapack registries | `DataPackRegistryEvent.NewRegistry` 15 mods; the 26.4.1 name is `NewDatapackRegistryEvent` | task 6.45 |
 | Biome modifier types | `biome_modifier_serializer` 10 mods | task 6.28 |
 | Fluid ingredient types | `fluid_ingredient_type` 1 mod | task 6.11 |
-| Structure modifiers | `structure_modifier_serializer` 1 mod | task 6.31, with mod structures |
+| Structure modifiers | `structure_modifier_serializer` 1 mod | task 6.58, with mod structures (6.55) |
 | Command suggestion types | `SuggestionProviders.register` 1 mod (Custom Machinery) | no task: both providers list server data, and the server already sends such a provider as `minecraft:ask_server` |
 | `context_key_set` | not measurable: no mod registers into it in 21.1 | no task |
 
@@ -633,9 +633,7 @@ The builder has the parts of `ModifiableBiomeInfo.BiomeInfo.Builder`: climate, e
 
 The client needs the changed climate, attributes and effects. NeoForge removes the known pack mark of a biome whose network form changed, so the client gets the full entry (`ServerLifecycleHooks.ensureProperSync`). Pumpkin writes the changed fields into the entry of `minecraft:worldgen/biome` in the registry data, for each connection, because these fields hold vanilla values only.
 
-The carver list accepts the vanilla carvers. The built-in types `add_carvers` and `remove_carvers` and mod carvers come with the carver work of the last design pass.
-
-`add_carvers`, `carver_type`, `chunk_generator`, `biome_source`, `density_function_type`, mod biomes, mod structures and structure modifiers come last, in one design pass. The generator computes one carver list per dimension (`uniform_carvers`), the biome id is `u8`, and the structure keys and their save keys are generated. That pass decides between two routes. Option S1 of `research/worldgen-tickets.md` section 3.4 is an engine change: an overlay of the structure keys across about 8 files. The other route is the source patch route of M4 task 2.1.2. A modpack then patches the server source itself.
+The carver list accepts the vanilla carvers. The next section adds the built-in types `add_carvers` and `remove_carvers` and the mod carvers. It also covers the mod biomes, the mod structures, the structure modifiers and the mod dimensions.
 
 The structure template palette keeps the custom properties of mod blocks (#135). A palette entry of a mod block resolves its strings through `Block::from_string_properties` once and holds the state id, which saves back with every property. An entry that does not resolve keeps its saved form (`research/worldgen-tickets.md` section 5).
 
@@ -643,7 +641,199 @@ Rejected alternatives:
 - Native Rust feature values as the public contract (research F1): an upstream change to a feature struct breaks every mod.
 - Replacing the generated enum keys in about 25 files (research K2): a conflict with every upstream change to features.
 - A wrapper type `Vanilla(PlacedFeature)` or `Mod(u16)`: the feature functions take the enum as a parameter, so the wrapper changes a signature in each of the 63 files.
-- Mod structures before the last design pass: the overlay of the structure keys touches the structure hot path before any ported mod needs a mod structure.
+- Mod structures, mod biomes and mod dimensions together with the feature overlay: they build on the overlay, the accessor per biome and the loader of the features, so they come after them.
+
+### The last world generation design pass
+
+This section covers the carvers, the mod biomes, the mod structures, the structure modifiers and the mod dimensions with their generators. Each row has at least one mod in the reference modpack, so each row is in scope. The counts come from the 414 jars, from the registrations in the classes and from the JSON files:
+
+| Row | Demand | Task |
+|:--|:--|:--|
+| mod biomes (`worldgen/biome` files) | 7 mods, 33 files: Twilight Forest 22, Ars Elemental 5, Ars Nouveau 2, and one each in AE2, Compact Machines, Dimensional Dungeons and Irregular Implements | 6.32 |
+| `carver_type` | 1 mod: Twilight Forest. Carver files: 2 mods, Ars Elemental 1 (type `minecraft:cave`) and Twilight Forest 2 | 6.51 |
+| `add_carvers`, `remove_carvers` | 0 mods name them, and mods name their carvers in their own biomes. The decision "World generation" gives both types to this pass, and each is one short arm of the modifier trait | 6.51 |
+| dimensions (`dimension` files) | 6 mods, 8 files: Dimensional Dungeons 2, FTB Team Bases 2, and one each in Compact Machines, Iron's Spellbooks, Irregular Implements and Twilight Forest. `dimension_type`: 8 mods, 9 files. Ars Nouveau and FTB Team Bases create dimensions at run time | 6.52 |
+| `chunk_generator` | 4 mods: AE2, Ars Nouveau, Dimensional Dungeons, FTB Team Bases | 6.53 |
+| `biome_source` | 1 mod: Twilight Forest | 6.53 |
+| `density_function_type` | 1 mod: Twilight Forest. Density function files: 1 mod, 4 files. Noise settings: 2 mods, Twilight Forest 2 and FTB Team Bases 1 | 6.54 |
+| mod structures (`worldgen/structure` files) | 12 mods, 63 files: Twilight Forest 21, Cataclysm 15, Iron's Spellbooks 9, Apotheosis 4, Ars Nouveau 3, FD Bosses 3, Supplementaries 2, XyCraft World 2, and one each in AE2, Ars Elemental, FTB Team Bases and Malum. Structure sets: 12 mods, 51 files | 6.55 |
+| `structure_type` | 9 mods: AE2, Ars Nouveau, Cataclysm, FD Bosses, FTB Team Bases, Malum, Twilight Forest, XyCraft World, and Supplementaries through a helper | 6.56 |
+| `structure_piece` | 6 mods: AE2, Cataclysm, FTB Team Bases, Malum, Twilight Forest, XyCraft World | 6.56 |
+| `structure_placement` | 4 mods: Cataclysm, FTB Team Bases, Twilight Forest, and Supplementaries through a helper | 6.56 |
+| `structure_processor` | 7 mods in the inventory scan | 6.57 |
+| `structure_pool_element` | 2 mods: Cataclysm, Iron's Spellbooks | 6.57 |
+| `structure_modifier_serializers`, `structure_modifier` | 1 mod: Cataclysm, one type and one file | 6.58 |
+| replaced `minecraft` features | 2 mods: Oritech Things (`amethyst_geode`), Twilight Forest (3 placed features) | 6.59 |
+
+No row, task or requirement covered the mod dimensions before this pass. A chunk generator or a biome source of a mod is reachable only through a dimension, so the dimensions belong to it.
+
+#### Route
+
+Every row takes the engine change. No row takes the source patch route of M4. The engine change follows option S1 of `research/worldgen-tickets.md` section 3.4, with the shape that the decision "World generation" uses for placed features: a generated enum gets one variant with an index into a frozen overlay.
+
+Reasons:
+- About 30 upstream files name `StructureKeys`, and about 60 sites use a biome id. A source patch in each modpack has to follow all of them on each upstream merge.
+- Two patches of two mods on the same function conflict. Twelve mods ship structures.
+- The enum, the lookups and the static values are generated files, and a patch does not edit them by hand.
+- With the engine change, a data pack file of a mod works without a change. This is the NeoForge behaviour.
+
+A mod that inserts its biomes into the vanilla overworld source keeps the source patch route. Ars Nouveau and Ars Elemental do this only through TerraBlender, which the reference modpack does not have, so on NeoForge these biomes do not generate in this pack either. TerraBlender does it with mixins, and NeoForge has no API for it.
+
+Rejected alternatives:
+- The source patch route for all rows, for the reasons above.
+- The wrapper type `StructureId { Vanilla(StructureKeys), Mod(u32) }` of the research: it changes the signatures in those 30 files. The variant `StructureKeys::Mod(u16)` keeps them.
+- The source patch route for the rows of one mod (carvers, biome source, density functions): all of them belong to Twilight Forest, and its dimension needs each of them.
+
+#### Load and freeze
+
+One new file, `core/data/datapack/worldgen_registry_loader.rs`, reads the new kinds from the enabled packs in the first `load_datapacks` call, before the overlay of the features freezes. A reload does not read them again, as for the mod features. It runs after the loader of the mod data pack registries (task 6.45), because a mod type can name their entries. The loader evaluates the conditions of `neoforge-data-conditions`. It reads JSON strictly, as vanilla does (`RegistryLoadTask` uses `StrictJsonParser`). Some 21.1 files of the pack have comments (Ars Elemental, Iron's Spellbooks). NeoForge 26.4.1 rejects those too, and the port of the mod removes them.
+
+The order is: names of all kinds, then density functions, noise settings, carvers, biomes, structures, structure sets, then the biome modifiers and the structure modifiers, then the dimensions. A file can name an entry of a later kind, so the loader collects the names first. A file that does not decode, or that names an entry that does not exist, is skipped with the vanilla text. An entry that names a skipped entry is skipped too.
+
+The loaded values are leaked once at the freeze, so they have the `&'static` form of the generated values. The memory stays bounded, because the load runs once.
+
+The content of the `minecraft` namespace:
+
+| Kind | A file in the namespace of a mod | A file that replaces a `minecraft` entry |
+|:--|:--|:--|
+| biome, carver, structure, structure set, density function, noise settings | loads at run time | the generated value stays, with one log line per file. A biome file still goes to the clients in the registry data, as today |
+| feature, placed feature | loads at run time (task 6.26) | replaces the generated value (task 6.59) |
+| template pool, processor list, structure template, tags | loads at run time, as today | replaces the vanilla value, as today |
+| dimension | loads at run time (task 6.52) | the `minecraft:flat` override of the three vanilla dimensions, as today |
+
+Reason: no mod of the reference modpack replaces a `minecraft` biome, carver, structure, structure set, density function or noise settings file. Two mods replace `minecraft` features. The generated values keep the speed and the output of the vanilla generation.
+
+Rejected alternative: all `minecraft` world generation data at run time. The generator then reads each value through a table on the hot path, the start parses the whole pack, and no mod needs it.
+
+#### Mod biomes
+
+The biome id stays `u8`.
+- The 68 vanilla biomes and the 33 mod biomes of the reference modpack are 101 ids of 256. They also fit in the 7 bits of `VANILLA_BIOME_BITS` (`chunk/palette.rs`). From id 128 on, `direct_bits` in `crates/pumpkin-world/src/biome/custom.rs` already gives 8 bits.
+- Upstream already has data pack biomes with a `u8` id: the table `CustomBiomes` in the same file, and the limit in `apply_custom_registries`, which fails with `RegisterEntryError::RawIdLimit`.
+- Saves hold biome names (`palette_biome_id` in `chunk/format/mod.rs`). A wider id later needs no migration of saved data.
+
+The cost of `u16`, computed from the types: `flat_biome_map` of a `ProtoChunk` grows by 1536 bytes for a world with a height of 384, and each section with mixed biomes grows by 64 bytes. About 60 upstream sites change. The world generation ABI for Wasm and C publishes `uint8_t` biome ids (`get_biome_id`, `set_biome_id`, `fill_biome_id`, `get_biomes_grid` and `set_biomes_grid` in `include/pumpkin_worldgen.h`), so it needs a second set of functions. The CI step "Check worldgen C header parity" (`.github/workflows/rust.yml`, script `.github/scripts/worldgen_header_parity.sh`) compares the math and the helper headers with the Rust code. It has no test on a biome id. So it stays green with `u8`, and it does not find a mistake in a change to `u16`.
+
+The freeze fails with `RegistryError::RangeExceeded` when the vanilla and the mod biomes need more than 256 ids. The error gives the number of biomes.
+
+A mod biome is a `&'static Biome` in the table of the new file `data/dynamic_biomes.rs`. Its id is its position in the biome registry that the clients receive: the vanilla ids first, then the mod biomes in name order. `apply_custom_registries` and the table use one list, so the two cannot differ. The codegen changes the last arm of `Biome::from_id` and `Biome::from_name`: it asks the table. `from_id` and `Structure::get` are then no longer `const`. A search found no caller in a `const` context. A reload keeps the ids.
+- `registry_id` of a mod biome holds the full name, and that of a vanilla biome holds the path, as today. The new function `Biome::full_name()` gives the full name of both. The sites that write `minecraft:` in front of `registry_id` call it. The sites that look a biome up by `id.path()` pass the full name, because a mod path can be equal to a vanilla path.
+- The fields of the struct that are a `phf::Map` (the spawn costs) come from the accessor of the biome modifiers (task 6.28). The accessor returns the values of the mod biome after the modifiers. The biome modifiers apply to mod biomes as to vanilla ones.
+- A biome tag file can name a mod biome. `loaded_tags.rs` resolves the name through the same lookup.
+- The feature order of a dimension with other biomes than the vanilla ones is computed from its possible biomes, in the order of its biome source. `select_features` gets the order from the generator. The three vanilla orders and their selection stay for the three vanilla biome lists.
+
+Clients: the entry of a mod biome is in the `minecraft:worldgen/biome` registry data of every connection, because the chunk packet holds its id. An attribute that names a mod sound event or a mod particle is left out for a `Display` connection, because the vanilla codec rejects an unknown name and the client disconnects. The same holds for the entries of `minecraft:dimension_type`.
+
+Saves: an unknown namespaced biome refuses the chunk until its mod returns (owner). `palette_biome_id` already returns `ChunkParsingError::MissingCustomBiome`. The chunk is not generated again, and its bytes stay in the region file.
+
+Rejected alternatives:
+- A `u16` biome id, for the cost above.
+- A mod biome that shares the id of a vanilla display biome: the client then shows wrong colours and wrong weather, and a data pack biome works with a vanilla client.
+
+#### Carver lists per biome
+
+The generator keeps `uniform_carvers`. At its construction it compares the effective carver lists of the possible biomes, through the accessor of the biome modifiers. When all lists have equal content, the generator uses the one list. This is the case for each vanilla dimension. The field is `None` only when two possible biomes differ, for example after `add_carvers` on one biome.
+
+With `None`, `carve` in `generation/carver/mod.rs` already takes the list of the biome at quart y 0 of each of the 17 x 17 source chunks, as `getBiomeGenerationSettingsForCarver` of vanilla `NoiseBasedChunkGenerator`. It reads the list through the accessor. Vanilla keeps the carver biome on each chunk (`ChunkAccess.carverBiome`). Here the generator gets a cache of 4096 `AtomicU64` slots, indexed by the source chunk position: 32 KiB per generator, and only for a generator with `None`. The index takes the low 6 bits of x and of z. The slot holds the other 26 bits of each and the 8 bits of the biome id, so the entry of another chunk is a miss. The value `u64::MAX` marks an empty slot. A miss samples the biome again, and no lock is needed.
+
+Cost on a generation without mods: no biome sample, no cache, one check of an `Option` per chunk, as today. The comparison at the construction covers at most 256 biomes.
+
+The seed stays `world seed + index`, where the index is the position in the list of the source biome, as in vanilla. So a removed carver moves the seed of the carvers after it, as on NeoForge.
+
+Carver files have the types `minecraft:cave` and `minecraft:canyon` or a mod type. `CarverAdditionalConfig` gets the variant `Mod(u16)`, an index into the frozen trait objects. The trait `ModCarver` has the two methods of the vanilla `WorldCarver`: `is_start_chunk(random)` and `carve(context, random, chunk, source_chunk, mask)`. The mod carver writes into the carving mask, as a vanilla one does. The types are a decoder registry (task 6.3).
+
+`add_carvers` appends to the list of each named biome in the phase `ADD`, and `remove_carvers` removes from it in the phase `REMOVE`, as `BiomeModifiers.AddCarversBiomeModifier` and `RemoveCarversBiomeModifier`.
+
+Rejected alternatives:
+- The list per source chunk in every dimension: 289 biome samples per chunk in the overworld, for equal lists.
+- The biome of the source chunk from its `ProtoChunk`: the carver step then needs the biome stage of 17 x 17 chunks as a dependency.
+
+#### Mod structures
+
+`StructureKeys` gets the variant `Mod(u16)` in the codegen: an index into the frozen structures in name order. The index is an identity only. It is in no save, no seed and no packet. `from_name`, `to_name` and `Structure::get` fall through to the new file `data/dynamic_structures.rs`. `to_name` gives the full name for a mod structure and the path for a vanilla one, as today. The new function `StructureKeys::full_name()` gives the full name of both. `all_names` keeps the vanilla names, and the command suggestions add the mod names.
+
+`Structure::get` returns the effective structure: the generated or the loaded value after the structure modifiers. Without a structure modifier it is the generated value. The accessor checks one flag. `Structure.biomes` is a tag name, and a mod file can name one biome or a list. So the overlay holds the biome ids of each mod structure and of each changed structure, and `structure_biomes` in `proto_chunk.rs` reads them there first. The two other places that resolve the tag (`try_generate_structure` and `lazily_generate_structure` in `structure/mod.rs`) call `structure_biomes`.
+
+The structure sets get one list, `StructureSet::all()`: the 21 vanilla sets at their indices, then the mod sets in name order. The sites that index `StructureSet::ALL` or `NAMES` use it. So the set indices of the vanilla sets do not move, and `enabled_structure_sets` works for both. `StructurePlacementType` gets the variant `Mod(u16)`, and `StructureType` gets `Mod(u16)`.
+
+Order: the structures of a generation step run in the order of the structure registry (`ChunkGenerator.applyBiomeDecoration`): the file path with the ending `.json`, then the namespace. The index in the step seeds the random of the pieces. So a mod structure can move the index of a vanilla structure of its step. The blocks inside that vanilla structure can then differ in new chunks, for example the loot seeds and the random block choices. Its position and its layout do not change, because `setLargeFeatureSeed` and the salt of the set give them. Existing chunks do not change. This is the order of NeoForge, and the owner chose the same order for the features on 2026-12-23. Without a mod structure and without a structure modifier, each index is the vanilla index.
+
+Save keys:
+- `starts` and `References` of the chunk use the full name `namespace:path`, as vanilla. `structure_data` in `proto_chunk_ironpumpkin.rs` writes `minecraft:` in front of each name today, and it calls `full_name()` instead.
+- A piece saves the full name of its piece type under `id`.
+- A structure start of an absent mod stays in the save, inactive. `unread_structures` in `start.rs` keeps each entry whose key `from_name` does not know, and the chunk writes it back unchanged. The same holds for its references. When the mod returns, the start is active again.
+- A structure of a mod with the path of a vanilla structure is a different structure. `from_name` removes only the prefix `minecraft:`, so `examplemod:igloo` never resolves to the igloo.
+
+Pumpkin computes a structure start from the seed again when a chunk near it generates. It does not build the pieces from the save. So a mod structure type must give the same pieces for the same seed, position and terrain. Its documentation states this duty. NeoForge structures have the same property, because `Structure.generate` gets its random from the seed and the position.
+
+The run-time reader covers the vanilla type `minecraft:jigsaw`. The plain jigsaw type is the only vanilla type that a mod file names (Apotheosis, Ars Elemental, Cataclysm, FD Bosses, Iron's Spellbooks). It covers the common settings (`biomes`, `step`, `terrain_adaptation`, `spawn_overrides`) for every type, and the placement `minecraft:random_spread`. A file of another vanilla type is skipped with a log line. No mod has a set with `minecraft:concentric_rings`, so the ring search `GlobalStructureCache` stays for the strongholds only.
+
+Mod types get one enum arm that calls a trait object, as the other world generation types (task 6.27):
+- A structure type has one method: it receives the context (seed, chunk position, random, height sampler, biome check) and returns the start position and the pieces, or nothing.
+- A piece of a mod implements `StructurePieceBase` behind an object-safe facade: its box, its extra save data and `place`. `StructurePieceType` gets the variant `Mod(u16)`.
+- A placement type has the method `is_placement_chunk(state, x, z)` and an optional method for `/locate`. `structure_references_in_chunk` finds the candidates of the vanilla types by their grid. For a mod placement it asks each of the 17 x 17 chunks around the chunk. This cost exists only for a set with a mod placement.
+- A processor type gets the template position, the block and the settings, and returns the block or nothing (`StructureProcessor::Mod`).
+- A pool element type has the methods of `StructurePoolElement` (`PoolElementKind::Mod`).
+
+Rejected alternatives:
+- Vanilla structures first and mod structures after them: the vanilla indices then stay, but a NeoForge server gives other blocks for the same seed. The owner chose the NeoForge order for the features.
+- A numeric key in the save: a changed mod list then changes the structure of a saved start.
+
+#### Structure modifiers
+
+The structure modifiers use the shape of the biome modifiers. One trait serves the built-in types `neoforge:add_spawns`, `neoforge:remove_spawns` and `neoforge:clear_spawns` and the mod types. Its method receives the structure, the phase and a builder. The builder has the parts of `StructureSettingsBuilder`: the biomes, the spawn overrides per category with their bounding box, the generation step and the terrain adaptation. A new spawn override has the bounding box `piece`. The phases are `BEFORE_EVERYTHING`, `ADD`, `REMOVE`, `MODIFY` and `AFTER_EVERYTHING`. They run after the biome modifiers (`ServerLifecycleHooks.runModifiers`), and in a phase the modifiers run in the order of the file path with `.json`, then the namespace.
+
+The overlay holds one leaked effective `Structure` per changed structure. The readers are the spawn overrides in `natural_spawner.rs` and `chunk/mod.rs`, the biome check in `structure/mod.rs`, the step list in `proto_chunk.rs` and the terrain adaptation in `start.rs`. All of them read through `Structure::get`. `get_allowed_biomes` and the step list are computed after the freeze. The special case of the fortress in `structure_spawn_override_at` reads `Structure::FORTRESS` today, and it goes through `Structure::get` too.
+
+#### Mod dimensions
+
+A file `dimension/<path>.json` of any mod namespace adds a dimension, and a file of `dimension_type` adds a type. The server opens each mod dimension at the start, after the three vanilla ones, as `MinecraftServer.createLevels` does. When a pack and `world_gen_settings.dat` have the same dimension, the pack wins, as in `WorldDimensions.bake`.
+
+Identity: `Dimension.id` is the network id of the dimension type today, and `PartialEq` compares it. Two mod dimensions can have one type, so they would be equal. The codegen splits the two meanings:
+- `id` becomes the identity of the dimension, a `u16`: the vanilla values stay, and a mod dimension gets the next free number. `PartialEq` and the comparisons of `.id` in the AI code stay as they are. The number is never saved.
+- `type_id` (`u8`) and `type_name` are new. The login and the respawn packets write `type_id`. `with_dimension_type_attributes` reads `type_name`.
+- `minecraft_name` stays the name of the dimension, for the folder, the packets and the saves.
+
+`Dimension::from_name` falls through to a table of the mod dimensions in the new file `data/dynamic_dimensions.rs`, so its call sites do not change. The table takes entries at run time, because Ars Nouveau and FTB Team Bases create dimensions while the server runs. An entry is leaked once per name, and a dimension that is created again uses its entry. `fire.rs` compares three dimension ids for the infiniburn tag, and it reads the field `infiniburn` instead.
+
+The function of the mod API to create a dimension at run time takes the name, the type and a generator. It calls the existing `Server::create_world_with_generator` and writes the dimension into `world_gen_settings.dat`. The next start opens it again from there.
+
+Generators:
+- `minecraft:flat` uses the existing flat generator, with a mod biome.
+- `minecraft:noise` uses `VanillaGenerator` with the noise settings and the biome source of the file.
+- A mod chunk generator is a decoder registry. The decoder returns an `Arc<dyn CustomChunkGenerator>`, the trait that exists in `generation/generator/mod.rs`, and the world gets a `WorldGenerator::Custom`.
+- A biome source is `minecraft:fixed`, one of the vanilla presets, or a mod type. The trait `ModBiomeSource` has `possible_biomes()` in source order and `biome(x, y, z, sampler)`. `ActiveBiomeSupplier` gets the arm `Mod`. No mod file has an inline `minecraft:multi_noise` list or `minecraft:checkerboard`, so the reader does not support them.
+
+An unknown name in a dimension file never falls back. `from_biome_source` uses plains for an unknown biome today, and `new_with_all_settings` uses the settings of the vanilla dimension for an unknown name. For a mod dimension, an unknown generator type, biome source, biome or noise settings name is an error: the server logs it and does not open the dimension. A dimension that opens with a wrong generator writes wrong terrain next to the saved terrain.
+
+An absent mod: the folder `dimensions/<namespace>/<path>` and the entry in `world_gen_settings.dat` stay unchanged, and the server does not open the dimension. `write_world_gen_settings` already keeps an entry that it does not read. A player who is saved in such a dimension keeps the saved position, as `entity/player/unread.rs` does today for an unknown dimension name.
+
+Rejected alternatives:
+- One world folder per mod dimension through the plugin worlds: the dimension then has the name of a vanilla one, and a portal or a command cannot name it.
+- Equality of dimensions by name: it changes the comparisons in the AI code, and it compares strings in the tick.
+
+#### Noise settings and density functions
+
+`ProtoNoiseRouters::generate` builds the samplers from data: a `BaseNoiseRouters` with stacks of `BaseNoiseFunctionComponent`. The generated routers are such values. The run-time reader builds the same values from the JSON of a mod: the density functions with their references, the router of the noise settings and the inline material rule. The new files are `generation/noise/router/json_reader.rs` and `generation/surface/json_reader.rs`. They follow the parsers of the codegen (`parse_vanilla_df` and `parse_vanilla_spline` in `noise_router.rs`, `resolve_rule` and `resolve_condition` in `material_rule.rs`), including the order of the components in the stack.
+
+A mod density function type gets the component `Mod` with an index into the frozen functions and the indices of its inputs. The trait `ModDensityFunction` has `min`, `max` and `sample(context, inputs)`. The context has the block position. Both functions of Twilight Forest and its biome source name an entry `twilightforest:biome_grid` of a data pack registry that the mod defines. Task 6.45 loads these registries, and the decoder of a mod type can read them.
+
+The noises are the 65 generated ones. No mod ships a `worldgen/noise` file, a material rule type or a material condition type, so the reader rejects an unknown noise name.
+
+A generator without a mod component runs the same samplers on the same generated values. The new enum arm is one more case of a `match` that exists.
+
+Rejected alternative: a trait object per density function in place of the stack. It costs a dynamic call per node and per cell for the vanilla dimensions.
+
+#### Proof for a generation without mods
+
+Output:
+- `stage_parity_hashes`, `nether_stage_parity_hashes` and `end_stage_parity_hashes` (`proto_chunk_test/stage_parity.rs`), `overworld_density_fingerprint_is_stable` (`parity_fingerprint_test.rs`), the tests of `structure_saves.rs` and the feature order captures of task 6.25 pass without a change of an expected value. No task of this section edits an expected value.
+- The generated values of the biomes, the carvers, the structures, the routers and the noise settings do not change. The diff of the generated files holds only the new variants and the fall-through arms.
+- Each run-time reader has a differential test against the generated values, as the feature reader has. It reads the vanilla files from `assets/datapack` and compares the results. A density function router is compared by its component stack. The test also samples both routers at 1000 positions and compares the bits.
+
+Speed:
+- Each task records a baseline of `cargo bench -p pumpkin-world` on its base commit, on the same machine, and runs it again on the branch. `full_chunk_generation`, `noise_generation`, `biomes_generation`, `structure_starts_generation`, `structure_references_generation`, `carvers_generation` and `features_generation` show no significant regression in the report of criterion (p < 0.05 and a change above the noise threshold).
+- A new bench, `carvers_generation_two_lists`, gives the cost of a dimension with two carver lists. It has no limit, because it needs a mod.
 
 ### Chunk tickets
 
@@ -694,8 +884,8 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-data/src/data_component_impl/hash_ops.rs` | 6.47 (the patch hash), 6.48 (the hash of `IDSet`) |
 | `crates/ironpumpkin-mods/src/transfer/mod.rs` | 6.47 (the type and its handler), 6.20 (the hover name), 6.22 (the `mod` lines) |
 | `crates/pumpkin-core/src/content/behaviour.rs` | 6.18 (the fluid table), 6.19 (one `ModFlowingFluid` per fluid) |
-| `crates/pumpkin-core/src/server/mod.rs` | 6.25 only (`load_datapacks`) |
-| `crates/pumpkin-core/src/net/java/login/known_packs.rs` | 6.41 (the tags), 6.43 (the registry data per connection), 6.36 (the form of an enchantment), 6.45 (the mod registries) |
+| `crates/pumpkin-core/src/server/mod.rs` | 6.25 (`load_datapacks`), 6.52 (the dimensions of the start and `create_world_with_generator`) |
+| `crates/pumpkin-core/src/net/java/login/known_packs.rs` | 6.41 (the tags), 6.43 (the registry data per connection), 6.36 (the form of an enchantment), 6.45 (the mod registries), 6.32 (the attributes of a mod biome and a mod dimension type) |
 | `crates/pumpkin-core/src/entity/mod.rs` | 6.6 (the shears of a leash), 6.44 (the step sound), 6.21 (the fluid scan) |
 | `crates/pumpkin-core/src/entity/living.rs` | 6.48 (the matches on `IDSet`), 6.36 (protection and equipment drops), 6.44 (the fall sound), 6.21 (travel, jump and air) |
 | `crates/pumpkin-core/src/entity/player.rs` | 6.5 (the open functions, the click check and the property packet), 6.44 (the muffled step sound), 6.21 (swim and mining speed), 6.36 (the damage of an attack) |
@@ -709,9 +899,17 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-core/src/item/items/bucket.rs` | 6.20 only |
 | `crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs` | 6.48 (a match on `IDSet`), 6.43 (`dispense` and `run_behaviors`), 6.38 (`dispense_boat`) |
 | the loaders in `crates/pumpkin-core/src/data/datapack/` | 6.41 (`tag_loader.rs`), 6.9 (one call in each loader), 6.14 (six loaders, the check of a `type`), 6.10 and 6.11 (`recipe_loader.rs`), 6.43 and 6.36 (one row each in `dynamic_registry_loader.rs`) |
-| `crates/pumpkin-core/src/data/datapack/mod.rs` | 6.41, 6.9, 6.43, 6.36, 6.45, 6.26 and 6.28: each adds the call of its loader in `load_all_hooked_with_dimensions` |
-| `crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs` | 6.43 (the dispense lists), 6.36 (the enchantments stay on a reload), 6.44 (the sound sets), 6.45 (the mod registries), 6.28 (the biome entries) |
-| `crates/pumpkin-world/src/generation/structure/template/processor.rs` | 6.8 (the rule outputs), 6.41 (`BlockTagFilter`), 6.26 (`convert_raw_processor`) |
+| `crates/pumpkin-core/src/data/datapack/mod.rs` | 6.41, 6.9, 6.43, 6.36, 6.45, 6.26, 6.28 and 6.32: each adds the call of its loader in `load_all_hooked_with_dimensions`. 6.52 also edits `resolve_dimensions` |
+| `crates/pumpkin-core/src/data/datapack/worldgen_registry_loader.rs` | 6.32 creates it. 6.51, 6.52, 6.54, 6.55 and 6.58 add one function each and its call |
+| `crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs` | 6.43 (the dispense lists), 6.36 (the enchantments stay on a reload), 6.44 (the sound sets), 6.45 (the mod registries), 6.28 (the biome entries), 6.32 (the ids of the mod biomes) |
+| `crates/pumpkin-world/src/generation/structure/template/processor.rs` | 6.8 (the rule outputs), 6.41 (`BlockTagFilter`), 6.26 (`convert_raw_processor`), 6.57 (the arm `Mod`) |
+| `crates/pumpkin-world/src/generation/structure/structures/jigsaw.rs` | 6.25 (the feature name in a piece save), 6.26 (the parsers), 6.55 (`start_pool` of a mod structure), 6.57 (the arm `Mod` of a pool element) |
+| `crates/pumpkin-world/src/generation/generator/mod.rs` | 6.28, then 6.51 (both `uniform_carvers`), 6.32 (the feature order of a generator), 6.53 (the biome supplier), 6.54 (settings, router and material rule), 6.55 (the structure sets) |
+| `crates/pumpkin-world/src/generation/carver/mod.rs` | 6.28, then 6.51 |
+| `crates/pumpkin-world/src/generation/feature/placed_features.rs` | 6.25, 6.26, 6.27 (the arm of a modifier type), 6.59 (the lookup of a replaced feature) |
+| `crates/pumpkin-world/src/biome/mod.rs` | 6.32 (the vanilla name lookups), 6.53 (the arm `Mod` of `ActiveBiomeSupplier`) |
+| `crates/pumpkin-core/src/world/spawner/natural_spawner.rs` | 6.28 (the biome spawns), 6.58 (`structure_spawn_override_at`) |
+| `crates/pumpkin-core/src/command/commands/locate.rs` | 6.32 (the biome names), 6.55 (`wanted_structures` and the set list), 6.56 (the search for a mod placement) |
 | `crates/pumpkin-data/src/data_component_impl/combat.rs` | 6.48 (the matches on `IDSet`), 6.36 (`read_enchantment_levels`) |
 | `crates/pumpkin-util/src/loot_table.rs` | 6.14 (the `Custom` arms), 6.36 (the arm of `LootCondition`) |
 | `crates/pumpkin-core/src/world/loot/mod.rs` | 6.6 (the shears checks), 6.14 (the `Custom` arms), 6.36 (the test of the new arm) |
@@ -723,12 +921,13 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-core/src/block/blocks/campfire.rs` | 6.6 (`use_with_item`), 6.36 (`on_entity_collision`) |
 | `crates/pumpkin-core/src/plugin/level_events.rs` | 6.6 (`tool_modification`), 6.15 (`game_rule_changed`) |
 | `crates/pumpkin-core/src/world/environment/weather.rs` | 6.28 (the climate reads), 6.49 (`find_lightning_rod`) |
-| `crates/pumpkin-data/src/loaded_tags.rs` | 6.41, then 6.36 (the enchantment registry) and 6.49 (the names of the id table) |
+| `crates/pumpkin-data/src/loaded_tags.rs` | 6.41, then 6.36 (the enchantment registry), 6.49 (the names of the id table) and 6.32 (the names of mod biomes) |
 | `crates/pumpkin-protocol/src/codec/data_component.rs` | 6.2 (potions and map decorations), 6.4 (the `block_entity_data` component), 6.48 (the functions of `IDSet`) |
 | `crates/pumpkin-inventory/src/player/player_screen_handler.rs` | 6.5 (the test player), 6.48 (a test value of `IDSet`) |
 | `crates/pumpkin-wasm-host/src/events/mod.rs` | 6.15 and 6.36, both in `handle_dyn`, one after the other |
-| `crates/pumpkin-world/src/generation/proto_chunk.rs` | 6.4 (`ensure_block_entity` and the block entity type list), 6.25 (the feature step) |
-| `crates/pumpkin-world/src/world_info/data_files.rs` | 6.15 (the game rule functions), 6.16 (`write_forced_chunks`) |
+| `crates/pumpkin-world/src/generation/proto_chunk.rs` | 6.4 (`ensure_block_entity` and the block entity type list), 6.25 (the feature step), 6.32 (the order of the feature step), 6.55 (the structure steps and `structure_biomes`), 6.56 (`structure_references_in_chunk`) |
+| `crates/pumpkin-world/src/world_info/data_files.rs` | 6.15 (the game rule functions), 6.16 (`write_forced_chunks`), 6.52 (a dimension that a mod creates) |
+| `crates/pumpkin-world/src/world_info/mod.rs` | 6.15 (the game rules), 6.53 (`BiomeSource`) |
 | `crates/ironpumpkin-mods/src/capabilities/mod.rs` | 6.4 (the registration for a mod type), 6.47 (the use of `FluidResource`), 6.22 (the handler of a cauldron) |
 | `crates/pumpkin-core/Cargo.toml` | 6.10 and 6.23: one `[[bench]]` entry each |
 | this file | 6.1 (the row map), 6.31 (the last world generation design pass) |
@@ -742,7 +941,7 @@ tasks.md groups the tasks in four lanes, with the small tasks and the close besi
 Three chains set the length of the change, so each has a lane of its own and starts first:
 - the id table, block entity types, the fluid kind, the fluid flow, entities in fluids, and boats and items: 6.2, 6.4, 6.18, 6.19, 6.21, 6.38;
 - data pack tags, conditions, recipes and the recipe sync: 6.41, 6.9, 6.10, 6.11;
-- the feature overlay, the JSON reader, biome modifiers and the route of the last design pass: 6.25, 6.26, 6.28, 6.32.
+- the feature overlay, the JSON reader, the biome modifiers, the mod biomes, the mod structures and their types: 6.25, 6.26, 6.28, 6.32, 6.55, 6.56.
 
 The fourth lane takes the tasks outside the chains. A lane whose next task waits takes a task of the fourth lane.
 
@@ -756,6 +955,9 @@ This change adds save data. It writes no new data into a world without mod conte
 - Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The tickets of an absent mod stay in the file, inactive, as the decision "Chunk tickets" says.
 - Fluid stacks of the transfer handlers save with the full fluid name. The record of an unknown fluid stays in its index, inactive, as the section "Fluid resources" says.
 - An enchantment of an absent pack stays in the item, inactive, as the decision "Data pack enchantments" says.
+- Mod biomes save under their full names. A chunk with a biome of an absent mod is refused and stays unchanged in the region file until the mod returns.
+- Structure starts and references of a mod save under the full name of the structure. The start of an absent mod stays in the chunk, inactive, and is written back unchanged.
+- A mod dimension saves in `dimensions/<namespace>/<path>` and in `world_gen_settings.dat`. Without its mod the server does not open it, and both stay unchanged.
 
 ## Issue planning
 
@@ -776,18 +978,22 @@ Before a task starts, the orchestrator writes its issue. The issue fixes the pub
 
 - [The ids of a new sync row differ from the ids that the encoders write.] -> The row and the encoders use one id function. The capture test checks the built-in names and their order.
 - [Entity fluid interaction sits in upstream files that change often (`entity/mod.rs`, `living.rs`).] -> The fluid logic lives in a new file. These files get call sites only, and the two vanilla slots stay.
-- [World generation has the largest upstream merge cost.] -> The overlay keeps the generated enums. The last design pass handles carvers, biomes and structures.
+- [World generation has the largest upstream merge cost.] -> The overlay keeps the generated enums. Carvers, biomes and structures use the same shape: one generated variant and a frozen table in a new file.
 - [The runtime JSON reader and the codegen convert the same JSON twice and can drift.] -> The differential test compares both results for every vanilla feature of the supported types.
 - [A mod block entity with content outside `get_inventory()` does not implement `close` and `move_content`, so a move copies its content.] -> The registration documentation states the duty. A test moves a type with two inventories and a tank while a handler holds the old object.
 - [A mod removed from a pack leaves block entities, fluids and rules in the world.] -> Saves use names, and the server writes unknown data back unchanged. This holds for the scheduled ticks and the chunk tickets of an absent mod too, which vanilla and NeoForge drop. They cost a few lines in the save and do nothing.
 - [A hook table costs memory over the whole id range.] -> A slot is one trait object reference (16 bytes on 64-bit targets). A table exists only for a hook that at least one mod implements.
 - [A mod decoder parses data pack JSON, and open screen extra data comes from mod code.] -> Data packs are trusted server content, as in vanilla. Decoders return errors, not panics, and a decode error skips the file with a log line. The decoder registries reject the `minecraft` namespace.
-- [The `u16` block entity type index (`u16::MAX - 1` types, because `u16::MAX` means none) and the `u8` biome id limit the number of mod entries.] -> The freeze fails with `RegistryError::RangeExceeded` when a kind exceeds its range. The last world generation design pass handles the biome id.
+- [The `u16` block entity type index (`u16::MAX - 1` types, because `u16::MAX` means none) and the `u8` biome id limit the number of mod entries.] -> The freeze fails with `RegistryError::RangeExceeded` when a kind exceeds its range. The reference modpack needs 101 of the 256 biome ids. Saves hold biome names, so a wider id needs no migration.
 - [The freeze rejects a wrong fluid link, so the server does not start.] -> This is the choice of the owner for the bucket and the cauldron links (2026-12-23). The error names the mod and the entry. A test checks each error.
 - [The demand comes from a scan of 21.1 jars, and 26.4.1 renames members.] -> `extension_moves.tsv` maps the old names. Task 6.42 fails when a row loses its demand through a rename.
 - [A mod dispense behaviour in the registry data disconnects a vanilla client.] -> The encoder replaces it for a `Display` connection. A test decodes the registry data of that connection against the 24 vanilla types.
 - [A ported mod outside the reference modpack meets a `not supported` row.] -> The row returns to `planned` when a ported mod needs it, and the scope rule implements it.
 
+- [A mod structure moves the index of a vanilla structure in its generation step, so the blocks inside that structure differ in new chunks.] -> This is the NeoForge order, as for the features. Positions, layouts and existing chunks do not change.
+- [A mod chunk generator, a mod carver or a mod density function is slow, and it runs in the generation hot path.] -> Only a dimension that names it pays the cost. The vanilla dimensions run the generated values.
+- [A mod dimension opens with a wrong generator and writes wrong terrain.] -> An unknown name in a dimension file is an error, and the server does not open the dimension.
+
 ## Open Questions
 
-- The last world generation design pass decides between option S1 and the source patch route (task 6.31).
+None.
