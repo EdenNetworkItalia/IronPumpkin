@@ -139,7 +139,7 @@ impl BuiltinDataMaps {
                 give_gift_to_hero::vanilla_loot_table(profession).to_owned(),
             );
         }
-        for name in tag::GameEvent::MINECRAFT_VIBRATIONS.0 {
+        for name in tag::GameEvent::MINECRAFT_VIBRATIONS.built_in_values() {
             if let Some(event) = GameEvent::from_name(name)
                 && event.vibration_frequency() > 0
             {

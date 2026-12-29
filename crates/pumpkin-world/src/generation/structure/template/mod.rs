@@ -37,6 +37,7 @@ use pumpkin_data::block_properties::{
     CampfireLikeProperties, CandleLikeProperties, SlabType, WhiteWoolSlabLikeProperties,
 };
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::tag::Taggable;
 use pumpkin_data::{BlockDirection, BlockId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::HeightMap;
@@ -239,12 +240,8 @@ pub(crate) fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
             | BlockId::HOPPER
             | BlockId::DISPENSER
             | BlockId::DROPPER
-    ) || block
-        .id
-        .has_tag(pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
-        || block
-            .id
-            .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
+    ) || block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_COPPER_CHESTS)
+        || block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -581,7 +578,7 @@ fn place_liquid(
     if !is_source || fluid.id != Fluid::WATER.id || state.is_waterlogged() {
         return;
     }
-    if block.id.has_tag(pumpkin_data::tag::Block::MINECRAFT_SLABS)
+    if block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_SLABS)
         && WhiteWoolSlabLikeProperties::from_state_id(state).r#type == SlabType::Double
     {
         return;
@@ -589,17 +586,11 @@ fn place_liquid(
     let Some(mut waterlogged) = block.set_waterlogged(state, true) else {
         return;
     };
-    if block
-        .id
-        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CANDLES)
-    {
+    if block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_CANDLES) {
         let mut properties = CandleLikeProperties::from_state_id(waterlogged);
         properties.lit = false;
         waterlogged = properties.to_state_id(block);
-    } else if block
-        .id
-        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES)
-    {
+    } else if block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES) {
         let mut properties = CampfireLikeProperties::from_state_id(waterlogged);
         properties.lit = false;
         waterlogged = properties.to_state_id(block);

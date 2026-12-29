@@ -10,18 +10,11 @@
 //! see. The states of a custom block use the generated layout: properties in name order, the last
 //! property varies fastest.
 //!
-//! Tag membership lives in two tables. The generated tag lists hold generated ids only, so
-//! `BlockId::has_tag` stays branch-free on the worldgen hot path. The generated [`Taggable`]
-//! methods answer for a custom entry through the generated entry whose tags it joins, its block
-//! type or display entry (see [`crate::dynamic_types::tag_source`]), so the server's own tag checks
-//! see custom content. The custom tag table holds the custom ids of each generated tag: an entry
-//! joins the tags of its block type or display entry and the tags its definition lists.
-//! [`DynamicTaggable`] and [`tag_ids`] read both tables.
-//!
-//! A mod can define a tag of its own with [`register_tag`]. A mod tag is a key of the custom tag
-//! table too, and its generated members live in a third map. It holds the members its definition
-//! lists and the entries that list it, never the entries of a display entry. Clients and the
-//! datapack tag loader do not know mod tags.
+//! A custom entry joins the generated tags of its block type or display entry (see
+//! [`crate::dynamic_types::tag_source`]) and the tags its definition lists. A mod can define a tag
+//! of its own with [`register_tag`]. A mod tag holds the members its definition lists and the
+//! entries that list it, never the entries of a display entry. [`mod_tag_members`] gives both to
+//! [`crate::loaded_tags`], which every tag check reads. The data pack tag loader builds on them.
 //!
 //! [`crate::dynamic_registries`] holds the sound events, mob effects, attributes and data
 //! component types of mods. [`freeze`] freezes them too.
@@ -29,7 +22,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry};
 use std::fmt;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use pumpkin_util::identifier::{Identifier, VANILLA_NAMESPACE};
 use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
@@ -1420,7 +1413,7 @@ fn resolve_tag(key: RegistryKey, tag: &str) -> Option<(&'static str, &'static [u
             map.get_entry(format!("{VANILLA_NAMESPACE}:{tag}").as_str())
         }
     })?;
-    Some((name, members.1))
+    Some((name, members.built_in_ids()))
 }
 
 /// Resolves the tags of a definition: a generated tag to its generated name, any other
@@ -1489,7 +1482,7 @@ fn tag_tables<'a>(
     }
     if !by_display.is_empty() {
         for (name, tag) in get_latest_map(key).entries() {
-            for display in tag.1 {
+            for display in tag.built_in_ids() {
                 if let Some(ids) = by_display.get(display) {
                     members.entry(name).or_default().extend(ids);
                 }
@@ -1733,7 +1726,10 @@ pub fn freeze() -> Result<&'static ContentTables, RegistryError> {
     builder.register_unknown_content()?;
     crate::dynamic_registries::freeze()?;
     let tables = builder.build()?;
-    Ok(TABLES.get_or_init(|| tables))
+    let tables = TABLES.get_or_init(|| tables);
+    // The tags in use take the entries and the tags of the mods.
+    crate::loaded_tags::load(HashMap::new());
+    Ok(tables)
 }
 
 /// The tables that [`freeze`] installed, or `None` before the freeze and after a failed freeze.
@@ -2301,148 +2297,87 @@ fn tag_tables_of(key: RegistryKey) -> Option<&'static TagTables> {
     }
 }
 
-type DataPackTags = LazyLock<RwLock<HashMap<String, Arc<[u16]>>>>;
+/// The registries that hold mod entries and mod tags.
+pub const TAG_REGISTRIES: [RegistryKey; 3] = [
+    RegistryKey::Block,
+    RegistryKey::Item,
+    RegistryKey::EntityType,
+];
 
-/// The item tags that a data pack of the world defines or changes, by namespaced name, with
-/// their members as recipes see them. A world data pack loads at runtime, after the tag tables
-/// freeze, so these tags live in their own table. A tag here replaces the generated or mod tag
-/// with that name.
-static DATA_PACK_ITEM_TAGS: DataPackTags = LazyLock::new(|| RwLock::new(HashMap::new()));
+/// What mods add to the tags of a registry, in name order: the custom members of each generated
+/// tag, and each mod tag with its generated members and then its custom ones. Empty before the
+/// freeze.
+#[must_use]
+pub fn mod_tag_members(key: RegistryKey) -> Vec<(&'static str, Vec<u16>)> {
+    let Some(tables) = tag_tables_of(key) else {
+        return Vec::new();
+    };
+    let mut tags: BTreeMap<&'static str, Vec<u16>> = tables
+        .mod_tags
+        .iter()
+        .map(|(&name, generated)| (name, generated.to_vec()))
+        .collect();
+    for (name, custom) in &tables.custom {
+        tags.entry(name).or_default().extend(custom);
+    }
+    tags.into_iter().collect()
+}
 
-/// The block tags of the data packs, as [`DATA_PACK_ITEM_TAGS`]. Item components see them;
-/// [`DynamicTaggable`] and the world code do not.
-static DATA_PACK_BLOCK_TAGS: DataPackTags = LazyLock::new(|| RwLock::new(HashMap::new()));
+/// Whether a mod registered the tag with [`register_tag`]. Takes the namespaced name.
+#[must_use]
+pub fn is_mod_tag(key: RegistryKey, tag: &str) -> bool {
+    tag_tables_of(key).is_some_and(|tables| tables.mod_tags.contains_key(tag))
+}
 
-fn data_pack_tags(key: RegistryKey) -> Option<&'static DataPackTags> {
+/// The name of an entry of a [`TAG_REGISTRIES`] registry: a generated entry without
+/// `minecraft:`, a custom one with its namespace.
+#[must_use]
+pub fn entry_name(key: RegistryKey, id: u16) -> Option<&'static str> {
     match key {
-        RegistryKey::Item => Some(&DATA_PACK_ITEM_TAGS),
-        RegistryKey::Block => Some(&DATA_PACK_BLOCK_TAGS),
+        RegistryKey::Block => BlockId::new(id).map(|id| Block::from_id(id).name),
+        #[cfg(feature = "item")]
+        RegistryKey::Item => Item::from_id(id).map(|item| item.registry_key),
+        #[cfg(feature = "entity_type")]
+        RegistryKey::EntityType => EntityType::from_raw(id).map(|ty| ty.resource_name),
         _ => None,
     }
 }
 
-/// Replaces the data pack tags of the item or the block registry. Vanilla loads the tags before
-/// the recipes, so a data pack load calls this before it installs its recipes.
-pub fn set_data_pack_tags(key: RegistryKey, tags: HashMap<String, Vec<u16>>) {
-    let Some(table) = data_pack_tags(key) else {
-        return;
-    };
-    *table.write().unwrap_or_else(PoisonError::into_inner) = tags
-        .into_iter()
-        .map(|(name, ids)| (name, Arc::from(ids)))
-        .collect();
-}
-
-/// The item ids of a tag that a data pack defines or changes: the members that a recipe sees.
-/// `None` when no data pack touches the tag, so the generated or mod tag applies. A leading `#`
-/// is optional and a name without a namespace uses `minecraft`.
-#[must_use]
-pub fn data_pack_item_tag(tag: &str) -> Option<Arc<[u16]>> {
-    data_pack_tag(RegistryKey::Item, tag)
-}
-
-/// [`data_pack_item_tag`] for a registry with data pack tags.
-#[must_use]
-pub fn data_pack_tag(key: RegistryKey, tag: &str) -> Option<Arc<[u16]>> {
-    let tags = data_pack_tags(key)?
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    if tags.is_empty() {
-        return None;
-    }
-    let tag = tag.strip_prefix('#').unwrap_or(tag);
-    tags.get(&*namespaced_name(tag)).cloned()
-}
-
-/// The custom ids in a generated or mod tag, by tag name.
-fn custom_tag_ids(key: RegistryKey, tag: &str) -> &'static [u16] {
-    tag_tables_of(key)
-        .and_then(|tables| tables.custom.get(tag))
-        .map_or(&[], |ids| ids)
-}
-
-/// Finds a generated tag as [`resolve_tag`] does, or else a mod tag of the installed tables.
-/// Returns the tag name and its generated ids.
-fn resolve_any_tag(key: RegistryKey, tag: &str) -> Option<(&'static str, &'static [u16])> {
-    resolve_tag(key, tag).or_else(|| {
-        let tag = tag.strip_prefix('#').unwrap_or(tag);
-        let (name, members) = tag_tables_of(key)?.mod_tags.get_key_value(tag)?;
-        Some((*name, &**members))
-    })
-}
-
-/// The members of a generated or mod tag: its generated ids, then its custom ids sorted by id.
-/// `None` when the registry has no such tag. The name follows `Taggable::is_tagged_with`: a
-/// leading `#` is optional and a name without a namespace uses `minecraft`.
-#[must_use]
-pub fn tag_ids(key: RegistryKey, tag: &str) -> Option<(&'static [u16], &'static [u16])> {
-    let (name, generated) = resolve_any_tag(key, tag)?;
-    Some((generated, custom_tag_ids(key, name)))
-}
-
-/// Whether the registry has the tag, from any source.
-#[must_use]
-pub fn has_tag(key: RegistryKey, tag: &str) -> bool {
-    data_pack_tag(key, tag).is_some() || resolve_any_tag(key, tag).is_some()
-}
-
-/// Whether a client in this mode gets the tag in `update_tags`. The packet has no data pack tags,
-/// and only a `Real` client gets the mod tags.
+/// Whether a client in this mode is sure to have the tag: a generated one, or for a `Real` client
+/// one of a mod. A tag that only a data pack has reaches the client some time after the load, and
+/// until then its name in a component disconnects a vanilla client.
 #[must_use]
 pub fn is_network_tag(key: RegistryKey, tag: &str, ids: ContentIds) -> bool {
-    resolve_tag(key, tag).is_some()
-        || (ids == ContentIds::Real && resolve_any_tag(key, tag).is_some())
+    let name = namespaced_name(tag.strip_prefix('#').unwrap_or(tag));
+    let sent = get_latest_map(key).contains_key(&*name)
+        || (ids == ContentIds::Real && is_mod_tag(key, &name));
+    sent && crate::loaded_tags::exists(key, &name)
 }
 
-/// The members of a generated tag as a client in this mode gets them in `update_tags`. A
-/// `Display` client gets the generated ids only. A `Real` client also gets the custom ids,
-/// without placeholders, which no client knows.
+/// The members of a tag that a client in this mode knows. A `Display` client knows the generated
+/// ids only. A `Real` client also knows the custom ids, but not the placeholders.
 #[must_use]
-pub fn network_tag_ids(
-    key: RegistryKey,
-    tag: &str,
-    generated: &'static [u16],
-    ids: ContentIds,
-) -> Cow<'static, [u16]> {
-    if ids == ContentIds::Display {
-        return Cow::Borrowed(generated);
-    }
-    let custom = custom_tag_ids(key, tag);
-    if custom.is_empty() {
-        return Cow::Borrowed(generated);
-    }
-    Cow::Owned(
-        generated
-            .iter()
-            .chain(custom)
-            .copied()
-            .filter(|&id| is_synced_id(key, id))
-            .collect(),
-    )
-}
-
-/// The mod tags of a registry as a client in this mode gets them in `update_tags`, in name order,
-/// each with its generated and custom members. Only a `Real` client knows mod tags.
-#[must_use]
-pub fn network_mod_tags(key: RegistryKey, ids: ContentIds) -> Vec<(&'static str, Vec<u16>)> {
-    let Some(tables) = tag_tables_of(key).filter(|_| ids == ContentIds::Real) else {
-        return Vec::new();
+pub fn network_ids(key: RegistryKey, members: &[u16], ids: ContentIds) -> Cow<'_, [u16]> {
+    let known = |&id: &u16| match ids {
+        ContentIds::Display => id < first_custom_id(key),
+        ContentIds::Real => is_synced_id(key, id),
     };
-    let mut tags: Vec<(&'static str, Vec<u16>)> = tables
-        .mod_tags
-        .iter()
-        .map(|(&name, generated)| {
-            let members = generated
-                .iter()
-                .chain(custom_tag_ids(key, name))
-                .copied()
-                .filter(|&id| is_synced_id(key, id))
-                .collect();
-            (name, members)
-        })
-        .collect();
-    tags.sort_unstable_by_key(|(name, _)| *name);
-    tags
+    if members.iter().all(known) {
+        return Cow::Borrowed(members);
+    }
+    Cow::Owned(members.iter().copied().filter(|id| known(id)).collect())
+}
+
+/// The first custom id of a registry, or `u16::MAX` for a registry without custom entries.
+const fn first_custom_id(key: RegistryKey) -> u16 {
+    match key {
+        RegistryKey::Block => BlockId::COUNT,
+        #[cfg(feature = "item")]
+        RegistryKey::Item => Item::COUNT,
+        #[cfg(feature = "entity_type")]
+        RegistryKey::EntityType => EntityType::COUNT,
+        _ => u16::MAX,
+    }
 }
 
 /// Whether a `Real` client knows the id: a generated id or a custom id that is not a placeholder.
@@ -2461,49 +2396,22 @@ fn is_synced_id(key: RegistryKey, id: u16) -> bool {
     custom_index(id, generated).is_none_or(|index| real.get(index) == Some(&id))
 }
 
-/// Tag membership that includes custom content and mod tags. It reads both tag tables, so it is
-/// for paths off the worldgen hot path; `BlockId::has_tag` answers for generated ids only, and the
-/// generated [`Taggable`] methods miss the tags that a definition lists.
+/// Tag membership by name, for mods.
 pub trait DynamicTaggable: Taggable {
-    /// The first custom id of the registry.
-    const FIRST_CUSTOM_ID: u16;
-
-    /// Whether the entry is in the generated or mod tag: from the generated members for a
-    /// generated entry, from the custom tag table for a custom one. `false` for a tag the registry
-    /// does not have. The name follows [`Taggable::is_tagged_with`].
+    /// Whether the entry is in the tag as loaded. `false` for a tag the registry does not have.
+    /// The name follows [`Taggable::is_tagged_with`].
     #[must_use]
     fn has_tag_dynamic(&self, tag: &str) -> bool {
-        let Some((name, generated)) = resolve_any_tag(Self::tag_key(), tag) else {
-            return false;
-        };
-        let id = self.registry_id();
-        if id < Self::FIRST_CUSTOM_ID {
-            generated.contains(&id)
-        } else {
-            custom_tag_ids(Self::tag_key(), name)
-                .binary_search(&id)
-                .is_ok()
-        }
+        self.is_tagged_with(tag) == Some(true)
     }
 }
 
-impl DynamicTaggable for Block {
-    const FIRST_CUSTOM_ID: u16 = BlockId::COUNT;
-}
-
-#[cfg(feature = "item")]
-impl DynamicTaggable for Item {
-    const FIRST_CUSTOM_ID: u16 = Item::COUNT;
-}
-
-#[cfg(feature = "entity_type")]
-impl DynamicTaggable for EntityType {
-    const FIRST_CUSTOM_ID: u16 = EntityType::COUNT;
-}
+impl<T: Taggable> DynamicTaggable for T {}
 
 #[cfg(all(test, feature = "item", feature = "entity_type"))]
 mod tests {
     use super::*;
+    use crate::loaded_tags;
     use crate::tag::Taggable;
 
     fn block(name: &str, display: &Block) -> BlockDefinition {
@@ -3542,11 +3450,10 @@ mod tests {
             assert_eq!(EntityType::PIG.to_java_network_id(ids), EntityType::PIG.id);
         }
 
-        // Generated tag lists hold generated ids only, and the generated lookups answer for a
-        // custom id through its display entry.
+        // Generated tag lists hold generated ids only, and the loaded tags answer for a custom id.
         assert!(
             !crate::tag::Block::MINECRAFT_BASE_STONE_OVERWORLD
-                .1
+                .built_in_ids()
                 .contains(&alpha.id.as_u16())
         );
         assert!(alpha.has_tag(&crate::tag::Block::MINECRAFT_BASE_STONE_OVERWORLD));
@@ -3555,7 +3462,7 @@ mod tests {
             Some(true)
         );
         assert!(!alpha.has_tag(&crate::tag::Block::MINECRAFT_DIRT));
-        // The custom tag table answers for custom ids: tags of the display entry plus explicit tags.
+        // A custom entry has the tags of the display entry plus its explicit tags.
         assert!(alpha.has_tag_dynamic("minecraft:base_stone_overworld"));
         let zeta = Block::from_name("test:zeta").unwrap();
         assert!(zeta.has_tag_dynamic("#mineable/pickaxe"));
@@ -3564,11 +3471,11 @@ mod tests {
         assert!(!zeta.has_tag_dynamic("test:missing"));
         assert!(Block::STONE.has_tag_dynamic("base_stone_overworld"));
         assert!(!Block::DIRT.has_tag_dynamic("base_stone_overworld"));
-        let (generated, custom) =
-            tag_ids(RegistryKey::Block, "minecraft:mineable/pickaxe").unwrap();
+        let ids = loaded_tags::ids(RegistryKey::Block, "minecraft:mineable/pickaxe").unwrap();
+        let (generated, custom) = ids.split_at(ids.partition_point(|&id| id < BlockId::COUNT));
         assert!(generated.contains(&Block::STONE.id.as_u16()));
         assert_eq!(custom, [alpha.id.as_u16(), zeta.id.as_u16()]);
-        assert_eq!(tag_ids(RegistryKey::Block, "test:missing"), None);
+        assert!(!loaded_tags::exists(RegistryKey::Block, "test:missing"));
         assert!(alpha_item.has_tag_dynamic("minecraft:swords"));
         assert!(alpha_item.has_tag_dynamic("piglin_loved"));
         assert!(!Item::DIAMOND.has_tag_dynamic("minecraft:swords"));
@@ -3583,16 +3490,17 @@ mod tests {
         assert!(zeta.has_tag_dynamic("#test:lamps"));
         assert!(Block::REDSTONE_LAMP.has_tag_dynamic("test:lamps"));
         assert!(!Block::STONE.has_tag_dynamic("test:lamps"));
-        assert_eq!(Block::REDSTONE_LAMP.is_tagged_with("test:lamps"), None);
         assert_eq!(
-            tag_ids(RegistryKey::Block, "#test:lamps"),
-            Some((
-                &[Block::REDSTONE_LAMP.id.as_u16()][..],
-                &[alpha.id.as_u16(), zeta.id.as_u16()][..]
-            ))
+            Block::REDSTONE_LAMP.is_tagged_with("test:lamps"),
+            Some(true)
+        );
+        let lamps = [&Block::REDSTONE_LAMP, alpha, zeta].map(|block| block.id.as_u16());
+        assert_eq!(
+            loaded_tags::ids(RegistryKey::Block, "#test:lamps").as_deref(),
+            Some(&lamps[..])
         );
         assert!(!alpha_item.has_tag_dynamic("test:lamps"));
-        assert_eq!(tag_ids(RegistryKey::Item, "test:lamps"), None);
+        assert!(!loaded_tags::exists(RegistryKey::Item, "test:lamps"));
 
         // Frozen.
         assert_eq!(

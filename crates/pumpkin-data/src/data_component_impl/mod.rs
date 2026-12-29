@@ -3,7 +3,7 @@
 use crate::Block;
 use crate::BlockId;
 use crate::data_component::DataComponent;
-use crate::dynamic::namespaced_name;
+use crate::dynamic::{DynamicTaggable, namespaced_name};
 use crate::entity_type::EntityType;
 use crate::item_stack::partial::{entries, field, is_whole};
 use crate::sound::Sound;
@@ -473,7 +473,7 @@ impl<T: IDSetContent + 'static> IDSet<T> {
     #[must_use]
     pub fn known_tag(name: &str) -> Option<Self> {
         let tag = component_predicate::parse_identifier(name)?;
-        crate::dynamic::has_tag(T::TAGS?, &tag).then_some(Self::Tag(Cow::Owned(tag)))
+        crate::loaded_tags::exists(T::TAGS?, &tag).then_some(Self::Tag(Cow::Owned(tag)))
     }
 
     /// The entries of a tag from any source. A tag that the registry does not have has none.
@@ -482,24 +482,12 @@ impl<T: IDSetContent + 'static> IDSet<T> {
         let Some(key) = T::TAGS else {
             return Vec::new();
         };
-        if let Some(ids) = crate::dynamic::data_pack_tag(key, tag) {
-            return ids.iter().filter_map(|&id| T::from_id(id)).collect();
-        }
-        let (generated, custom) = crate::dynamic::tag_ids(key, tag).unwrap_or_default();
-        generated
+        crate::loaded_tags::ids(key, tag)
+            .unwrap_or_default()
             .iter()
-            .chain(custom)
             .filter_map(|&id| T::from_id(id))
             .collect()
     }
-}
-
-/// Whether the entry is in a tag from any source.
-fn in_tag<T: crate::dynamic::DynamicTaggable>(entry: &T, tag: &str) -> bool {
-    crate::dynamic::data_pack_tag(T::tag_key(), tag).map_or_else(
-        || entry.has_tag_dynamic(tag),
-        |ids| ids.contains(&entry.registry_id()),
-    )
 }
 
 impl IDSet<Block> {
@@ -507,7 +495,7 @@ impl IDSet<Block> {
     #[must_use]
     pub fn contains(&self, block: &Block) -> bool {
         match self {
-            Self::Tag(tag) => in_tag(block, tag),
+            Self::Tag(tag) => block.has_tag_dynamic(tag),
             Self::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
         }
     }
@@ -518,7 +506,7 @@ impl IDSet<EntityType> {
     #[must_use]
     pub fn contains(&self, entity_type: &EntityType) -> bool {
         match self {
-            Self::Tag(tag) => crate::dynamic::DynamicTaggable::has_tag_dynamic(entity_type, tag),
+            Self::Tag(tag) => entity_type.has_tag_dynamic(tag),
             Self::IDs(types) => types.iter().any(|t| t.id == entity_type.id),
         }
     }
@@ -540,7 +528,7 @@ impl IDSet<crate::item::Item> {
     #[must_use]
     pub fn contains(&self, item: &crate::item::Item) -> bool {
         match self {
-            Self::Tag(tag) => in_tag(item, tag),
+            Self::Tag(tag) => item.has_tag_dynamic(tag),
             Self::IDs(items) => items.iter().any(|i| i.id == item.id),
         }
     }
@@ -757,11 +745,7 @@ pub enum EntityTypeOrTag {
 impl std::hash::Hash for EntityTypeOrTag {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match self {
-            Self::Tag(tag) => {
-                for x in tag.0 {
-                    x.hash(state);
-                }
-            }
+            Self::Tag(tag) => tag.name().hash(state),
             Self::Single(entity_type) => {
                 entity_type.id.hash(state);
             }

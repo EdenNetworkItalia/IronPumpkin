@@ -407,7 +407,11 @@ impl Slot for MenuSlot {
     }
 
     fn can_insert(&self, stack: &ItemStack) -> bool {
-        if self.refuses_shulker_boxes && stack.item.has_tag(&tag::Item::MINECRAFT_SHULKER_BOXES) {
+        if self.refuses_shulker_boxes
+            && stack
+                .item
+                .has_built_in_tag(&tag::Item::MINECRAFT_SHULKER_BOXES)
+        {
             return false;
         }
         if let Some(handler) = &self.handler

@@ -352,6 +352,32 @@ fn tags_updated_and_datapack_sync_events_after_a_reload() {
     assert_eq!(entries(&seen), ["load", "parent", "sync true"]);
 }
 
+/// A handler that asks for a reload during a reload gets a second full reload after the first one:
+/// its events do not nest in those of the first, and the call returns.
+#[test]
+fn a_reload_from_a_reload_event_runs_after_the_reload() {
+    let _serial = support::serial();
+    let server = support::server();
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<TagsUpdatedEventServerDataLoad, _>(move |_event| {
+        push(&seen_by_handler, "load");
+        if entries(&seen_by_handler).len() == 1 {
+            let server = support::server();
+            server.reload_datapacks(server);
+            push(&seen_by_handler, "queued");
+        }
+    });
+    let seen_by_sync = seen.clone();
+    on::<OnDatapackSyncEvent, _>(move |_event| push(&seen_by_sync, "sync"));
+
+    server.reload_datapacks(server);
+    assert_eq!(entries(&seen), ["load", "queued", "sync", "load", "sync"]);
+
+    server.reload_datapacks(server);
+    assert_eq!(entries(&seen)[5..], ["load", "sync"]);
+}
+
 struct ParentProbe(Log);
 
 impl ParentEventHandler for ParentProbe {
@@ -793,6 +819,25 @@ fn read_available(peer: &mut tokio::net::TcpStream) -> Vec<u8> {
         }
         bytes
     })
+}
+
+/// A reload sends the tags to a player online, as vanilla `PlayerList.reloadResources` does.
+#[test]
+fn a_reload_sends_the_tags_to_the_players() {
+    let _serial = support::serial();
+    let server = support::server();
+    let (_player, mut peer) = support::player_with_peer("TagReader", NegotiatedState::default());
+    let reads_tags = |peer: &mut tokio::net::TcpStream| {
+        let name = b"minecraft:mineable/pickaxe";
+        read_available(peer)
+            .windows(name.len())
+            .any(|window| window == name)
+    };
+    assert!(!reads_tags(&mut peer));
+
+    server.reload_datapacks(server);
+
+    assert!(reads_tags(&mut peer));
 }
 
 /// An op through the management protocol sends the entity status of the new permission level to

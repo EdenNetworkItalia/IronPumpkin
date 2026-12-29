@@ -16,7 +16,8 @@ use pumpkin_data::dynamic::{
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::RegistryKey;
+use pumpkin_data::loaded_tags;
+use pumpkin_data::tag::{self, RegistryKey, get_latest_map};
 use pumpkin_data::{Block, BlockId, BlockStateId};
 
 const MODES: [ContentIds; 2] = [ContentIds::Display, ContentIds::Real];
@@ -188,30 +189,37 @@ fn entity_type_mapper() {
 fn network_tags_follow_the_mode() {
     let lamp = block("test:lamp").id.as_u16();
     let gone = block("test:gone").id.as_u16();
-    let (name, generated) = pumpkin_data::tag::get_latest_map(RegistryKey::Block)
-        .entries()
-        .find(|(name, _)| name.ends_with("mineable/pickaxe"))
-        .map(|(name, values)| (*name, values.1))
-        .unwrap();
-    // The custom table holds both custom members, the placeholder too, in id order.
-    assert_eq!(
-        dynamic::tag_ids(RegistryKey::Block, name).unwrap().1,
-        [lamp, gone]
-    );
+    let pickaxe = &tag::Block::MINECRAFT_MINEABLE_PICKAXE;
+    let generated = pickaxe.built_in_ids();
+    // The loaded tag holds both custom members, the placeholder too, in id order.
+    let ids = pickaxe.ids();
+    assert_eq!(ids[..generated.len()], *generated);
+    assert_eq!(ids[generated.len()..], [lamp, gone]);
 
-    let display =
-        dynamic::network_tag_ids(RegistryKey::Block, name, generated, ContentIds::Display);
-    assert_eq!(&*display, generated);
-    let real = dynamic::network_tag_ids(RegistryKey::Block, name, generated, ContentIds::Real);
+    let tags = loaded_tags::snapshot();
+    let sent = |ids, name: &str| {
+        tags.network(RegistryKey::Block, ids)
+            .into_iter()
+            .find(|(tag, _)| *tag == name)
+            .map(|(_, members)| members.into_owned())
+    };
+    assert_eq!(
+        sent(ContentIds::Display, pickaxe.name()).unwrap(),
+        generated
+    );
+    let real = sent(ContentIds::Real, pickaxe.name()).unwrap();
     assert_eq!(real[..generated.len()], *generated);
     assert_eq!(real[generated.len()..], [lamp]);
 
-    assert!(dynamic::network_mod_tags(RegistryKey::Block, ContentIds::Display).is_empty());
+    assert_eq!(sent(ContentIds::Display, "test:lamps"), None);
     assert_eq!(
-        dynamic::network_mod_tags(RegistryKey::Block, ContentIds::Real),
-        [("test:lamps", vec![Block::REDSTONE_LAMP.id.as_u16(), lamp])]
+        sent(ContentIds::Real, "test:lamps"),
+        Some(vec![Block::REDSTONE_LAMP.id.as_u16(), lamp])
     );
-    assert!(dynamic::network_mod_tags(RegistryKey::Item, ContentIds::Real).is_empty());
+    let built_in = get_latest_map(RegistryKey::Item);
+    for (name, _) in tags.network(RegistryKey::Item, ContentIds::Real) {
+        assert!(built_in.contains_key(name), "{name}");
+    }
 }
 
 /// The client lacks the entity type of an absent mod, so a hover event that shows it does not go

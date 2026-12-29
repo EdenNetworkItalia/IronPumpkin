@@ -329,7 +329,7 @@ impl ShulkerBoxBlockEntity {
             });
         }
         let (block, state) = world.get_block_and_state(&self.position);
-        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+        if !block.has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
             return;
         }
         if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
@@ -454,9 +454,10 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
+        // Vanilla `Item.canFitInsideContainerItems` goes by the block's class, not by the tag.
         !stack
             .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+            .has_built_in_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
     }
 
     fn is_sided(&self) -> bool {

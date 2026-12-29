@@ -8,7 +8,7 @@ use pumpkin_data::{
     },
     fluid::Fluid,
     processor_list::StaticProcessor,
-    tag,
+    tag::{self, Taggable},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
@@ -364,7 +364,7 @@ fn update_shape<T: GenerationCache>(
     direction: BlockDirection,
 ) -> Option<&'static BlockState> {
     let block = Block::from_state_id(state);
-    let new_state = if block.id.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) {
+    let new_state = if block.has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
         update_speleothem_shape(chunk, block, state, pos, direction)?
     } else if block.id == BlockId::POTENT_SULFUR {
         potent_sulfur_state(chunk, state, pos)
@@ -384,8 +384,8 @@ fn speleothem_tip(state: BlockStateId) -> BlockDirection {
 /// Vanilla `SpeleothemBlock.isSpeleothemWithDirection`.
 fn is_speleothem_with_direction(state: BlockStateId, tip: BlockDirection) -> bool {
     state
-        .to_block_id()
-        .has_tag(tag::Block::MINECRAFT_SPELEOTHEMS)
+        .to_block()
+        .has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS)
         && speleothem_tip(state) == tip
 }
 
@@ -532,8 +532,9 @@ fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]
 
     // [`update_shapes`] updated these blocks already.
     let updated_at_placement = |chunk: &T, pos: &Vector3<i32>| {
-        let block = GenerationCache::get_block_state(chunk, pos).to_block_id();
-        block.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) || block == BlockId::POTENT_SULFUR
+        let block = GenerationCache::get_block_state(chunk, pos).to_block();
+        block.has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS)
+            || block.id == BlockId::POTENT_SULFUR
     };
     let mut marked = rustc_hash::FxHashSet::default();
     for &pos in placed {

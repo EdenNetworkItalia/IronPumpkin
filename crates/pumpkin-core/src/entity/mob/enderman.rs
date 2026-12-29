@@ -75,8 +75,7 @@ fn carried_block_from_nbt(tag: &NbtTag) -> Option<BlockStateId> {
 }
 
 fn is_projectile_damage(dt: DamageType) -> bool {
-    let (names, _) = pumpkin_data::tag::DamageType::MINECRAFT_IS_PROJECTILE;
-    names.contains(&dt.message_id)
+    dt.has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_IS_PROJECTILE)
 }
 
 const ENDERMAN_HUNTS: &[Hunt] = &[Hunt::new(

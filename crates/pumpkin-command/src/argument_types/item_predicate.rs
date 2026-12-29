@@ -1,7 +1,6 @@
-use pumpkin_data::dynamic::tag_ids;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::tag::RegistryKey;
+use pumpkin_data::tag::{RegistryKey, get_tag_ids};
 use pumpkin_data::translation;
 use pumpkin_util::text::TextComponent;
 
@@ -63,8 +62,8 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemPredicateArgumentT
                 format!("minecraft:{tag_str}")
             };
 
-            let items = match tag_ids(RegistryKey::Item, &normalized) {
-                Some((generated, custom)) => generated.iter().chain(custom).copied().collect(),
+            let items = match get_tag_ids(RegistryKey::Item, &normalized) {
+                Some(ids) => ids.to_vec(),
                 None => {
                     return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
                 }

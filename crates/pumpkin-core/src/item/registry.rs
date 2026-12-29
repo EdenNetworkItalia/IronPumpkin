@@ -11,6 +11,7 @@ use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::tag::Taggable;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -60,8 +61,8 @@ impl ItemRegistry {
         item: &Item,
         target: impl FnOnce() -> &'static Block,
     ) -> bool {
-        use pumpkin_data::tag::{self, Taggable};
-        self.sign_applicator(item).is_none() || !target().has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+        self.sign_applicator(item).is_none()
+            || !target().has_built_in_tag(&pumpkin_data::tag::Block::MINECRAFT_ALL_SIGNS)
     }
 
     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {

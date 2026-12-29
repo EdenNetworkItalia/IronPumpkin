@@ -1879,7 +1879,7 @@ fn value_to_block_list(v: &Value) -> TokenStream {
             tag.strip_prefix("minecraft:").unwrap_or(tag).to_uppercase()
         );
         let ident = syn::Ident::new(&name, proc_macro2::Span::call_site());
-        return quote! { &pumpkin_data::tag::Block::#ident.1 };
+        return quote! { pumpkin_data::loaded_tags::HolderSet::Tag(&pumpkin_data::tag::Block::#ident) };
     }
     let ids: Vec<&Value> = match v {
         Value::String(_) => vec![v],
@@ -1894,7 +1894,7 @@ fn value_to_block_list(v: &Value) -> TokenStream {
         let ident = syn::Ident::new(&name, proc_macro2::Span::call_site());
         quote! { pumpkin_data::BlockId::#ident.as_u16() }
     });
-    quote! { &[#(#blocks),*] }
+    quote! { pumpkin_data::loaded_tags::HolderSet::Direct(&[#(#blocks),*]) }
 }
 
 /// Converts a trunk-placer JSON object into a `TrunkPlacer` token stream.

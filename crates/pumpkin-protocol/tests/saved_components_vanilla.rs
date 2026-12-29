@@ -18,17 +18,18 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     CanBreakImpl, CanPlaceOnImpl, ContainerImpl, DataComponentImpl, LockImpl, MapDecorationsImpl,
     PotionContentsImpl, RepairableImpl, read_data,
 };
-use pumpkin_data::dynamic::{ContentIds, set_data_pack_tags};
+use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{ItemStack, for_client};
-use pumpkin_data::tag::{RegistryKey, Taggable};
+use pumpkin_data::loaded_tags::{self, ResolvedTag};
+use pumpkin_data::tag::{RegistryKey, Taggable, get_latest_map};
 use pumpkin_data::{Block, Enchantment};
 use pumpkin_nbt::MAX_NBT_DEPTH;
 use pumpkin_nbt::compound::NbtCompound;
@@ -39,6 +40,29 @@ use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_util::text::TextComponent;
+
+/// Adds data pack tags with one entry, "stone", to the built-in ones.
+fn load_tags(added: &[(RegistryKey, &str, u16)]) {
+    let mut tags = HashMap::new();
+    for &(registry, name, id) in added {
+        let resolved: &mut BTreeMap<_, _> = tags.entry(registry).or_insert_with(|| {
+            get_latest_map(registry)
+                .values()
+                .map(|tag| {
+                    let values = tag.values().iter().map(ToOwned::to_owned).collect();
+                    let ids = tag.ids().to_vec();
+                    (tag.name().to_owned(), ResolvedTag { values, ids })
+                })
+                .collect()
+        });
+        let tag = ResolvedTag {
+            values: vec!["stone".to_owned()],
+            ids: vec![id],
+        };
+        resolved.insert(name.to_owned(), tag);
+    }
+    loaded_tags::load(tags);
+}
 
 const VANILLA: &str = include_str!("saved_components_vanilla/vanilla.txt");
 
@@ -519,12 +543,14 @@ fn a_predicate_with_a_missing_tag_stays_and_works_again_with_the_tag() {
         saved
     });
 
-    let ids = |ids: &[u16], name: &str| HashMap::from([(name.to_owned(), ids.to_vec())]);
-    set_data_pack_tags(
-        RegistryKey::Block,
-        ids(&[Block::STONE.registry_id()], "mypack:breakable"),
-    );
-    set_data_pack_tags(RegistryKey::Item, ids(&[Item::STONE.id], "mypack:ores"));
+    load_tags(&[
+        (
+            RegistryKey::Block,
+            "mypack:breakable",
+            Block::STONE.registry_id(),
+        ),
+        (RegistryKey::Item, "mypack:ores", Item::STONE.id),
+    ]);
     let expected = [[true, false], [true, true], [true, true]];
     for (saved, matches) in loaded.iter().zip(expected) {
         let stack = read(saved);
@@ -541,8 +567,7 @@ fn a_predicate_with_a_missing_tag_stays_and_works_again_with_the_tag() {
 /// the server has is not an error when a client sends it.
 #[test]
 fn an_item_tag_of_a_data_pack_works_in_a_component() {
-    let tags = HashMap::from([("mypack:gems".to_owned(), vec![Item::STONE.id])]);
-    set_data_pack_tags(RegistryKey::Item, tags);
+    load_tags(&[(RegistryKey::Item, "mypack:gems", Item::STONE.id)]);
     let stone = ItemStack::new(1, &Item::STONE);
 
     let lock = LockImpl::read_data(&parse_snbt(r##"{items:"#mypack:gems"}"##).unwrap()).unwrap();
@@ -734,11 +759,11 @@ fn map_decorations_survive_a_load_a_save_and_a_client() {
 /// that the client does not get.
 #[test]
 fn a_creative_client_that_sends_back_what_it_got_does_not_change_the_stack() {
-    let tags = HashMap::from([(
-        "mypack:echo".to_owned(),
-        vec![Taggable::registry_id(&Block::STONE)],
+    load_tags(&[(
+        RegistryKey::Block,
+        "mypack:echo",
+        Block::STONE.registry_id(),
     )]);
-    set_data_pack_tags(RegistryKey::Block, tags);
     for (name, value) in [
         ("can_break", r##"{blocks:"#mypack:echo"}"##),
         ("can_break", r##"{blocks:"#mypack:gone"}"##),
