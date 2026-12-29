@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -11,6 +12,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, tag};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::EncodingKey;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::Metadata;
@@ -223,12 +225,24 @@ impl EntityBase for CushionEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_byte("Color", self.color() as i8);
+        let block = self.entity.block_pos.load().0;
+        nbt.put(
+            "block_pos",
+            NbtTag::IntArray(vec![block.x, block.y, block.z]),
+        );
+        let color = DyeColor::by_id(self.color()).unwrap_or_default();
+        nbt.put_string("color", color.name().to_string());
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        if let Some(color) = nbt.get_byte("Color") {
-            self.set_color(color as u8);
+        // `Color` is the byte that earlier builds saved.
+        let color = nbt
+            .get_string("color")
+            .and_then(DyeColor::by_name)
+            .map(|color| color.id())
+            .or_else(|| nbt.get_byte("Color").map(|color| color as u8));
+        if let Some(color) = color {
+            self.set_color(color);
         }
     }
 
@@ -473,5 +487,43 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// Vanilla `Cushion` saves `color` by name and `BlockAttachedEntity` saves `block_pos`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn color_and_block_pos_survive_a_load_and_a_save() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let cushion = || {
+            CushionEntity::new(
+                Entity::new(
+                    world.clone(),
+                    Vector3::new(3.5, 64.0, -7.5),
+                    &EntityType::CUSHION,
+                ),
+                0,
+            )
+        };
+
+        let mut loaded = NbtCompound::new();
+        loaded.put_string("color", "lime".to_string());
+        let entity = cushion();
+        entity.read_custom_nbt(&loaded);
+        let mut saved = NbtCompound::new();
+        entity.write_custom_nbt(&mut saved);
+        assert_eq!(saved.get_string("color"), Some("lime"));
+        assert_eq!(
+            saved.get("block_pos"),
+            Some(&NbtTag::IntArray(vec![3, 64, -8]))
+        );
+
+        // A save of an earlier build holds the colour id in `Color`.
+        let mut earlier = NbtCompound::new();
+        earlier.put_byte("Color", 14);
+        let entity = cushion();
+        entity.read_custom_nbt(&earlier);
+        let mut saved = NbtCompound::new();
+        entity.write_custom_nbt(&mut saved);
+        assert_eq!(saved.get_string("color"), Some("red"));
     }
 }
