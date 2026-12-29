@@ -148,6 +148,7 @@ fn load_datapack_registry_ids(dir: &std::path::Path) -> BTreeMap<String, u16> {
 #[expect(clippy::type_complexity, reason = "two maps of the same shape")]
 fn load_datapack_tags(
     data_dir: &std::path::Path,
+    additions_dir: &std::path::Path,
 ) -> (
     BTreeMap<String, BTreeMap<String, Vec<String>>>,
     BTreeMap<String, BTreeMap<String, Vec<String>>>,
@@ -228,15 +229,29 @@ fn load_datapack_tags(
         }
     }
 
-    if let Ok(entries) = fs::read_dir(data_dir) {
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| e.path());
-        for entry in entries {
-            let namespace = entry.file_name().to_string_lossy().into_owned();
-            let tags_dir = entry.path().join("tags");
-            if tags_dir.is_dir() {
-                walk_namespace_tags(&tags_dir, &tags_dir, &namespace, &mut raw_categories);
+    let walk_data_dir = |data_dir: &std::path::Path, raw: &mut _| {
+        if let Ok(entries) = fs::read_dir(data_dir) {
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|e| e.path());
+            for entry in entries {
+                let namespace = entry.file_name().to_string_lossy().into_owned();
+                let tags_dir = entry.path().join("tags");
+                if tags_dir.is_dir() {
+                    walk_namespace_tags(&tags_dir, &tags_dir, &namespace, raw);
+                }
             }
+        }
+    };
+    walk_data_dir(data_dir, &mut raw_categories);
+
+    // NeoForge appends to vanilla tags. Its files would replace the vanilla ones in the data pack,
+    // so they are merged here.
+    let mut additions = BTreeMap::new();
+    walk_data_dir(additions_dir, &mut additions);
+    for (category, tags) in additions {
+        for (name, values) in tags {
+            let tags = raw_categories.entry(category.clone()).or_default();
+            tags.entry(name).or_default().extend(values);
         }
     }
 
@@ -407,7 +422,8 @@ pub(crate) fn build() -> TokenStream {
         let datapack_data_dir = std::path::Path::new("../../assets/datapack/data");
         let datapack_base = datapack_data_dir.join("minecraft");
 
-        let (tags, raw_tags) = load_datapack_tags(&datapack_data_dir);
+        let neoforge_data_dir = std::path::Path::new("../../assets/neoforge/data");
+        let (tags, raw_tags) = load_datapack_tags(datapack_data_dir, neoforge_data_dir);
         let is_latest = ver_folder == "26_4";
         if is_latest {
             item_tag_definitions = raw_tag_definitions(raw_tags.get("item"), &item_id_map);
