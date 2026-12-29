@@ -8,8 +8,11 @@ use pumpkin_data::{
     entity::EntityType, item::Item, item_stack::ItemStack, statistic::StatisticCategory,
 };
 use pumpkin_inventory::{
-    Inventory, crafting::crafting_screen_handler::CraftingTableScreenHandler,
-    screen_handler::ScreenHandler,
+    Inventory,
+    crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    generic_container_screen_handler::create_generic_9x3,
+    player::player_inventory::PlayerInventory,
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerFactory, SharedScreenHandler},
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
@@ -19,6 +22,7 @@ use pumpkin_util::{
 };
 use tempfile::TempDir;
 
+use crate::block::entities::chest::ChestBlockEntity;
 use crate::entity::{
     Entity, EntityBase,
     ai::test_support,
@@ -33,6 +37,9 @@ use crate::plugin::{
         block::sculk_bloom::SculkBloomEvent,
         entity::entity_death::PlayerDeathEvent,
         living::{LivingDropsEvent, LivingExperienceDropEvent},
+        player::{
+            player_change_world::PlayerChangeWorldEvent, player_teleport::PlayerTeleportEvent,
+        },
     },
 };
 use crate::server::Server;
@@ -875,5 +882,153 @@ async fn a_close_beside_the_respawn_makes_no_copy() -> TestResult {
             "round {round}"
         );
     }
+    Ok(())
+}
+
+/// A second world with the chunk of [`POS`].
+fn arena(scene: &Scene) -> Result<Arc<World>, Box<dyn std::error::Error>> {
+    let _runtime = scene.server.runtime.enter();
+    let world =
+        scene
+            .server
+            .try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?;
+    world.level.loaded_chunks.insert(
+        Vector2::new(0, 0),
+        pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+    );
+    Ok(world)
+}
+
+/// The one funnel of portals, commands and plugin teleports into another world.
+async fn move_to(player: &Arc<Player>, world: &Arc<World>) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        player.teleport_world(world.clone(), POS, None, None),
+    )
+    .await;
+}
+
+/// `ServerPlayer.teleport` removes the player with `CHANGED_DIMENSION`: `Player.remove` closes
+/// its screens, and what they hold goes back into the inventory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dimension_change_puts_the_screen_stacks_back() -> TestResult {
+    for bedrock in [false, true] {
+        for table in [false, true] {
+            let case = format!("bedrock {bedrock}, table {table}");
+            let scene = scene().await?;
+            let arena = arena(&scene)?;
+            let (player, _peer) = if bedrock {
+                (scene.bedrock_player().await?, None)
+            } else {
+                let (player, peer) = scene.player("Traveler")?;
+                (player, Some(peer))
+            };
+            let [open, own] = hold_stacks(&scene, &player, table);
+            let held = sorted(&[open, own]);
+
+            move_to(&player, &arena).await;
+
+            assert!(Arc::ptr_eq(&player.world(), &arena), "{case}");
+            assert_screens_closed(&player, &case);
+            assert_eq!(carried(&player), held, "{case}");
+            assert_eq!(scene.item_counts(), [], "{case}");
+            // The close packet of the client arrives after the move.
+            player.on_handled_screen_closed();
+            assert_eq!(carried(&player), held, "{case}");
+        }
+    }
+    Ok(())
+}
+
+/// A cancelled move and a teleport inside the world remove no player: the screen stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_within_the_world_keeps_the_screen_open() -> TestResult {
+    for case in ["change world cancelled", "teleport cancelled", "same world"] {
+        let scene = scene().await?;
+        let arena = arena(&scene)?;
+        match case {
+            "change world cancelled" => {
+                scene.on::<PlayerChangeWorldEvent>(|event| event.set_cancelled(true));
+            }
+            "teleport cancelled" => {
+                scene.on::<PlayerTeleportEvent>(|event| event.set_cancelled(true));
+            }
+            _ => {}
+        }
+        let (player, _peer) = scene.player("Stayer")?;
+        let [open, _] = hold_stacks(&scene, &player, true);
+        let target = if case == "same world" {
+            &scene.world
+        } else {
+            &arena
+        };
+
+        move_to(&player, target).await;
+
+        assert!(Arc::ptr_eq(&player.world(), &scene.world), "{case}");
+        assert!(!has_own_screen(&player), "{case}");
+        assert_eq!(sorted(&[held_in(&current_screen(&player))]), open, "{case}");
+        assert_eq!(carried(&player), [], "{case}");
+    }
+    Ok(())
+}
+
+struct ChestScreen(Arc<ChestBlockEntity>);
+
+impl ScreenHandlerFactory for ChestScreen {
+    fn create_screen_handler(
+        &self,
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        player: &dyn InventoryPlayer,
+    ) -> Option<SharedScreenHandler> {
+        Some(Arc::new(Mutex::new(create_generic_9x3(
+            sync_id,
+            player_inventory,
+            self.0.clone(),
+            player,
+        ))))
+    }
+
+    fn get_display_name(&self) -> TextComponent {
+        TextComponent::text("Chest")
+    }
+}
+
+/// The chest of the old world stays open for a second player, and each diamond stays once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dimension_change_leaves_a_shared_chest_to_the_other_player() -> TestResult {
+    let scene = scene().await?;
+    let arena = arena(&scene)?;
+    let position = BlockPos::new(8, 64, 9);
+    let chest = Arc::new(ChestBlockEntity::new(position));
+    scene.world.set_block_state(
+        &position,
+        Block::CHEST.default_state.id,
+        BlockFlags::empty(),
+    );
+    scene.world.add_block_entity(chest.clone());
+    let (leaver, _leaver_peer) = scene.player("Leaver")?;
+    let (stayer, _stayer_peer) = scene.player("Keeper")?;
+    for player in [&leaver, &stayer] {
+        player.open_handled_screen(&ChestScreen(chest.clone()), Some(position));
+    }
+    // 4 diamonds on the cursor of the leaver, 6 in the chest.
+    hold_in(
+        &current_screen(&leaver),
+        ItemStack::new(4, &Item::DIAMOND),
+        ItemStack::new(6, &Item::DIAMOND),
+    );
+    assert_eq!(chest.get_viewer_count(), 2);
+
+    move_to(&leaver, &arena).await;
+
+    assert!(has_own_screen(&leaver));
+    assert_eq!(carried(&leaver), [(Item::DIAMOND.id, 4)]);
+    assert!(!has_own_screen(&stayer));
+    assert_eq!(held_in(&current_screen(&stayer)), [(Item::DIAMOND.id, 6)]);
+    assert_eq!(chest.get_viewer_count(), 1);
+    assert_eq!(carried(&stayer), []);
+    assert_eq!(scene.item_counts(), []);
     Ok(())
 }

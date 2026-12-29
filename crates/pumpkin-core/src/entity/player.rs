@@ -6320,6 +6320,11 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
+                // `removePlayerImmediately` of `ServerPlayer.teleport`. A move inside one world
+                // removes no player there.
+                if !Arc::ptr_eq(&current_world, &new_world) {
+                    self.close_screens_on_removal(false);
+                }
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
