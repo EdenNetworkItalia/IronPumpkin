@@ -213,3 +213,18 @@ fn network_tags_follow_the_mode() {
     );
     assert!(dynamic::network_mod_tags(RegistryKey::Item, ContentIds::Real).is_empty());
 }
+
+/// The client lacks the entity type of an absent mod, so a hover event that shows it does not go
+/// there.
+#[test]
+fn a_hover_event_of_an_absent_entity_type_stays_off_the_client() {
+    content();
+    let name = concat!(
+        r#"{text:"x",hover_event:{action:"show_entity",id:"test:shade","#,
+        r#"uuid:"00000000-0000-0000-0000-000000000001"}}"#,
+    );
+    let tag = pumpkin_nbt::snbt::parse_snbt(name).unwrap();
+    let text = pumpkin_data::item_stack::partial::text(&tag).unwrap();
+    let sent = text.to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
+    assert_eq!(sent, pumpkin_nbt::tag::NbtTag::String("x".into()));
+}

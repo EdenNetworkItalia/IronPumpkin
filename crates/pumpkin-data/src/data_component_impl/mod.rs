@@ -796,6 +796,7 @@ pub use adventure_predicate::{
 pub use basic::*;
 pub use block_entity::*;
 pub use book::*;
+pub(crate) use client_data::is_known_entity;
 pub use client_data::{ATTACHMENTS_NBT_KEY, CLIENT_ATTACHMENT, REPLACED_NBT_KEY, strip_for_client};
 pub use combat::*;
 pub use entity_variant::*;

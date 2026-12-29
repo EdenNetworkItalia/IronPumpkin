@@ -16,7 +16,6 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 
 use super::ItemStack;
-use crate::entity_type::EntityType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -275,7 +274,7 @@ fn is_known_event(event: &NbtCompound) -> bool {
         }
         Some("show_entity") => event
             .get_string("id")
-            .is_some_and(|id| EntityType::from_name(id).is_some()),
+            .is_some_and(crate::data_component_impl::is_known_entity),
         Some("show_dialog") => event
             .get_string("dialog")
             .is_none_or(crate::dialogs::is_known),

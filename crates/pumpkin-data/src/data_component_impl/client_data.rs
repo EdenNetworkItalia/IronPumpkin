@@ -79,7 +79,7 @@ pub(super) fn client_data(data: &NbtCompound) -> NbtCompound {
 
 /// Whether a client gets the data of an entity of this type. A placeholder stands for the type of
 /// a mod that is absent.
-fn is_known_entity(id: &str) -> bool {
+pub(crate) fn is_known_entity(id: &str) -> bool {
     EntityType::from_name(id).is_some_and(|entity| !entity.is_placeholder())
 }
 
