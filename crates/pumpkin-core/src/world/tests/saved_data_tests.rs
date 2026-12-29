@@ -1591,3 +1591,87 @@ async fn saved_data_autosave_cost() -> TestResult {
     server.shutdown().await;
     Ok(())
 }
+
+/// A client does not decode a hover event of an absent item. The files keep it.
+#[tokio::test]
+async fn a_saved_name_of_an_absent_item_stays_off_the_client() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let bad = pumpkin_nbt::snbt::parse_snbt(
+        r#"{text:"x",hover_event:{action:"show_item",id:"gone:item",count:1}}"#,
+    )
+    .ok_or("snbt")?;
+    let entry = |entries: &[(&str, NbtTag)]| NbtTag::Compound(compound(entries));
+    let format = entry(&[("type", text("minecraft:fixed")), ("value", bad.clone())]);
+    let mut scoreboard = NbtCompound::new();
+    scoreboard.put_list(
+        "Objectives",
+        vec![entry(&[
+            ("Name", text("kills")),
+            ("DisplayName", bad.clone()),
+        ])],
+    );
+    scoreboard.put_list(
+        "PlayerScores",
+        vec![entry(&[
+            ("Name", text("alice")),
+            ("Objective", text("kills")),
+            ("display", bad.clone()),
+            ("format", format.clone()),
+        ])],
+    );
+    scoreboard.put_list(
+        "Teams",
+        vec![entry(&[
+            ("Name", text("red")),
+            ("DisplayName", bad.clone()),
+            ("MemberNamePrefix", bad.clone()),
+        ])],
+    );
+    let scores_path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    write_data(&scores_path, scoreboard)?;
+    let bars_path = data_file(folder.path(), "minecraft", "custom_boss_events.dat");
+    let mut bars = NbtCompound::new();
+    bars.put("mymod:boss", entry(&[("Name", bad.clone())]));
+    write_data(&bars_path, bars)?;
+
+    let server = test_support::server(&folder).await?;
+    let sent = |name: &TextComponent| {
+        name.to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
+    };
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        let objective = scoreboard.get_objective("kills").ok_or("no objective")?;
+        assert_eq!(sent(&objective.display_name), text("x"));
+        let score = scoreboard.get_score("alice", "kills").ok_or("no score")?;
+        assert_eq!(score.display_name.as_ref().map(sent), Some(text("x")));
+        let Some(NumberFormat::Fixed(value)) = &score.number_format else {
+            return Err("no format".into());
+        };
+        assert_eq!(sent(value), text("x"));
+        let team = scoreboard.get_team("red").ok_or("no team")?;
+        assert_eq!(sent(&team.display_name), text("x"));
+        assert_eq!(sent(&team.player_prefix), text("x"));
+        let bossbars = server.bossbars.lock().unwrap();
+        let boss = bossbars.get_bossbar("mymod:boss").ok_or("no bar")?;
+        assert_eq!(sent(&boss.bossbar_data.title), text("x"));
+    };
+    // Each file is written again.
+    run(&server, "scoreboard players set alice kills 2");
+    run(&server, "team modify red color red");
+    run(&server, "bossbar set mymod:boss value 1");
+    server.shutdown().await;
+
+    let data = read_data(&scores_path)?;
+    let objectives = list(&data, "Objectives");
+    assert_eq!(named(&objectives, "kills").get("DisplayName"), Some(&bad));
+    let scores = list(&data, "PlayerScores");
+    assert_eq!(named(&scores, "alice").get("display"), Some(&bad));
+    assert_eq!(named(&scores, "alice").get("format"), Some(&format));
+    let teams = list(&data, "Teams");
+    assert_eq!(named(&teams, "red").get("DisplayName"), Some(&bad));
+    assert_eq!(named(&teams, "red").get("MemberNamePrefix"), Some(&bad));
+    let bars = read_data(&bars_path)?;
+    let boss = bars.get_compound("mymod:boss").ok_or("no bar")?;
+    assert_eq!(boss.get("Name"), Some(&bad));
+    Ok(())
+}

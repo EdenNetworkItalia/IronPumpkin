@@ -1,5 +1,6 @@
 //! The reads and writes of NBT values that several saved files share.
 
+use crate::saved_name::read_saved_text;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::text::TextComponent;
@@ -7,8 +8,10 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 pub(super) const CURRENT: JavaMinecraftVersion = CURRENT_MC_VERSION;
 
+/// The form that a client decodes. The writers lay only changed keys over the file, so the file
+/// keeps the saved form.
 pub(super) fn component(tag: &NbtTag) -> TextComponent {
-    TextComponent::from_saved_nbt(tag).0
+    read_saved_text("saved name", tag).0
 }
 
 pub(super) fn component_tag(text: &TextComponent) -> NbtTag {
