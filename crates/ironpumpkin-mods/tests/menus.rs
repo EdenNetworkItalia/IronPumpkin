@@ -1542,6 +1542,60 @@ fn a_panic_in_removed_gives_the_stacks_back_once() {
     }
 }
 
+/// The items of `item` that lie in the world.
+fn on_the_ground(item: &'static Item) -> u32 {
+    support::world()
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.get_item_entity())
+        .map(|entity| entity.get_item_stack().lock().unwrap().clone())
+        .filter(|stack| stack.item.id == item.id)
+        .map(|stack| u32::from(stack.item_count))
+        .sum()
+}
+
+/// `Player.remove` of the respawn closes a mod menu too: `removed` runs once, and what
+/// `clear_container` and the cursor give back goes to the ground at the place of death.
+#[test]
+fn a_respawn_closes_a_mod_menu_and_drops_its_stacks() {
+    let _serial = support::serial();
+    for (name, refused, item) in [
+        ("Respawner", false, &Item::ECHO_SHARD),
+        ("RefusedRespawner", true, &Item::NAUTILUS_SHELL),
+    ] {
+        let player = support::player_with_writer(name);
+        let (menu, logic, tank) = open_refusing(&player, false, true);
+        menu.with(|menu| {
+            menu.set_item(0, stack(5, item));
+            menu.set_carried(stack(2, item));
+        });
+        logic.armed.store(refused, Ordering::Relaxed);
+        let before = on_the_ground(item);
+
+        finish_within(&player, |player| {
+            support::RUNTIME.block_on(async {
+                let world = player.world();
+                player.living_entity.health.store(0.0);
+                tokio::time::timeout(support::SLOW_RUNNER, world.respawn_player(player, false))
+                    .await
+                    .unwrap();
+            });
+        });
+
+        assert!(get_open_menu(&player).is_none(), "{name}");
+        assert_eq!(on_the_ground(item) - before, 7, "{name}");
+        assert_eq!(player_count(&player, item), 0, "{name}");
+        assert_eq!(menu.with(|menu| menu.get_item(0).item_count), 0, "{name}");
+        assert_eq!(tank.get_amount_as_long(0), 0, "{name}");
+        assert_eq!(
+            entries(&logic.log),
+            ["changed", "removed", "changed"],
+            "{name}"
+        );
+    }
+}
+
 /// The rollback of a refused close leaves nothing behind in the closed menu: the slots that
 /// `clear_container` emptied go back to the player once, with the cursor. A preview that the mod
 /// removed before the call stays, and a menu that never calls it keeps its stacks.

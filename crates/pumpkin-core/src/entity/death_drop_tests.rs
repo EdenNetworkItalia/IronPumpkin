@@ -7,11 +7,15 @@ use pumpkin_data::{
     Block, damage::DamageType, data_component_impl::EquipmentSlot, dimension::Dimension,
     entity::EntityType, item::Item, item_stack::ItemStack, statistic::StatisticCategory,
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{
+    Inventory, crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    screen_handler::ScreenHandler,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     GameMode,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+    text::TextComponent,
 };
 use tempfile::TempDir;
 
@@ -639,6 +643,237 @@ async fn a_copper_golem_drops_its_preserved_item_once() -> TestResult {
             .collect();
         assert_eq!(diamonds, [(Item::DIAMOND.id, 3)], "mob_drops: {mob_drops}");
         scene.server.shutdown().await;
+    }
+    Ok(())
+}
+
+/// The first slot of the crafting grid, in the inventory screen and in a crafting table.
+const GRID: usize = 1;
+
+type Screen = Arc<Mutex<dyn ScreenHandler>>;
+
+fn own_screen(player: &Player) -> Screen {
+    player.player_screen_handler.clone()
+}
+
+fn current_screen(player: &Player) -> Screen {
+    player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn has_own_screen(player: &Player) -> bool {
+    std::ptr::addr_eq(
+        Arc::as_ptr(&current_screen(player)),
+        Arc::as_ptr(&player.player_screen_handler),
+    )
+}
+
+/// Puts `cursor` on the cursor and `grid` in the crafting grid of `screen`.
+fn hold_in(screen: &Screen, cursor: ItemStack, grid: ItemStack) {
+    let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+    let behaviour = screen.get_behaviour();
+    *behaviour
+        .cursor_stack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = cursor;
+    behaviour.slots[GRID].set_stack(grid);
+}
+
+/// What the cursor and the crafting grid of `screen` hold.
+fn held_in(screen: &Screen) -> Vec<(u16, u8)> {
+    let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+    let behaviour = screen.get_behaviour();
+    let cursor = behaviour
+        .cursor_stack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    [cursor, behaviour.slots[GRID].get_stack()]
+        .into_iter()
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| (stack.item.id, stack.item_count))
+        .collect()
+}
+
+/// Opens a crafting table with 2 gold ingots on the cursor and 3 coal in the grid, or puts them
+/// on the inventory screen. With a table, the grid of the inventory screen holds an iron ingot.
+/// Returns what the open screen and the inventory screen hold, each sorted.
+fn hold_stacks(scene: &Scene, player: &Arc<Player>, table: bool) -> [Vec<(u16, u8)>; 2] {
+    if table {
+        hold_in(
+            &own_screen(player),
+            ItemStack::EMPTY.clone(),
+            ItemStack::new(1, &Item::IRON_INGOT),
+        );
+        player.increment_screen_handler_sync_id();
+        let handler = CraftingTableScreenHandler::new(
+            player
+                .screen_handler_sync_id
+                .load(std::sync::atomic::Ordering::Relaxed),
+            player.inventory(),
+            Some(scene.server.recipe_manager.clone()),
+        );
+        player.open_handled_screen_direct(
+            Arc::new(Mutex::new(handler)),
+            &TextComponent::text("Table"),
+        );
+        assert!(!has_own_screen(player));
+    }
+    hold_in(
+        &current_screen(player),
+        ItemStack::new(2, &Item::GOLD_INGOT),
+        ItemStack::new(3, &Item::COAL),
+    );
+    let mut open = held_in(&current_screen(player));
+    open.sort_unstable();
+    let own = if table {
+        held_in(&own_screen(player))
+    } else {
+        Vec::new()
+    };
+    [open, own]
+}
+
+fn sorted(lists: &[Vec<(u16, u8)>]) -> Vec<(u16, u8)> {
+    let mut items = lists.concat();
+    items.sort_unstable();
+    items
+}
+
+/// Nothing is on the screens, and the inventory screen is the open one.
+fn assert_screens_closed(player: &Player, case: &str) {
+    assert!(has_own_screen(player), "{case}");
+    assert_eq!(held_in(&own_screen(player)), [], "{case}");
+}
+
+impl Scene {
+    async fn bedrock_player(&self) -> Result<Arc<Player>, Box<dyn std::error::Error>> {
+        use crate::net::{
+            ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client,
+        };
+        let client = test_client(&self.server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::new_v4(),
+                name: "Bedrock".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &self.world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        self.world.add_player(&player)?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(POS);
+        Ok(player)
+    }
+}
+
+/// `Player.remove` of the respawn runs `inventoryMenu.removed` and `doCloseContainer`: a player
+/// removed as killed drops what the cursor and the crafting grids hold, also with
+/// `keepInventory`. `ServerPlayer.die` closes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_respawn_drops_what_the_screens_held() -> TestResult {
+    for bedrock in [false, true] {
+        for keep in [false, true] {
+            for table in [false, true] {
+                let case = format!("bedrock {bedrock}, keepInventory {keep}, table {table}");
+                let scene = scene().await?;
+                scene.game_rules(|data| data.game_rules.keep_inventory = keep);
+                let (player, _peer) = if bedrock {
+                    (scene.bedrock_player().await?, None)
+                } else {
+                    let (player, peer) = scene.player("Respawner")?;
+                    (player, Some(peer))
+                };
+                let [open, own] = hold_stacks(&scene, &player, table);
+
+                player.kill();
+                assert_eq!(has_own_screen(&player), !table, "{case}");
+                assert_eq!(sorted(&[held_in(&current_screen(&player))]), open, "{case}");
+                assert_eq!(scene.item_counts(), [], "{case}");
+                scene.respawn(&player).await;
+
+                let dropped = sorted(&[open, own]);
+                assert_eq!(scene.item_counts(), dropped, "{case}");
+                assert_eq!(carried(&player), [], "{case}");
+                assert_screens_closed(&player, &case);
+                // The close packet of the client arrives after the respawn.
+                player.on_handled_screen_closed();
+                assert_eq!(scene.item_counts(), dropped, "{case}");
+                assert_eq!(carried(&player), [], "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The client closes its screen itself when it sees its player dead. `handleContainerClose` then
+/// runs on a player that is not removed yet: the stacks of the open screen go into the inventory
+/// of the dead player, which the respawn keeps only with `keepInventory`. The respawn closes the
+/// inventory screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_of_a_dead_client_gives_back_into_the_inventory_once() -> TestResult {
+    for keep in [false, true] {
+        for table in [false, true] {
+            let case = format!("keepInventory {keep}, table {table}");
+            let scene = scene().await?;
+            scene.game_rules(|data| data.game_rules.keep_inventory = keep);
+            let (player, _peer) = scene.player("Closer")?;
+            let [open, own] = hold_stacks(&scene, &player, table);
+
+            player.kill();
+            player.on_handled_screen_closed();
+            assert_eq!(carried(&player), open, "{case}");
+            scene.respawn(&player).await;
+
+            assert_eq!(scene.item_counts(), own, "{case}");
+            let kept = if keep { open } else { Vec::new() };
+            assert_eq!(carried(&player), kept, "{case}");
+            assert_screens_closed(&player, &case);
+        }
+    }
+    Ok(())
+}
+
+/// The close packet of the client and the respawn run at the same time: each stack goes once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_beside_the_respawn_makes_no_copy() -> TestResult {
+    let scene = scene().await?;
+    scene.game_rules(|data| data.game_rules.keep_inventory = true);
+    for round in 0..20 {
+        let (player, _peer) = scene.player(&format!("Racer{round}"))?;
+        let [open, _] = hold_stacks(&scene, &player, round % 2 == 0);
+        player.kill();
+        let before = scene.item_counts();
+
+        let closer = player.clone();
+        let close = tokio::task::spawn_blocking(move || closer.on_handled_screen_closed());
+        scene.respawn(&player).await;
+        close.await?;
+
+        // What this round dropped, and what the player kept.
+        let mut after = scene.item_counts();
+        for item in before {
+            let at = after.iter().position(|other| *other == item);
+            after.remove(at.ok_or("an item of an earlier round left the world")?);
+        }
+        let own = if round % 2 == 0 {
+            vec![(Item::IRON_INGOT.id, 1)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            sorted(&[after, carried(&player)]),
+            sorted(&[open, own]),
+            "round {round}"
+        );
     }
     Ok(())
 }

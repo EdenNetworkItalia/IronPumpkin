@@ -505,6 +505,33 @@ mod view_tests {
         Ok(())
     }
 
+    /// `showEndCredits` removes the player with `CHANGED_DIMENSION`: `Player.remove` closes its
+    /// screens, and what they hold goes back into the inventory.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_end_credits_put_the_screen_stacks_back() -> TestResult<()> {
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::screen_handler::ScreenHandler;
+
+        let (_server, _end, player, _peer) = java_player_in(&Dimension::THE_END)?;
+        let screen = player.player_screen_handler.clone();
+        let held = screen.lock().unwrap();
+        let behaviour = held.get_behaviour();
+        *behaviour.cursor_stack.lock().unwrap() = ItemStack::new(2, &Item::GOLD_INGOT);
+        behaviour.slots[1].set_stack(ItemStack::new(3, &Item::COAL));
+        drop(held);
+
+        assert!(player.start_end_credits());
+
+        let count = |item: &'static Item| player.inventory().count_item(item);
+        assert_eq!(count(&Item::GOLD_INGOT), 2);
+        assert_eq!(count(&Item::COAL), 3);
+        let screen = screen.lock().unwrap();
+        let behaviour = screen.get_behaviour();
+        assert!(behaviour.cursor_stack.lock().unwrap().is_empty());
+        assert!(behaviour.slots[1].get_stack().is_empty());
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_first_end_exit_rolls_the_credits_out_of_the_level_until_they_end() -> TestResult<()>
     {
