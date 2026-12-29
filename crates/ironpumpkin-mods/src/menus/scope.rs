@@ -29,6 +29,7 @@ type Effect = Box<dyn FnOnce()>;
 struct Effects {
     held: Vec<Effect>,
     undo: Vec<Effect>,
+    after: Vec<Effect>,
 }
 
 thread_local! {
@@ -62,6 +63,27 @@ pub(super) fn on_undo(undo: impl FnOnce() + 'static) {
     });
 }
 
+/// Whether an action is open on this thread.
+pub(super) fn in_action() -> bool {
+    EFFECTS.with_borrow(Option::is_some)
+}
+
+/// Runs `effect` when the current action has ended, kept or refused. Runs it at once outside an
+/// action.
+pub(super) fn after(effect: impl FnOnce() + 'static) {
+    let effect: Effect = Box::new(effect);
+    let now = EFFECTS.with_borrow_mut(|effects| match effects {
+        Some(effects) => {
+            effects.after.push(effect);
+            None
+        }
+        None => Some(effect),
+    });
+    if let Some(effect) = now {
+        effect();
+    }
+}
+
 /// Ends the effects of the action: runs the held ones, or undoes the changes.
 fn end_effects(committed: bool) {
     let Some(effects) = EFFECTS.with_borrow_mut(Option::take) else {
@@ -72,6 +94,7 @@ fn end_effects(committed: bool) {
     } else {
         effects.undo.into_iter().rev().for_each(|undo| undo());
     }
+    effects.after.into_iter().for_each(|effect| effect());
 }
 
 /// The scope of one action. Only the outermost guard of a thread owns the root.

@@ -329,7 +329,7 @@ use pumpkin_inventory::player::{
 };
 use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
-    ScreenHandlerListener, SharedScreenHandler,
+    ScreenHandlerListener, SharedScreenHandler, offer_or_drop_stack,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
@@ -904,6 +904,8 @@ pub struct Player {
     /// Set under the lock of `root_vehicle` when the player starts to leave: from then on no join
     /// takes the ride out of `root_vehicle`.
     leaving: AtomicBool,
+    /// Set while the screens of a killed player close: what they give back goes to the ground.
+    drops_screen_items: AtomicBool,
     /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     /// What the last death keeps, until the respawn. It is saved, so that a player that joins
@@ -1287,6 +1289,7 @@ impl Player {
             root_vehicle: Mutex::new(None),
             unread: Mutex::default(),
             leaving: AtomicBool::new(false),
+            drops_screen_items: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
             death_keeps_inventory: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
@@ -6115,6 +6118,7 @@ impl Player {
             return false;
         }
         // `removePlayerImmediately`
+        self.close_screens_on_removal(false);
         world.take_player_out_for_credits(self);
         // Java hooks run on the writer and may still cancel the credits packet.
         if let Enqueued::Tracked(completion) = queued {
@@ -8826,7 +8830,13 @@ impl Player {
             .store(current_id % 100 + 1, Ordering::Relaxed);
     }
 
-    pub fn close_handled_screen(&self) {
+    /// The sync id of the open screen and the packet that closes it on a Bedrock client.
+    fn open_screen_close(
+        &self,
+    ) -> (
+        u8,
+        pumpkin_protocol::bedrock::server::container_close::SContainerClose,
+    ) {
         let (sync_id, bedrock_window_type) = {
             let current_handler_guard = self
                 .current_screen_handler
@@ -8850,15 +8860,46 @@ impl Player {
             (sync_id, bedrock_window_type)
         };
 
-        self.try_enqueue_packet_editioned(
-            &CCloseContainer::new(sync_id.into()),
-            &pumpkin_protocol::bedrock::server::container_close::SContainerClose {
+        (
+            sync_id,
+            pumpkin_protocol::bedrock::server::container_close::SContainerClose {
                 container_id: sync_id,
                 container_type: bedrock_window_type,
                 server_initiated_close: true,
             },
-        );
+        )
+    }
+
+    pub fn close_handled_screen(&self) {
+        let (sync_id, bedrock_close) = self.open_screen_close();
+        self.try_enqueue_packet_editioned(&CCloseContainer::new(sync_id.into()), &bedrock_close);
         self.on_handled_screen_closed();
+    }
+
+    /// `Player.remove`: closes the inventory screen, then the other screen that is open. A killed
+    /// player drops what the screens give back. One that changes dimension gets it into its
+    /// inventory (`AbstractContainerMenu.dropOrPlaceInInventory`).
+    pub(crate) fn close_screens_on_removal(&self, killed: bool) {
+        self.drops_screen_items.store(killed, Ordering::SeqCst);
+        let items = {
+            let _fires = crate::world::fire_deferral::FireDeferral::start();
+            self.player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .on_closed(self)
+        };
+        self.return_screen_items(items);
+        if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
+            client.inventory_opened.store(false, Ordering::Relaxed);
+        }
+        if self.has_open_handled_screen() {
+            // A Java client closes its screen by itself at the respawn and for the credits.
+            if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
+                client.try_enqueue_client_packet(&self.open_screen_close().1);
+            }
+            self.on_handled_screen_closed();
+        }
+        self.drops_screen_items.store(false, Ordering::SeqCst);
     }
 
     pub fn on_handled_screen_closed(&self) {
@@ -8989,7 +9030,7 @@ impl Player {
 
     pub(crate) fn return_screen_items(&self, items: Vec<ItemStack>) {
         for item in items {
-            self.inventory.offer_or_drop_stack(item, self);
+            offer_or_drop_stack(self, item);
         }
     }
 
@@ -11275,6 +11316,16 @@ impl InventoryPlayer for Player {
 
     fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
         self.spawn_dropped_item(item, retain_ownership);
+    }
+
+    fn hold_item(&self, stack: ItemStack) -> Option<ItemStack> {
+        if !self.drops_screen_items.load(Ordering::SeqCst) {
+            return Some(stack);
+        }
+        if !stack.is_empty() {
+            self.drop_item(stack);
+        }
+        None
     }
 
     fn has_infinite_materials(&self) -> bool {

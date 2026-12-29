@@ -4017,6 +4017,9 @@ impl World {
         )
         .await;
 
+        // `PlayerList.respawn` removes the old player here (`removePlayerImmediately`).
+        player.close_screens_on_removal(!alive);
+
         // Candidate destination world for a cross-dimension respawn.
         let candidate_world = if respawn_dimension == self.dimension {
             None

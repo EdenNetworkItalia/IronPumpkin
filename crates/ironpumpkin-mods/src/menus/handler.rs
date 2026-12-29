@@ -3,6 +3,7 @@
 use std::{
     any::Any,
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -27,7 +28,7 @@ use pumpkin_inventory::{
     slot::Slot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
-use tracing::warn;
+use tracing::{error, warn};
 
 use super::{
     ContainerData, ContainerInput, Menu, MenuDefinition, MenuLogic, SlotSource, Storage, as_player,
@@ -654,7 +655,42 @@ impl ModMenu {
         (result, refused)
     }
 
-    /// The stacks of the slots that `clear_container` covered in a refused close. The rollback
+    /// `removed` of the logic as its own action. Returns the stacks of a failed close that the
+    /// player still has to get.
+    fn run_removed(&mut self, player: &Player) -> Vec<ItemStack> {
+        let logic = self.logic.clone();
+        self.cleared.clear();
+        // After a panic of the mod, the action has rolled back as after a refusal.
+        let closed = catch_unwind(AssertUnwindSafe(|| {
+            self.run_scoped(|menu| logic.removed(&mut MenuAccess::new(menu), player))
+        }));
+        match closed {
+            Ok(((), false)) => Vec::new(),
+            Ok(((), true)) => self.take_cleared(),
+            Err(_) => {
+                error!("`removed` of a menu panicked; the player gets its stacks back");
+                self.take_cleared()
+            }
+        }
+    }
+
+    /// [`Self::run_removed`] when the action of this thread has ended.
+    fn remove_after_action(&self) {
+        let (Some(menu), Some(player)) = (self.this.upgrade(), self.player.upgrade()) else {
+            return;
+        };
+        scope::after(move || {
+            let items = menu
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .run_removed(&player);
+            for item in items {
+                offer_or_drop_stack(player.as_ref(), item);
+            }
+        });
+    }
+
+    /// The stacks of the slots that `clear_container` covered in a failed close. The rollback
     /// put them back into the container of a menu that no one opens again.
     fn take_cleared(&mut self) -> Vec<ItemStack> {
         let Some(container) = self.container.clone() else {
@@ -736,12 +772,12 @@ impl ScreenHandler for ModMenu {
         self.closing = true;
         let mut items = self.take_cursor_items();
         if let Some(player) = as_player(player) {
-            let logic = self.logic.clone();
-            self.cleared.clear();
-            let ((), refused) =
-                self.run_scoped(|menu| logic.removed(&mut MenuAccess::new(menu), player));
-            if refused {
-                items.extend(self.take_cleared());
+            // A close from a callback of another menu is no part of that action: a refusal of the
+            // action must not drop what this close gives.
+            if scope::in_action() {
+                self.remove_after_action();
+            } else {
+                items.extend(self.run_removed(player));
             }
             if let Some(container) = self.opened.take()
                 && !player.is_spectator()
