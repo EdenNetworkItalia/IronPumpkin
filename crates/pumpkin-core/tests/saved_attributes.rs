@@ -1,14 +1,20 @@
 //! Saved attributes of an entity become live when its type has them, as with vanilla
 //! `AttributeMap#apply` and the default attributes that `NeoForge` gives
 //! (`LivingEntity#createLivingAttributes`, `EntityAttributeModificationEvent`). The content registry
-//! is process-wide and freezes once, so this file is its own test binary.
-#![expect(clippy::unwrap_used, reason = "a test fails on the first error")]
+//! is process-wide and freezes once, so this file is its own test binary. It holds the
+//! `/attribute` tests with a mod attribute for the same reason.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test fails on the first error"
+)]
 
 mod support;
 
 use std::sync::{Arc, LazyLock};
 
 use pumpkin_core::{
+    command::{CommandSender, context::command_source::CommandSource},
     content::attributes::{self, AttributeRef},
     entity::{
         EntityBase,
@@ -24,7 +30,10 @@ use pumpkin_data::{
     dynamic_registries::{self, AttributeDefinition, AttributeRange},
 };
 use pumpkin_nbt::{compound::NbtCompound, snbt::parse_snbt, tag::NbtTag};
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::{
+    math::{vector2::Vector2, vector3::Vector3},
+    text::TextComponent,
+};
 
 /// Registers the attributes of the test mod before the server freezes the registries. The zombie
 /// has `test:reach`, no entity type has `test:charge`.
@@ -198,4 +207,101 @@ fn a_base_value_makes_no_instance_of_an_attribute_that_the_type_lacks() {
         entry(&cow, "minecraft:attack_damage")
     );
     assert_eq!(entry(&saved, "minecraft:flying_speed"), None);
+}
+
+fn console() -> CommandSource {
+    CommandSource::new(
+        CommandSender::Console,
+        world(),
+        None,
+        Vector3::default(),
+        Vector2::default(),
+        "Test".to_string(),
+        TextComponent::text("Test"),
+        Arc::clone(*SERVER),
+    )
+    .with_silent()
+}
+
+/// Runs `/attribute <entity> <arguments>`. Returns the result, or the message of the error.
+fn run(entity: &Arc<dyn EntityBase>, arguments: &str) -> Result<i32, String> {
+    let uuid = entity.get_entity().entity_uuid;
+    SERVER
+        .command_dispatcher
+        .load()
+        .execute_input(&format!("attribute {uuid} {arguments}"), &console())
+        .map_err(|error| error.message.get_text())
+}
+
+fn spawn_zombie() -> Arc<dyn EntityBase> {
+    let zombie = load(&record("minecraft:zombie", ""));
+    assert!(world().spawn_entity(zombie.clone()));
+    zombie
+}
+
+const SUBCOMMANDS: [&str; 7] = [
+    "get",
+    "base get",
+    "base set 5",
+    "base reset",
+    "modifier add test:one 2 add_value",
+    "modifier value get test:one",
+    "modifier remove test:one",
+];
+
+/// `NeoForge` gives `neoforge:swim_speed` to each living entity and a mod gives `test:reach` to the
+/// zombie, so `AttributeMap#hasAttribute` is true before the first change.
+#[test]
+fn the_attribute_command_takes_the_attributes_of_neoforge_and_of_mods() {
+    for name in ["neoforge:swim_speed", "test:reach"] {
+        // Each subcommand but the two that read a modifier works on a new entity.
+        for subcommand in &SUBCOMMANDS[..5] {
+            run(&spawn_zombie(), &format!("{name} {subcommand}"))
+                .unwrap_or_else(|error| panic!("{name} {subcommand}: {error}"));
+        }
+        let zombie = spawn_zombie();
+        let results = [
+            ("get", 1),
+            ("base set 5", 5),
+            ("base get", 5),
+            ("modifier add test:one 2 add_value", 1),
+            ("modifier value get test:one", 2),
+            ("get", 7),
+            ("modifier remove test:one", 1),
+            ("get", 5),
+            ("base reset", 1),
+            ("get", 1),
+        ];
+        for (subcommand, result) in results {
+            assert_eq!(
+                run(&zombie, &format!("{name} {subcommand}")),
+                Ok(result),
+                "{name} {subcommand}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_attribute_command_refuses_an_attribute_that_the_type_lacks() {
+    let zombie = spawn_zombie();
+    for name in ["neoforge:creative_flight", "test:charge"] {
+        for subcommand in SUBCOMMANDS {
+            let error = run(&zombie, &format!("{name} {subcommand}")).unwrap_err();
+            assert!(error.contains("has no attribute"), "{subcommand}: {error}");
+        }
+    }
+    run(&zombie, "test:unknown get").unwrap_err();
+}
+
+#[test]
+fn the_attribute_command_suggests_the_attributes_of_neoforge_and_of_mods() {
+    let dispatcher = SERVER.command_dispatcher.load();
+    for (typed, name) in [
+        ("neoforge:sw", "neoforge:swim_speed"),
+        ("test:r", "test:reach"),
+    ] {
+        let names = dispatcher.suggest(&format!("attribute @s {typed}"), &console());
+        assert!(names.iter().any(|s| s.suggestion == name), "{name}");
+    }
 }

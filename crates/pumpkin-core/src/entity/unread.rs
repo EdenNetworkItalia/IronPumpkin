@@ -257,15 +257,6 @@ impl LivingEntity {
         }
     }
 
-    /// Takes the inactive data, for a reset that is no death: see [`Self::restore_unread`].
-    pub(crate) fn take_unread(&self) -> UnreadLivingData {
-        std::mem::take(&mut *self.unread())
-    }
-
-    pub(crate) fn restore_unread(&self, unread: UnreadLivingData) {
-        *self.unread() = unread;
-    }
-
     /// Copies the inactive effects of `from`, for a mob that changes its type.
     pub(crate) fn copy_unread_effects(&self, from: &Self) {
         let effects = from.unread().effects.clone();

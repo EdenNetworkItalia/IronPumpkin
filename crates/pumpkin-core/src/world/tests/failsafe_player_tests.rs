@@ -12,7 +12,9 @@ use crate::plugin::{
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::attributes::Attributes;
-use pumpkin_data::{dimension::Dimension, effect::StatusEffect, entity::EntityType};
+use pumpkin_data::{
+    dimension::Dimension, effect::StatusEffect, entity::EntityType, potion::Effect,
+};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::data::player_data::PlayerDataStorage;
@@ -807,6 +809,40 @@ async fn a_return_from_the_end_keeps_inactive_data_and_a_death_drops_it() -> Tes
     assert!(ids(&saved, "active_effects").is_empty());
     let mana = attribute(&saved, "gone:max_mana").ok_or("the attribute is lost")?;
     assert!(!mana.has("modifiers"));
+    Ok(())
+}
+
+/// Vanilla `ServerPlayer#restoreFrom` with `restoreAll` keeps the health, the food and the
+/// effects. A death resets them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_from_the_end_keeps_the_health_the_food_and_the_effects() -> TestResult {
+    let mut fixture = fixture().await?;
+    drain(std::mem::replace(&mut fixture.peer, tokio::io::duplex(1).0));
+    fixture.load_world_spawn().await;
+    let player = &fixture.player;
+    let living = &player.living_entity;
+    living.add_effect(Effect::new(&StatusEffect::SPEED, 6000, 1));
+    living.set_health(7.0);
+    player.hunger_manager.level.store(9);
+    let state = || {
+        (
+            living.health.load(),
+            player.hunger_manager.level.load(),
+            living.has_effect(&StatusEffect::SPEED),
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED),
+        )
+    };
+    let before = state();
+    let (_, _, has_speed, fast) = before;
+    assert!(has_speed);
+
+    without_answer(fixture.world.respawn_player(player, true)).await;
+    assert_eq!(state(), before);
+
+    without_answer(fixture.world.respawn_player(player, false)).await;
+    let (health, food, has_speed, slow) = state();
+    assert_eq!((health, food, has_speed), (20.0, 20, false));
+    assert!(slow < fast, "{slow} {fast}");
     Ok(())
 }
 

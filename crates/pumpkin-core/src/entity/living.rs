@@ -4958,8 +4958,6 @@ impl LivingEntity {
     }
 
     pub fn reset_state(&self) {
-        self.entity.reset_state();
-
         // Restore to maximum health for this entity type
         let max_health = self.get_max_health();
         self.set_health(max_health);
@@ -4971,6 +4969,19 @@ impl LivingEntity {
 
         self.reset_effects_and_attributes();
         self.clear_unread_attribute_modifiers();
+
+        // If this LivingEntity corresponds to a Player, reset their hunger manager
+        let world = self.entity.world.load();
+        if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+            player.hunger_manager.restart();
+        }
+        self.reset_state_of_the_living();
+    }
+
+    /// The part of [`Self::reset_state`] for a player that did not die: vanilla
+    /// `ServerPlayer#restoreFrom` with `restoreAll` keeps the health, the food and the effects.
+    pub(crate) fn reset_state_of_the_living(&self) {
+        self.entity.reset_state();
         crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
         self.last_block_pos.store(None);
 
@@ -4998,10 +5009,8 @@ impl LivingEntity {
         self.movement_input.store(Vector3::default());
         self.jumping.store(false, Relaxed);
 
-        // If this LivingEntity corresponds to a Player, reset their hunger manager
         let world = self.entity.world.load();
         if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
-            player.hunger_manager.restart();
             player
                 .spawn_extra_particles_on_fall
                 .store(false, Ordering::Relaxed);

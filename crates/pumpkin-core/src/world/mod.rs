@@ -4196,25 +4196,24 @@ impl World {
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
-        // A player that comes back from the End did not die, so it keeps its inactive data.
-        let unread = alive.then(|| player.living_entity.take_unread());
         // Before the reset: it sets the health to the maximum without the dropped modifiers.
         player.living_entity.restore_attribute_modifiers(alive);
-        player.living_entity.reset_state();
-        if let Some(unread) = unread {
-            player.living_entity.restore_unread(unread);
+        if alive {
+            player.living_entity.reset_state_of_the_living();
+        } else {
+            player.living_entity.reset_state();
+            player.hunger_manager.restart();
         }
 
         player.send_permission_lvl_update();
-
-        player.hunger_manager.restart();
 
         // `PlayerEvent.Clone` fires at the end of `restoreFrom`, on the new player: the respawn
         // reset above is done, so a handler sees the reset player and what it writes stays.
         // Pumpkin keeps the player, so the copy runs on it.
         crate::plugin::player_events::cloned(player, !alive, clone_snapshot);
 
-        // TODO: difficulty, exp bar, status effect
+        // TODO: difficulty, exp bar
+        player.send_active_effects();
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
         if target_world.uuid == self.uuid {
