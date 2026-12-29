@@ -153,9 +153,12 @@ pub struct WorldAttachments {
 /// The queued block entity syncs, once each, in the order of their first change.
 type PendingSyncs = indexmap::IndexSet<(BlockPos, u32), BuildHasherDefault<FxHasher>>;
 
+#[derive(Clone)]
 struct BlockEntitySlot {
     block_entity: Weak<dyn BlockEntity>,
     attachments: Arc<Attachments>,
+    /// The entries of the saved `components` that the block entity does not write itself.
+    components: NbtCompound,
 }
 
 impl WorldAttachments {
@@ -163,11 +166,28 @@ impl WorldAttachments {
     /// entity at the same position does not count.
     #[must_use]
     pub fn block_entity(&self, block_entity: &Arc<dyn BlockEntity>) -> Option<Arc<Attachments>> {
+        self.slot(block_entity).map(|slot| slot.attachments)
+    }
+
+    fn slot(&self, block_entity: &Arc<dyn BlockEntity>) -> Option<BlockEntitySlot> {
         let pos = block_entity.get_position();
         let chunk = self.block_entities.get(&pos.chunk_position())?;
         let slot = chunk.get(&pos)?;
-        Weak::ptr_eq(&slot.block_entity, &Arc::downgrade(block_entity))
-            .then(|| slot.attachments.clone())
+        Weak::ptr_eq(&slot.block_entity, &Arc::downgrade(block_entity)).then(|| slot.clone())
+    }
+
+    /// Replaces the `components` entries that `block_entity` keeps.
+    fn keep_components(&self, block_entity: &Arc<dyn BlockEntity>, components: NbtCompound) {
+        if components.is_empty() && self.slot(block_entity).is_none() {
+            return;
+        }
+        self.block_entity_or_insert(block_entity);
+        let pos = block_entity.get_position();
+        if let Some(mut chunk) = self.block_entities.get_mut(&pos.chunk_position())
+            && let Some(slot) = chunk.get_mut(&pos)
+        {
+            slot.components = components;
+        }
     }
 
     /// The attachment slot of `block_entity`, created when it has none. The slot of another
@@ -179,11 +199,13 @@ impl WorldAttachments {
         let slot = chunk.entry(pos).or_insert_with(|| BlockEntitySlot {
             block_entity: weak.clone(),
             attachments: Arc::default(),
+            components: NbtCompound::new(),
         });
         if !Weak::ptr_eq(&slot.block_entity, &weak) {
             *slot = BlockEntitySlot {
                 block_entity: weak,
                 attachments: Arc::default(),
+                components: NbtCompound::new(),
             };
         }
         slot.attachments.clone()
@@ -207,20 +229,15 @@ impl WorldAttachments {
     /// Gives the slot of `from` to `to`, a block entity at the same position: Pumpkin builds a
     /// new block entity where `NeoForge` loads into the one that is there.
     pub fn move_block_entity(&self, from: &Arc<dyn BlockEntity>, to: &Arc<dyn BlockEntity>) {
-        let Some(attachments) = self.block_entity(from) else {
+        let Some(mut slot) = self.slot(from) else {
             return;
         };
+        slot.block_entity = Arc::downgrade(to);
         let pos = to.get_position();
         self.block_entities
             .entry(pos.chunk_position())
             .or_default()
-            .insert(
-                pos,
-                BlockEntitySlot {
-                    block_entity: Arc::downgrade(to),
-                    attachments,
-                },
-            );
+            .insert(pos, slot);
     }
 
     /// Drops the attachments of the block entity at `pos`.
@@ -313,9 +330,58 @@ pub fn write_block_entity(
     nbt: &mut NbtCompound,
 ) {
     write_update_tag(world, block_entity, nbt);
-    if let Some(slot) = world.attachments.block_entity(block_entity) {
-        slot.save_kept(nbt);
+    if let Some(slot) = world.attachments.slot(block_entity) {
+        slot.attachments.save_kept(nbt);
+        write_components(&slot.components, nbt);
     }
+}
+
+/// The key of the component `name` as vanilla reads it.
+fn component_id(name: &str) -> String {
+    crate::server::inactive::full_id(name)
+}
+
+fn has_component(components: &NbtCompound, name: &str) -> bool {
+    let id = component_id(name);
+    components
+        .child_tags
+        .keys()
+        .any(|key| component_id(key) == id)
+}
+
+/// Keeps the entries of the saved `components` that `block_entity` does not write itself.
+/// Vanilla `BlockEntity` has a `components` map in every type. Here only some types read a part
+/// of it.
+fn keep_components(world: &World, block_entity: &Arc<dyn BlockEntity>, nbt: &NbtCompound) {
+    let Some(saved) = nbt.get_compound("components") else {
+        return;
+    };
+    let mut kept = NbtCompound::new();
+    if !saved.is_empty() {
+        let mut own = NbtCompound::new();
+        block_entity.write_nbt(&mut own);
+        let own = own.get_compound("components");
+        for (name, value) in &saved.child_tags {
+            if !own.is_some_and(|own| has_component(own, name)) {
+                kept.put(name, value.clone());
+            }
+        }
+    }
+    world.attachments.keep_components(block_entity, kept);
+}
+
+/// Adds the kept entries to the `components` that the block entity wrote. Its own entry wins.
+fn write_components(kept: &NbtCompound, nbt: &mut NbtCompound) {
+    if kept.is_empty() {
+        return;
+    }
+    let mut components = nbt.get_compound("components").cloned().unwrap_or_default();
+    for (name, value) in &kept.child_tags {
+        if !has_component(&components, name) {
+            components.put(name, value.clone());
+        }
+    }
+    nbt.put_compound("components", components);
 }
 
 /// The attachments of `block_entity` in its update tag: the values of its types. What the block
@@ -334,8 +400,9 @@ pub fn saved_for_client(
     hooks()?.readable_block_entity(block_entity, saved.get_compound(ATTACHMENTS_NBT_KEY)?)
 }
 
-/// See [`AttachmentHooks::read_block_entity`].
+/// See [`AttachmentHooks::read_block_entity`]. Also reads what the block entity keeps.
 pub fn read_block_entity(world: &World, block_entity: &Arc<dyn BlockEntity>, nbt: &NbtCompound) {
+    keep_components(world, block_entity, nbt);
     if let Some(replaced) = nbt.get(REPLACED_NBT_KEY) {
         world
             .attachments

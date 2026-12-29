@@ -4575,3 +4575,67 @@ async fn an_update_during_the_tick_selection_starts_no_chunk()
     world.level.shutdown().await;
     Ok(())
 }
+
+/// Vanilla `BlockEntity.loadWithComponents` and `saveWithFullMetadata` keep the `components` of
+/// every block entity.
+#[tokio::test]
+async fn a_block_entity_keeps_the_components_that_it_does_not_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let chunk = ChunkData::empty_sync(0, 0);
+    let pos = BlockPos::new(2, 64, 2);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.chunk_position(), chunk.clone());
+    let components =
+        pumpkin_nbt::snbt::parse_snbt(r#"{"gone:mana":5,"minecraft:custom_data":{a:1}}"#)
+            .and_then(|tag| tag.extract_compound().cloned())
+            .ok_or("snbt")?;
+
+    for (id, block) in [
+        ("minecraft:chest", &Block::CHEST),
+        ("minecraft:banner", &Block::WHITE_BANNER),
+        ("minecraft:copper_golem_statue", &Block::COPPER_GOLEM_STATUE),
+    ] {
+        world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.remove_block_entity(&pos);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.to_string());
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        nbt.put_compound("components", components.clone());
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap()
+            .insert(pos, nbt.clone());
+        let saved = || {
+            let entity = world.get_block_entity(&pos).unwrap();
+            let saved = world.serialize_block_entity_nbt(&entity);
+            saved
+                .get_compound("components")
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(saved(), components, "{id}");
+
+        // A tag without `components` keeps the entry that the block entity does not write.
+        nbt.child_tags.remove("components");
+        assert!(world.load_block_entity_nbt(pos, &nbt).is_some(), "{id}");
+        let kept = saved().get("gone:mana").cloned();
+        assert_eq!(kept, Some(pumpkin_nbt::tag::NbtTag::Int(5)), "{id}");
+
+        // One that has them replaces them.
+        nbt.put_compound("components", NbtCompound::new());
+        assert!(world.load_block_entity_nbt(pos, &nbt).is_some(), "{id}");
+        assert_eq!(saved(), NbtCompound::new(), "{id}");
+    }
+    server.shutdown().await;
+    Ok(())
+}
