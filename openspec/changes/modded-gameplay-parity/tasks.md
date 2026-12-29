@@ -78,6 +78,7 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.42 Finish the inventory on 26.4.1 | nothing | none | now |
 | 6.1 Apply the scope rule to the inventory | 6.42 | 6.31 | needs done |
 | 6.8 Structure template palette keeps mod block properties (#135) | nothing | 6.41 | runs with M4 as #135, so do not start it again |
+| 6.50 Attribute command and the return from the End | nothing | 6.6, 6.7, 6.16 | now |
 | 6.23 Entity tick bench | nothing | 6.10 | now; 6.21 and 6.36 compare with its baseline |
 | 6.39 Port one mod of the reference modpack | every task except 6.40 | none | needs done |
 | 6.40 Close the change | 6.39 | none | needs done; the M4 change is archived |
@@ -549,6 +550,13 @@ They take little time and go into any gap between two builds.
   - Add `custom_properties` to `PaletteEntry` and apply it in `block_state_resolver.rs`, as design.md says. `from_nbt_compound` fills the field, `to_nbt_compound` writes it, and `eq` and `hash` include it.
   - Keep mod properties in the processor rule outputs of `processor.rs` the same way.
   - Verify: requirement "Structure template palette keeps mod properties" of `neoforge-worldgen`.
+- [ ] 6.50 Attribute command and the return from the End
+  - Needs: nothing.
+  - Files: `core/command/commands/attribute.rs`, `crates/pumpkin-command/src/argument_types/` (the attribute argument), `core/world/mod.rs` (`respawn_player`).
+  - Let `/attribute` take the attributes of NeoForge and of mods, in the argument and in its suggestions. `get`, `base` and `modifier` treat an attribute that NeoForge gives the entity as present, also before its first change.
+  - Keep the health and the effects of a player that returns from the End, as vanilla `ServerPlayer.restoreFrom` with `restoreAll`.
+  - Verify: a test per subcommand with `neoforge:swim_speed` and with a mod attribute, and an error for an attribute that the entity type lacks.
+  - Verify: a test of the respawn after the credits with less than full health and one effect.
 - [ ] 6.23 Entity tick bench
   - Needs: nothing.
   - Files: `crates/pumpkin-core/benches/entity_tick.rs` (new), `crates/pumpkin-core/Cargo.toml`.
