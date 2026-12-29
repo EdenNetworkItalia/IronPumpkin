@@ -878,10 +878,8 @@ interface %world {
         has-custom-data: func(namespace: string, key: string) -> bool;
         /// Gets the value of a game rule in this world.
         get-game-rule: func(rule: game-rule) -> game-rule-value;
-        /// Sets the value of a game rule in this world. The change applies after the guest call
-        /// returns, so that a handler of `game-rule-changed-event` can run. A read in the same
-        /// guest call may see the old or the new value: work that reaches no Wasm handler runs at
-        /// once.
+        /// Sets the value of a game rule in this world. A read in the same guest call sees the new
+        /// value. `game-rule-changed-event` fires after the guest call returns.
         set-game-rule: func(rule: game-rule, value: game-rule-value);
         /// Sets the total age of the world in ticks.
         set-world-age: func(age: s64);
@@ -1087,8 +1085,10 @@ interface %world {
         remove-attribute-modifier: func(attr: attribute, id: string);
         get-attribute-modifiers: func(attr: attribute) -> list<attribute-modifier>;
         reset-attribute: func(attr: attribute);
-        /// Gives every attribute the base value of a new entity of this type and removes its
-        /// modifiers. The effects and the equipment stay, and so do their modifiers.
+        /// Removes the status effects, gives every attribute the base value of a new entity of this
+        /// type and removes its modifiers. The equipment stays, and so do its modifiers.
+        /// Inside a guest call, every event fired during this call reaches native handlers only: a
+        /// Wasm handler does not get it.
         reset-all-attributes: func();
         get-equipment: func(slot: equipment-slot) -> option<item-stack>;
         set-equipment: async func(slot: equipment-slot, stack: option<item-stack>);
