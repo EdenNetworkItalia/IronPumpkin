@@ -33,7 +33,7 @@ The `/gamerule` command SHALL list, read and set a mod rule with its qualified i
 - **THEN** the server reports the current value
 
 ### Requirement: Save and load
-The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. A world of another root folder SHALL have its own values, as it has its own vanilla rules. Status: planned (task 6.15).
+The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. When the value of a mod rule has a wrong type or is out of its range, the server SHALL copy the file before it writes. A world of another root folder SHALL have its own values, as it has its own vanilla rules. Status: planned (task 6.15).
 
 #### Scenario: Persist a value
 - **WHEN** a rule has the value true, the server stops, and the server starts again
@@ -42,6 +42,10 @@ The server SHALL save mod rules under the key `modid:rule` with the vanilla rule
 #### Scenario: A removed mod
 - **WHEN** a world saved with `examplemod:machines_explode` loads in a modpack without `examplemod`
 - **THEN** the world loads and the next save holds the key and its value
+
+#### Scenario: A value out of the range
+- **WHEN** the file has 20 for a mod rule with the range 1 to 10
+- **THEN** the rule has its default value, and a copy of the file exists before the next save
 
 ### Requirement: Client values
 The game rule values packet SHALL include the mod rules for a `Real` connection. It SHALL leave them out for a `Display` connection. Status: planned (task 6.15).
@@ -55,7 +59,7 @@ The game rule values packet SHALL include the mod rules for a `Real` connection.
 - **THEN** the answer holds the vanilla rules only
 
 ### Requirement: Set a rule from the client
-The packet that sets a rule carries the registry id, so the `minecraft:game_rule` row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
+The packet that sets a rule carries the registry id, so the `minecraft:game_rule` row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. An id outside the row SHALL fail the decode of the packet, as in vanilla. A mod id from a `Display` connection is such an id. Status: planned (task 6.15).
 
 #### Scenario: An operator sets a mod rule
 - **WHEN** an operator on a `Real` connection sends the packet with the id of `examplemod:machines_explode` and the value true
@@ -67,7 +71,7 @@ The packet that sets a rule carries the registry id, so the `minecraft:game_rule
 
 #### Scenario: An unknown id
 - **WHEN** a client sends an id that no rule has
-- **THEN** no rule changes and the server logs the id
+- **THEN** the packet does not decode, the server disconnects the client, and no rule changes
 
 ### Requirement: Change event
 A change of a mod rule SHALL fire the native `GameRuleChangedEvent` with the mod rule id and the new value. The v0.2 host SHALL NOT send a mod rule change to a Wasm plugin. Status: planned (task 6.15).

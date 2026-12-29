@@ -7,7 +7,7 @@ Lets a ported mod define block entity types of its own, with the behaviour of `B
 ## ADDED Requirements
 
 ### Requirement: Register a block entity type
-A mod SHALL register a block entity type with a name, a creation set, a valid set, a factory and a loader. The factory SHALL make a new block entity from a position and a block state. The loader SHALL make a saved block entity from a position, a block state and its NBT. Registration SHALL happen before the freeze. Status: planned (task 6.4).
+A mod SHALL register a block entity type with a name, a creation set, a valid set, a factory and a loader. The factory SHALL make a new block entity from a position and a block state. The loader SHALL return a saved block entity for a position, a block state and its NBT, or an error. Registration SHALL happen before the freeze. Status: planned (task 6.4).
 
 #### Scenario: Register a type
 - **WHEN** a mod registers `examplemod:grinder` with the creation set `examplemod:grinder_block`
@@ -36,7 +36,7 @@ The creation set SHALL decide which block entity a mod block creates. The valid 
 - **THEN** the first type creates the block entity and the server logs a warning that names both types
 
 ### Requirement: Full name lookup
-The lookup of a type by name SHALL match the full name. The generated list SHALL answer only for the `minecraft` namespace. A name that resolves to no type SHALL stay out of every packet. Status: planned (wave 1); the helper of the chunk packet: M4 wave 10 (#192).
+The lookup of a type by name SHALL match the full name. The generated list SHALL answer only for the `minecraft` namespace. A name that resolves to no type SHALL stay out of every packet. Status: planned (task 6.4); the helper of the chunk packet: M4 wave 10 (#192).
 
 #### Scenario: A name with a vanilla path
 - **WHEN** a mod registers `examplemod:chest` and the server resolves that name
@@ -47,7 +47,7 @@ The lookup of a type by name SHALL match the full name. The generated list SHALL
 - **THEN** the chunk packet omits that block entity
 
 ### Requirement: Save and load
-The server SHALL save a mod block entity with its full type name and its data. The server SHALL load it through the loader of the mod with the block state of its position. A world that loses the mod SHALL load. The next save SHALL write the unknown block entity data back unchanged. Status: planned (task 6.4).
+The server SHALL save a mod block entity with its full type name and its data. The server SHALL load it through the loader of the mod with the block state of its position. When the loader returns an error, the server SHALL create no block entity, keep the NBT and log the type and the position once. A world that loses the mod SHALL load. The next save SHALL write unknown and unreadable block entity data back unchanged. Status: planned (task 6.4).
 
 #### Scenario: Save and reload
 - **WHEN** a grinder holds 3 items, the chunk saves and unloads, and the chunk loads again
@@ -57,6 +57,25 @@ The server SHALL save a mod block entity with its full type name and its data. T
 - **WHEN** a world with an `examplemod:grinder` block entity loads in a modpack without `examplemod`
 - **THEN** the world loads and the next save keeps the data of that block entity
 
+#### Scenario: Unreadable data
+- **WHEN** the loader returns an error
+- **THEN** the chunk loads, and the next save holds the same NBT
+
+#### Scenario: An item of a second absent mod
+- **WHEN** a grinder of a present mod holds an item of an absent mod in a slot, and the chunk loads and saves
+- **THEN** the save has the item in the same slot
+
+### Requirement: A move takes the content
+A mod block entity with content outside `get_inventory()` SHALL implement `close` and `move_content` for all of it. After `close`, no handler, capability or menu of the old object SHALL give content. The registration documentation SHALL state this duty. When the loader fails during a move, the server SHALL still close the old block entity and write the data that it has after the close. Status: planned (task 6.4).
+
+#### Scenario: A held handler
+- **WHEN** a pipe holds the handler of a block entity with two inventories and a tank, `/clone ... move` moves the block, and the pipe extracts through the old handler
+- **THEN** the pipe gets nothing, and the total of items and fluid stays the same
+
+#### Scenario: A data swap
+- **WHEN** `/data merge block` changes that block entity while a menu of the old object is open
+- **THEN** the total of items and fluid stays the same
+
 ### Requirement: Ticking
 A mod block entity that overrides `tick` SHALL tick in the phase of the vanilla block entities. Status: planned (task 6.4).
 
@@ -65,7 +84,7 @@ A mod block entity that overrides `tick` SHALL tick in the phase of the vanilla 
 - **THEN** the count grows by 1 each game tick while its chunk is loaded
 
 ### Requirement: Client sync on a Real connection
-A `Real` connection SHALL receive a mod block entity in the chunk packet and in the block entity data packet. Both packets SHALL carry the type id of the synced block entity type row. The data packet SHALL carry the vanilla update tag. The `minecraft:block_entity_type` row SHALL list the mod types after the vanilla types. Status: planned (wave 1); the update tag: M4 wave 10 (#192).
+A `Real` connection SHALL receive a mod block entity in the chunk packet and in the block entity data packet. Both packets SHALL carry the type id of the synced block entity type row. The data packet SHALL carry the vanilla update tag. A mod block entity that is still pending SHALL become live before the server sends its tag. The `minecraft:block_entity_type` row SHALL list the mod types after the vanilla types. Status: planned (task 6.4); the update tag: M4 wave 10 (#192).
 
 #### Scenario: Chunk packet
 - **WHEN** a `Real` connection loads a chunk with a grinder

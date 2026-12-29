@@ -22,7 +22,7 @@ The inventory SHALL describe NeoForge `26.4.1.5-beta`. Each extension interface 
 - **THEN** the inventory gives the reason in writing
 
 ### Requirement: Scope follows the modpack demand
-The inventory SHALL apply the scope rule to every `M5 engine extension:` row. A row SHALL stay `planned` when a mod of the reference modpack scan uses it on the server. A row SHALL stay `planned` when a mod of `examples/modpack` needs it. Every other row SHALL become `not supported` with the reason "no mod of the reference modpack uses it". Status: planned (task 6.1).
+The inventory SHALL apply the scope rule to every `M5 engine extension:` row. A row SHALL stay `planned` when a mod of the reference modpack scan uses it on the server. A row SHALL stay `planned` when a mod of `examples/modpack` needs it, or when a task of this change names it. Every other row SHALL become `not supported` with the reason "no mod of the reference modpack uses it". Status: planned (task 6.1).
 
 #### Scenario: A row without demand
 - **WHEN** the scope rule runs and no mod of the scan uses a row
@@ -94,7 +94,7 @@ These rows SHALL each become `supported` with a test or `not supported` with the
 - **THEN** the inventory states the reason in the row
 
 ### Requirement: Command argument types
-A mod SHALL register a command argument type in the id table before the freeze. A `Real` connection SHALL parse a command that uses it with the type of the mod. The command tree SHALL leave out the nodes of a mod argument type for a `Display` connection, as the NeoForge `CommandTreeCleaner` does. Status: planned (task 6.12).
+A mod SHALL register a command argument type in the id table before the freeze. A `Real` connection SHALL parse a command that uses it with the type of the mod. The command tree SHALL leave out the nodes of a mod argument type for a `Display` connection, as the NeoForge `CommandTreeCleaner` does. It SHALL leave out each node below them, and the remaining nodes SHALL have correct child and redirect indices. Status: planned (task 6.12).
 
 #### Scenario: A Real connection
 - **WHEN** a mod registers an argument type and a command that uses it
@@ -103,6 +103,10 @@ A mod SHALL register a command argument type in the id table before the freeze. 
 #### Scenario: A Display connection
 - **WHEN** a `Display` connection receives the command tree
 - **THEN** the tree holds no node of a mod argument type
+
+#### Scenario: The indices after a removed node
+- **WHEN** the tree has vanilla commands before and after a command with a mod argument type, and a `Display` connection receives it
+- **THEN** each child and each redirect names the same command node as on a `Real` connection, and a redirect to a removed node is absent
 
 #### Scenario: A suggestion provider of a mod
 - **WHEN** a mod command has a node with a suggestion provider of the mod

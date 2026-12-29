@@ -25,7 +25,7 @@ A mod SHALL register a ticket controller with a unique id in `RegisterTicketCont
 - **THEN** the second registration fails
 
 ### Requirement: Force a chunk
-A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceNaturalSpawning` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceNaturalSpawning` ticket SHALL count for natural spawning, as a player chunk does. Status: planned (task 6.16).
+A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceNaturalSpawning` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceNaturalSpawning` ticket SHALL count for natural spawning, as a player chunk does. A mod ticket SHALL NOT be a `/forceload` entry. Status: planned (task 6.16).
 
 #### Scenario: A loader block
 - **WHEN** a mod adds a ticket for a chunk with a block owner and all players leave
@@ -42,6 +42,10 @@ A controller SHALL add and remove a ticket for a chunk with a block position own
 #### Scenario: Two owners
 - **WHEN** two owners hold a ticket on one chunk and one owner removes its ticket
 - **THEN** the chunk stays loaded
+
+#### Scenario: The forceload command
+- **WHEN** a mod ticket holds a chunk and an operator runs `/forceload remove all` and `/forceload query`
+- **THEN** the chunk stays loaded, and the query does not list it
 
 ### Requirement: Save and load
 The server SHALL save the tickets of the controllers with each world, in the vanilla ticket file under the key `neo_ticket_data`. The value SHALL have the NeoForge form, a list with one entry per controller. The scenario "The saved form" gives the fields. Status: planned (task 6.16).
@@ -66,7 +70,7 @@ The server SHALL save the tickets of the controllers with each world, in the van
 - **THEN** the validation callback receives those tickets, and the next save holds them in the same form
 
 ### Requirement: Tickets of an absent mod
-When the server reads the tickets of a world, it SHALL set aside each entry whose controller is not registered, before a validation callback runs. Such an entry SHALL load no chunk. Each write of the ticket file SHALL hold it unchanged. For each such entry the server SHALL log this warning once, with the controller id in place of `{}`: `Found chunk loading data for controller id {} which is currently not available or active - it stays in the level save and loads no chunk.` Status: planned (task 6.16).
+At the read of the tickets, the server SHALL set aside each entry whose controller is not registered, before a validation callback runs. Such an entry SHALL load no chunk, and each write of the ticket file SHALL hold it unchanged. The server SHALL log this warning once per entry, with the controller id for `{}`: `Found chunk loading data for controller id {} which is currently not available or active - it stays in the level save and loads no chunk.` Status: planned (task 6.16).
 
 #### Scenario: A removed mod
 - **WHEN** a world with tickets of `examplemod` loads in a modpack without it

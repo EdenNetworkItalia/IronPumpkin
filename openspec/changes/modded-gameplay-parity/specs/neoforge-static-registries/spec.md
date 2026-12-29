@@ -58,7 +58,7 @@ A mod SHALL name the display entry of each particle type, potion and map decorat
 - **THEN** a `Display` connection receives `minecraft:water` for that potion
 
 ### Requirement: Point of interest types
-A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The POI storage SHALL keep the id of the type, and the POI save SHALL keep its name. The tags packet SHALL hold the mod point of interest ids on a `Real` connection only. Status: planned (task 6.2).
+A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The registration SHALL take the block states, the ticket count and the valid range of the type, as the vanilla record `PoiType` does. The POI store and the POI save SHALL keep the name of the type. The tags packet SHALL hold the mod point of interest ids on a `Real` connection only. Status: planned (task 6.49).
 
 #### Scenario: A mod POI type
 - **WHEN** a mod registers `examplemod:forge_station` and adds its block states in `ExtendPoiTypesEvent`
@@ -67,6 +67,10 @@ A mod SHALL register a point of interest type through the id table. The type SHA
 #### Scenario: A POI save
 - **WHEN** the chunk saves and loads
 - **THEN** the point of interest keeps its mod type
+
+#### Scenario: The tickets
+- **WHEN** a mod registers a type with 2 tickets, and two villagers claim the same point of interest
+- **THEN** the point of interest has no free ticket, and a query for a free one does not return it
 
 #### Scenario: The row and the tags
 - **WHEN** a mod registers a point of interest type, a tag holds it, and a `Real` connection joins
@@ -106,14 +110,14 @@ A row SHALL list the entries of every mod that registers in that registry. A Neo
 - **THEN** the row lists that particle type
 
 ### Requirement: One id function
-A sync row and the packet encoders SHALL use the same id function. A row SHALL list the built-in names of NeoForge `26.4.1.5-beta` first, then the mod names in name order. The built-in names are the vanilla names and the names that NeoForge adds, for example `neoforge:modid` in `command_argument_type`. Status: planned (task 6.2).
+A sync row and the packet encoders SHALL use the same id function. A row SHALL list the built-in names of NeoForge `26.4.1.5-beta` first, then the mod names in name order. The built-in names are the vanilla names and the names that NeoForge adds, for example `neoforge:modid` in `command_argument_type`. The row `neoforge:synced_attachment_types` SHALL list its names in registration order. Status: planned (task 6.2).
 
 #### Scenario: Ids match the packets
 - **WHEN** a test decodes a particle packet of a mod particle with the ids of the sync row
 - **THEN** the id resolves to the same particle
 
 ### Requirement: Policy of id table registries
-For a `Display` connection, the encoders SHALL map a mod potion or map decoration type to its display entry. They SHALL map a mod particle type to an option-less vanilla particle. They SHALL leave a mod custom stat out of the statistics packet. They SHALL leave mod ids out of the tags packet. Status: planned (task 6.2).
+For a `Display` connection, the encoders SHALL map a mod potion or map decoration type to its display entry. They SHALL map a mod particle type to an option-less vanilla particle. They SHALL leave a mod custom stat out of the statistics packet. They SHALL leave mod ids out of the tags packet. Status: planned (task 6.2); the tags packet: planned (task 6.49).
 
 #### Scenario: A particle on a Display connection
 - **WHEN** the server sends a mod particle to a `Display` connection
@@ -169,15 +173,39 @@ A `Display` connection and a `Real` connection SHALL receive no data of a decode
 - **THEN** the join succeeds and no packet holds a decoder name
 
 ### Requirement: Enchantment effect registries
-A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in `enchantment_effect_component_type` and `enchantment_entity_effect_type`. The decode path of a mod entry SHALL sit next to the vanilla decode path. Status: planned (tasks 6.36 and 6.37).
+A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in `enchantment_effect_component_type` and `enchantment_entity_effect_type`. The decode path of a mod entry SHALL sit next to the vanilla decode path. The server SHALL load the entries at the start, and a data pack reload SHALL keep them. A new enchantment SHALL get an id after the vanilla ones, in name order. A file that does not decode SHALL be skipped with a log line. Status: planned (tasks 6.36 and 6.37).
 
 #### Scenario: A data pack enchantment
 - **WHEN** a data pack enchantment names a vanilla effect
-- **THEN** the effect runs
+- **THEN** the effect runs, and it runs only when its requirements pass
+
+#### Scenario: A pack replaces a vanilla enchantment
+- **WHEN** a data pack has `data/minecraft/enchantment/sharpness.json` with the damage effect `add` 10
+- **THEN** a weapon with Sharpness adds 10 damage, and a broken file with that name leaves the vanilla Sharpness
+
+#### Scenario: The enchanting table
+- **WHEN** a pack adds its enchantment to `minecraft:in_enchanting_table`
+- **THEN** the enchanting table can offer it for its supported items
+
+#### Scenario: A reload
+- **WHEN** a pack with a new enchantment is enabled on a running server and `/reload` runs
+- **THEN** the enchantments and their ids do not change, and the enchantment loads at the next start
+
+#### Scenario: An absent pack
+- **WHEN** an item has `examplemod:drain` and Sharpness, and the pack of `examplemod:drain` is absent
+- **THEN** Sharpness works, `examplemod:drain` does nothing, and the next save holds both. When the pack returns, `examplemod:drain` works again
+
+#### Scenario: A Wasm plugin
+- **WHEN** a plugin reads and writes back the enchantment levels of an item that has a data pack enchantment
+- **THEN** the plugin sees the vanilla enchantments, and the item keeps the data pack enchantment
 
 #### Scenario: A mod enchantment effect
 - **WHEN** a data pack enchantment names a mod effect component type
 - **THEN** the enchantment loads and the effect runs
+
+#### Scenario: A mod effect on a Display connection
+- **WHEN** a `Display` connection joins and an enchantment has a mod effect component type
+- **THEN** the registry data holds the enchantment without that component, and the client completes the configuration phase
 
 ### Requirement: Holder set types
 A mod SHALL register a custom holder set type, with a decoder for data files and a stream codec, as an entry of the id table for `neoforge:holder_set_type`. The types `neoforge:any`, `neoforge:and`, `neoforge:or` and `neoforge:not` SHALL exist without a mod, with the ids 0 to 3. Status: planned (task 6.48).
@@ -202,7 +230,7 @@ For a `Real` connection, the server SHALL write a custom holder set as the VarIn
 - **THEN** the server decodes the same holder set type and the same tags
 
 ### Requirement: Saves keep mod entries by name
-A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged (owner, 2026-12-23). A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (task 6.2).
+A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged (owner, 2026-12-23). A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (tasks 6.2 and 6.49).
 
 #### Scenario: A removed mod
 - **WHEN** a world saved with a stat of `examplemod` loads in a modpack without `examplemod`
@@ -213,7 +241,7 @@ A save SHALL record a mod entry of an id table registry by its name. A world tha
 - **THEN** no POI query returns the record and the next save writes it back
 
 ### Requirement: Item abilities
-The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ability with its NeoForge default. A mod SHALL answer for its own item with a fixed answer or an answer that depends on the stack. Each vanilla site that tests an ability SHALL use this function. Sheep and snow golems SHALL accept only a shears item, because NeoForge 26.4.1 shears them from `ShearsItem`. Status: planned (task 6.6).
+The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ability with its NeoForge default. A mod SHALL answer for its own item with a fixed answer or an answer that depends on the stack. Each vanilla site that tests an ability SHALL use this function. Each entity that a player shears SHALL accept only a shears item, because NeoForge 26.4.1 shears them from `ShearsItem`. Status: planned (task 6.6).
 
 #### Scenario: A mod item shears
 - **WHEN** a mod answers `shears_harvest` for its item and a player uses it on a beehive
@@ -228,30 +256,41 @@ The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ab
 - **THEN** the tripwire is disarmed
 
 ### Requirement: Special plantables
-A mod SHALL register a special plantable for its item. The plantable SHALL answer whether a plant can be placed at a position. The plantable SHALL place it. The plantable SHALL say whether a villager may plant the item. The villager farming code and the villager pickup check SHALL call it, with the `neoforge:villager_farmlands` tag of M4. Status: planned (task 6.7).
+A mod SHALL register a special plantable for its item. The plantable SHALL answer whether a plant can be placed at a position. The plantable SHALL place it. The plantable SHALL say whether a villager may plant the item. The villager farming code and the villager pickup check SHALL call it, with the `neoforge:villager_farmlands` tag of M4. A villager SHALL pick such an item up only when its profession has a secondary site in that tag. Status: planned (task 6.7).
 
 #### Scenario: A villager plants a mod crop
-- **WHEN** a mod item has a special plantable that allows villagers and a farmer holds the item next to tilled farmland
+- **WHEN** a mod item in the tag `minecraft:villager_plantable_seeds` has a special plantable that allows villagers, and a farmer holds the item next to tilled farmland
 - **THEN** the farmer plants the crop at a position that the plantable accepts
 
 #### Scenario: A plantable refuses the position
 - **WHEN** the plantable answers false for a position
-- **THEN** the farmer places nothing there
+- **THEN** the farmer places nothing there and keeps the item
 
 #### Scenario: The pickup check
-- **WHEN** a villager sees a mod item whose plantable allows villagers
+- **WHEN** a farmer sees a mod item whose plantable allows villagers
 - **THEN** the villager picks it up
 
+### Requirement: Planting takes the item first
+The item of a special plantable SHALL leave the inventory of the villager before the plant is placed. It SHALL go back when the plantable refuses. Status: planned (task 6.7).
+
+#### Scenario: The plantable accepts
+- **WHEN** a farmer with 3 items plants one of them
+- **THEN** the world has one plant more, and the farmer has 2 items
+
+#### Scenario: The plantable refuses at the placement
+- **WHEN** the plantable accepts the position and then refuses to place the plant
+- **THEN** the world has no new plant, and the farmer has 3 items
+
 ### Requirement: Farmland water tickets
-A mod SHALL add a water ticket for a box or a position with an owner. Farmland inside a ticket SHALL count as watered. A ticket SHALL leave when its chunk unloads. A world with no tickets SHALL pay one empty check per farmland random tick. Status: planned (task 6.7).
+A mod SHALL add a water ticket for a box or a position with an owner. Farmland inside a ticket SHALL count as watered. A box ticket SHALL count in each chunk that the box touches. A ticket SHALL leave when its master chunk unloads, the chunk nearest to its centre. A world with no tickets SHALL pay one empty check per farmland random tick. Status: planned (task 6.7).
 
 #### Scenario: A ticket waters farmland
 - **WHEN** a mod adds a water ticket over dry farmland that has no water nearby
 - **THEN** the farmland does not dry out on its random tick
 
 #### Scenario: A chunk unloads
-- **WHEN** the chunk of a ticket unloads
-- **THEN** the ticket is gone
+- **WHEN** the master chunk of a box ticket over two chunks unloads
+- **THEN** the ticket is gone from both chunks
 
 ### Requirement: Minecart collision handler
 The inventory SHALL mark `IMinecartCollisionHandler` `not supported`. The reason SHALL be "no mod of the reference modpack uses it". Status: planned (task 6.1).
@@ -268,11 +307,22 @@ A mod SHALL register a dispense behaviour type as a decoder entry. The type `neo
 - **THEN** the list loads
 
 ### Requirement: Dispense behaviour contract
-A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. In vanilla `DispenseBehavior` these results are `Success`, `StoppingFailure` and `Failure`: the vanilla `Failure` does not stop the list, so it is "continue" here. Status: planned (task 6.43).
+The dispenser SHALL take one item from its slot before a behaviour runs. A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, that one item, and the dispenser inventory without it. On success the dispenser SHALL put the stack of the result into the slot, else into its inventory, else it SHALL eject it. Status: planned (task 6.43).
 
 #### Scenario: A mod behaviour
 - **WHEN** a dispenser fires a mod item whose behaviour list has a mod type that returns success with an empty stack
-- **THEN** the behaviour runs once, the slot is empty, and the success sound plays
+- **THEN** the behaviour runs once, the slot has one item less, and the success sound plays
+
+#### Scenario: A container item
+- **WHEN** a slot has 2 items, and the behaviour returns success with one other item
+- **THEN** the slot has 1 item, and the other item is in the inventory or drops
+
+#### Scenario: The total of items
+- **WHEN** a behaviour drops its item in the world and returns success with an empty stack, with 1 item and with 2 items in the slot
+- **THEN** the slot, the inventory and the world together have as many items as before
+
+### Requirement: Dispense behaviour results
+The result of a behaviour SHALL be success with the stack that replaces the item, failure, or continue. Failure and continue SHALL leave the item unchanged. Success and failure SHALL stop the list. In vanilla `DispenseBehavior` these results are `Success`, `StoppingFailure` and `Failure`: the vanilla `Failure` does not stop the list, so it is "continue" here. Status: planned (task 6.43).
 
 #### Scenario: Continue
 - **WHEN** the first behaviour of a list returns continue
