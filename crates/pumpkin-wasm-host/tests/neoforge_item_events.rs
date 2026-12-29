@@ -118,6 +118,46 @@ fn a_plugin_replaces_the_attribute_modifiers_of_an_item() {
     assert_eq!(luck.display, ModifierDisplay::Default);
 }
 
+/// The WIT enum has the vanilla attributes only. A handler does not get the modifier of a mod
+/// attribute, and the modifier stays on the item.
+#[test]
+fn the_modifier_of_a_mod_attribute_stays_and_does_not_reach_a_plugin() {
+    static MOD_ATTRIBUTE: Attributes = Attributes {
+        id: Attributes::COUNT,
+        name: "test:mana",
+        ..Attributes::LUCK
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let manager = plugin::<ItemAttributeModifierEvent, _>(move |data, _state| {
+        record.lock().unwrap_or_else(PoisonError::into_inner).push(
+            [&data.default_modifiers, &data.modifiers].map(|modifiers| {
+                modifiers
+                    .iter()
+                    .map(|entry| entry.modifier.id.clone())
+                    .collect::<Vec<_>>()
+            }),
+        );
+        data.modifiers.clear();
+    });
+    let mana = modifier(&MOD_ATTRIBUTE, "test:mana", 1.0);
+    let defaults = vec![
+        mana.clone(),
+        modifier(&Attributes::ATTACK_DAMAGE, "test:damage", 4.0),
+    ];
+
+    let event = fire(
+        &manager,
+        ItemAttributeModifierEvent::new(ItemStack::new(1, &Item::STICK), defaults),
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap_or_else(PoisonError::into_inner),
+        [[["test:damage"], ["test:damage"]]]
+    );
+    assert_eq!(event.modifiers, [mana]);
+}
+
 /// A handler swaps the carried stack, cancels with the result `false` and reads the slot and the
 /// click action. The host keeps the player and the stack in the slot.
 #[test]

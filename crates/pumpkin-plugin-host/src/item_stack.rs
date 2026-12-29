@@ -1,5 +1,6 @@
 use crate::HostResult;
 use pumpkin_core::entity::attributes::ModifierOperation;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::combat::{Modifier, Operation};
 use pumpkin_data::data_component_impl::{
     AttributeModifiersImpl, CustomNameImpl, EnchantmentsImpl, LoreImpl, MAX_ENCHANTMENT_LEVEL,
@@ -469,7 +470,12 @@ impl ItemStack {
         let stack = self.0.lock().await;
         let mut modifiers = Vec::new();
         if let Some(comp) = stack.get_data_component::<AttributeModifiersImpl>() {
-            for m in comp.attribute_modifiers.iter() {
+            // The plugin API has no name for the attributes of mods, whose ids follow `COUNT`.
+            for m in comp
+                .attribute_modifiers
+                .iter()
+                .filter(|m| m.r#type.id < Attributes::COUNT)
+            {
                 modifiers.push(ItemAttributeModifier {
                     attribute: m.r#type,
                     modifier: AttributeModifier {

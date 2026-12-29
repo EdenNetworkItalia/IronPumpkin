@@ -40,16 +40,17 @@ use crate::{
     },
 };
 
-fn to_wit_modifier(modifier: &Modifier) -> WitItemAttributeModifier {
-    WitItemAttributeModifier {
-        attribute: to_wit_attribute(modifier.r#type),
+/// `None` for a modifier of a mod attribute, which a plugin cannot name.
+fn to_wit_modifier(modifier: &Modifier) -> Option<WitItemAttributeModifier> {
+    Some(WitItemAttributeModifier {
+        attribute: to_wit_attribute(modifier.r#type)?,
         modifier: WitAttributeModifier {
             id: modifier.id.to_string(),
             amount: modifier.amount,
             operation: to_wit_item_operation(modifier.operation),
         },
         slot: to_wit_slot(&modifier.slot),
-    }
+    })
 }
 
 /// The modifier that a handler returned. It keeps the display of the default modifier with the
@@ -80,8 +81,12 @@ impl ToFromWasmEvent for ItemAttributeModifierEvent {
     ) -> wasmtime::Result<ItemAttributeModifierEventData> {
         Ok(ItemAttributeModifierEventData {
             item: add_item_stack(state, &self.item_stack)?,
-            default_modifiers: self.default_modifiers.iter().map(to_wit_modifier).collect(),
-            modifiers: self.modifiers.iter().map(to_wit_modifier).collect(),
+            default_modifiers: self
+                .default_modifiers
+                .iter()
+                .filter_map(to_wit_modifier)
+                .collect(),
+            modifiers: self.modifiers.iter().filter_map(to_wit_modifier).collect(),
         })
     }
 
@@ -91,11 +96,14 @@ impl ToFromWasmEvent for ItemAttributeModifierEvent {
         state: &mut PluginHostState,
     ) -> wasmtime::Result<()> {
         discard(state, &data.item);
-        self.modifiers = data
+        // The handler did not get the modifiers of mod attributes, so they stay.
+        self.modifiers
+            .retain(|modifier| to_wit_attribute(modifier.r#type).is_none());
+        let returned = data
             .modifiers
             .into_iter()
-            .map(|modifier| from_wit_modifier(modifier, &self.default_modifiers))
-            .collect();
+            .map(|modifier| from_wit_modifier(modifier, &self.default_modifiers));
+        self.modifiers.splice(..0, returned);
 
         Ok(())
     }
