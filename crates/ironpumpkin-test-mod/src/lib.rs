@@ -20,6 +20,8 @@
 //! the mod sends [`ECHO_PING`] on [`ECHO_CHANNEL`], and its handler of that channel replies on
 //! [`ECHO_REPLY_CHANNEL`] and logs [`ECHO_LOG`] with the player name.
 
+pub mod decoders;
+
 use std::{
     collections::BTreeMap,
     marker::PhantomData,
@@ -192,6 +194,9 @@ impl NativeMod for TestMod {
         }
         // `ModInit` keeps the first content error, and the server stops on it after `init`.
         let _ = register_content(cx);
+        if let Err(err) = decoders::register(cx) {
+            error!("{ID}: {err}");
+        }
         register_events(cx);
         register_command(cx);
         cx.register_service(SERVICE, Arc::new(TestModService));

@@ -20,6 +20,11 @@ use std::time::{Duration, Instant};
 use ironpumpkin_test_mod::{
     ATTRIBUTE, BLOCK, DATA_COMPONENT_TYPE, ENTITY_TYPE, ITEM, MOB_EFFECT, STAIRS, STARTUP_CONFIG,
     STARTUP_GREETING, SYNCED_CONFIG, SYNCED_RELOADED,
+    decoders::{
+        CONTEXT_FLOAT_PROVIDER_TYPE, CONTEXT_INT_PROVIDER_TYPE, DATA_COMPONENT_PREDICATE_TYPE,
+        ENTITY_SUB_PREDICATE_TYPE, LOOT_CONDITION_TYPE, LOOT_FUNCTION_TYPE, LOOT_POOL_ENTRY_TYPE,
+        TRIGGER_TYPE,
+    },
 };
 use pumpkin_neoforge_client::{
     channels::ChannelMap,
@@ -211,6 +216,28 @@ fn config_files(entries: &[Entry]) -> Vec<ConfigFilePayload> {
         .collect()
 }
 
+/// A decoder entry is server-only: no packet to the client holds its name.
+fn assert_no_decoder_name(entries: &[Entry]) {
+    for name in [
+        TRIGGER_TYPE,
+        LOOT_CONDITION_TYPE,
+        LOOT_FUNCTION_TYPE,
+        LOOT_POOL_ENTRY_TYPE,
+        DATA_COMPONENT_PREDICATE_TYPE,
+        ENTITY_SUB_PREDICATE_TYPE,
+        CONTEXT_INT_PROVIDER_TYPE,
+        CONTEXT_FLOAT_PROVIDER_TYPE,
+    ] {
+        let encoded = hex::encode(name);
+        assert!(
+            !entries.iter().any(|entry| {
+                entry.direction == Direction::Clientbound && entry.data.contains(&encoded)
+            }),
+            "{name}"
+        );
+    }
+}
+
 fn check_neoforge_client(server: &Server, port: u16, synced_config: &[u8]) {
     let (entries, outcome) = record(port, NEOFORGE_PLAYER, Some(neoforge_channels()));
     let expected = parse_expected(include_str!(
@@ -218,6 +245,7 @@ fn check_neoforge_client(server: &Server, port: u16, synced_config: &[u8]) {
     ));
     let failures = check(&entries, &outcome, Some(&expected), None);
     assert!(failures.is_empty(), "{failures:#?}");
+    assert_no_decoder_name(&entries);
 
     let payloads = |channel| {
         entries.iter().filter(move |entry| {

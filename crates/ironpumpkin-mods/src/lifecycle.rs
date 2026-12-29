@@ -80,6 +80,8 @@ pub(crate) fn run(
     // The unit tests of `loot` register types in the same process as the lifecycle tests.
     #[cfg(not(test))]
     crate::loot::close_registration();
+    #[cfg(not(test))]
+    pumpkin_core::data::decoder_types::close();
     // `neoforge:attachment_types` freezes with the registries after the last `RegisterEvent`.
     // The unit tests of `attachments` freeze their own tables, so the lifecycle tests leave the
     // process registry open.
