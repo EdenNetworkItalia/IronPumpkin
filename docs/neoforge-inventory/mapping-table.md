@@ -21,7 +21,7 @@ How to read it:
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
 | Inventory, supported | 523 | 523 | 0 | 0 | 0 | 424 | 96 |
-| Inventory, planned | 487 | 482 | 4 | 1 | 0 | 268 | 14 |
+| Inventory, planned | 487 | 482 | 4 | 1 | 0 | 275 | 15 |
 | Inventory, not supported | 260 | 0 | 0 | 1 | 259 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -104,6 +104,7 @@ How to read it:
 | `LivingEvent.LivingJumpEvent` | 15 | event class | `pumpkin_core::plugin::living::LivingEventLivingJumpEvent` | supported |
 | `AttackEntityEvent` | 15 | event class | `event-bus.event::attack-entity-event` | supported |
 | `ChunkEvent.Unload` | 15 | event class | `pumpkin_core::plugin::world::ChunkUnloadEvent` | supported |
+| `NewDatapackRegistryEvent` | 15 (21.1 `DataPackRegistryEvent.NewRegistry`) | event class | `event-bus` doc, not supported | planned |
 | `LivingChangeTargetEvent` | 14 | event class | `event-bus.event::living-change-target-event` | supported |
 | `LivingFallEvent` | 14 | event class | `pumpkin_core::plugin::living::LivingFallEvent` | supported |
 | `AddPackFindersEvent` | 13 | event class | `event-bus.event::add-pack-finders-event` (resource `lifecycle.add-pack-finders-event`) | supported |
@@ -312,7 +313,6 @@ How to read it:
 | `GatherDataEvent.Client` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherDataEvent.Server` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `XpOrbTargetingEvent` | 0 | event class | `event-bus.event::xp-orb-targeting-event` | supported |
-| `NewDatapackRegistryEvent` | 0 | event class | `event-bus` doc, not supported | planned |
 | `PermissionGatherEvent.Handler` | 0 | event class | `event-bus` doc, not supported | not supported |
 
 ### Registries
@@ -339,14 +339,17 @@ How to read it:
 | `DeferredRegister.Blocks#register` | 60 | Registration API | `ModInit::register_block` with `content::BlockBuilder` | supported |
 | `sound_event` | 55 | Static registries a `DeferredRegister` can target | `ModInit::register_sound_event`, `sound_events::RegisterSoundEvent`; played with `sound_events::play_sound` | supported |
 | `neoforge:attachment_types` | 54 | Registries NeoForge adds | `registration.entry-definition::attachment-type` | supported |
+| `game_rule` | 53 (21.1 `GameRules.register`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `recipe_type` | 49 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `RegistryBuilder` | 47 | Registration API | `registration` doc, not supported | planned |
 | `entity_type` | 46 | Static registries a `DeferredRegister` can target | `ModInit::register_entity_type`, `content::RegisterEventExt::register_entity_type` | supported |
 | `DeferredRegister#createDataComponents` | 45 | Registration API | `ModInit::register_data_component_type` with `data_components::DataComponentTypeBuilder` | supported |
+| `neoforge:ingredient_serializer` | 43 (21.1 package `common.crafting`) | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `particle_type` | 41 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `DeferredRegister#getEntries` | 36 | Registration API | `ModInit::entries` inside `init`, `registry::mod_entries` after it | supported |
 | `IRegistryExtension` | 31 | Registration API | partial: `registry::contains`, `id_of`, `key_of` (`getKey`, `getKeyOrNull`), `keys`, `data_maps::DataMapType::get_data` (`getDataMap`); the alias, max id, sync and callback methods are a gap (M5) | planned |
 | `DeferredRegister.DataComponents#registerComponentType` | 23 | Registration API | `ModInit::register_data_component_type` with `DataComponentTypeBuilder::<T>::new`, the codec is `T`; values through `data_components::DataComponentType` | supported |
+| `dispense_behavior_type` | 23 (21.1 `DispenserBlock.registerBehavior`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `neoforge:global_loot_modifier_serializers` | 22 | Registries NeoForge adds | `ModInit::register_loot_modifier_type` | supported |
 | `command_argument_type` | 21 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `mob_effect` | 19 | Static registries a `DeferredRegister` can target | `ModInit::register_mob_effect`, `mob_effects::RegisterMobEffect`; applied through `mob_effects::add_effect` | supported |
@@ -373,8 +376,11 @@ How to read it:
 | `worldgen/structure_piece` | 6 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `potion` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `custom_stat` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `data_component_predicate_type` | 5 (21.1 `item_sub_predicate_type`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `registries.holdersets` | 5 | Other registry packages | `registration` doc, not supported | planned |
 | `worldgen/chunk_generator` | 4 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `context_float_provider_type` | 3 (21.1 `loot_number_provider_type`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `context_int_provider_type` | 3 (21.1 `loot_number_provider_type`) | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_placement` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_effect_component_type` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `DeferredRegister#getNamespace` | 2 | Registration API | `ModInit::namespace` | supported |
@@ -410,7 +416,6 @@ How to read it:
 | `DeferredRegister#getRegistryName` | 0 | Registration API | `ModInit::registry_name` | supported |
 | `DeferredRegister.Entities#registerEntityType` | 0 | Registration API | `ModInit::register_entity_type` with `content::EntityTypeBuilder` | supported |
 | `NeoForgeRegistriesSetup` | 0 | Registration API | `registration` doc, not supported | not supported |
-| `neoforge:ingredient_serializer` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:biome_modifier` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:structure_modifier` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:synced_attachment_types` | 0 | Registries NeoForge adds | `attachments.attachment-type-definition.sync` | supported |
@@ -423,8 +428,6 @@ How to read it:
 | `stat_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `villager_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `activity` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `context_float_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `context_int_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `loot_nbt_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `loot_score_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `float_provider_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -437,8 +440,6 @@ How to read it:
 | `worldgen/material_rule_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/pool_alias_binding` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `number_format_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `game_rule` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `data_component_predicate_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_level_based_value_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_location_based_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_value_effect_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -464,7 +465,6 @@ How to read it:
 | `slot_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `context_key_set` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `command_suggestion_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `dispense_behavior_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `test_function` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 
 ### Capabilities
