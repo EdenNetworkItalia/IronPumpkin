@@ -2085,8 +2085,12 @@ impl LivingEntity {
     }
 
     /// Update or insert the base value for an attribute on this entity.
-    /// If the attribute doesn't exist locally yet, it will be inserted.
+    /// If the attribute doesn't exist locally yet, it will be inserted, unless the entity type
+    /// lacks it: see [`Self::lacks_attribute`].
     pub fn set_attribute_base(&self, attribute: &Attributes, new_base: f64) {
+        if self.lacks_attribute(attribute) {
+            return;
+        }
         let mut map = self
             .attributes
             .write()
@@ -7340,10 +7344,18 @@ mod ai_step_tests {
     }
 
     fn probe(world: Arc<World>, calls: Arc<AtomicUsize>) -> ProbeMob {
+        probe_of(&EntityType::COW, world, calls)
+    }
+
+    fn probe_of(
+        entity_type: &'static EntityType,
+        world: Arc<World>,
+        calls: Arc<AtomicUsize>,
+    ) -> ProbeMob {
         let mob = MobEntity::new(Entity::new(
             world,
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::COW,
+            entity_type,
         ));
         *mob.move_control
             .lock()
@@ -7757,7 +7769,9 @@ mod ai_step_tests {
         use crate::entity::ai::control::flying_move_control::FlyingMoveControl;
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let mob = probe(world.clone(), Arc::new(AtomicUsize::new(0)));
+        // A cow has no flying speed.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mob = probe_of(&EntityType::PARROT, world.clone(), calls);
         let living = &mob.mob.living_entity;
         living.set_attribute_base(&Attributes::FLYING_SPEED, 0.8);
         living.movement_input.store(Vector3::new(0.3, 0.25, 0.0));

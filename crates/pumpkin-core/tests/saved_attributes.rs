@@ -182,3 +182,22 @@ fn a_saved_modifier_of_a_mod_attribute_moves_into_a_later_instance() {
     assert_eq!(living(&based).get_attribute_value(charge), 10.0);
     assert_eq!(modifier_ids(&save(&based), "test:charge"), ["test:first"]);
 }
+
+/// Vanilla `AttributeMap#getInstance` is null for it, so a base value has no instance to go to.
+#[test]
+fn a_base_value_makes_no_instance_of_an_attribute_that_the_type_lacks() {
+    LazyLock::force(&SERVER);
+    let cow = record(
+        "minecraft:cow",
+        &saved_entry("minecraft:attack_damage", 5.0),
+    );
+    let loaded = load(&cow);
+    living(&loaded).set_attribute_base(&Attributes::ATTACK_DAMAGE, 9.0);
+    living(&loaded).set_attribute_base(&Attributes::FLYING_SPEED, 9.0);
+    let saved = save(&loaded);
+    assert_eq!(
+        entry(&saved, "minecraft:attack_damage"),
+        entry(&cow, "minecraft:attack_damage")
+    );
+    assert_eq!(entry(&saved, "minecraft:flying_speed"), None);
+}
