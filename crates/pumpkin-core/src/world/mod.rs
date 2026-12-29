@@ -6199,6 +6199,9 @@ impl World {
             )?;
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
+            if let Some(entity) = self.get_block_entity(position) {
+                entity.player_will_destroy(player);
+            }
             self.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
                 position.to_centered_f64(),

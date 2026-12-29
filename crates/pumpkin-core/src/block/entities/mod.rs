@@ -52,6 +52,7 @@ pub mod brushable_block;
 pub mod calibrated_sculk_sensor;
 pub mod campfire;
 pub mod conduit;
+pub mod container_loot;
 pub mod copper_golem_statue;
 pub mod crafter;
 pub mod creaking_heart;
@@ -73,6 +74,7 @@ pub mod test_instance_block;
 pub mod trial_spawner;
 pub mod vault;
 
+pub use container_loot::{ContainerLoot, LootAccess};
 pub use furnace_like_block_entity::ExperienceContainer;
 pub use pumpkin_inventory::PropertyDelegate;
 
@@ -98,27 +100,27 @@ pub trait BlockEntity: Any + Send + Sync {
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
-    /// Clears the pending loot-table key and runs `generate` with it and the seed.
-    /// Implementations reserve the one-time unpack under the loot lock, release both chest locks
-    /// before generation, then place into still-empty slots.
-    // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
-    // crafters and decorated pots hold loot tables too. Only chests implement this.
-    fn unpack_loot_table_with(
-        &self,
-        _generate: &mut dyn FnMut(String, i64) -> (Vec<ItemStack>, crate::world::loot::RollRandom),
-    ) {
+    /// The loot table of a container that unpacks on its first access.
+    fn container_loot(&self) -> Option<&ContainerLoot> {
+        None
     }
+
+    /// Vanilla `RandomizableContainer.unpackLootTable`: fills the container from its pending table.
+    fn unpack_loot(&self, _access: LootAccess<'_>) {}
 
     /// Returns `true` if this block entity has a pending deferred loot table that has
     /// not yet been unpacked. Does not consume the loot table.
     fn has_loot_table(&self) -> bool {
-        false
+        self.container_loot().is_some_and(ContainerLoot::is_pending)
     }
 
     /// Vanilla `getLootTable`: the pending loot table key, without consuming it.
     fn loot_table_key(&self) -> Option<String> {
-        None
+        self.container_loot().and_then(ContainerLoot::table)
     }
+
+    /// Vanilla `Block.playerWillDestroy`, before the loot of the block is rolled.
+    fn player_will_destroy(&self, _player: &crate::entity::player::Player) {}
 
     fn write_internal(&self, nbt: &mut NbtCompound) {
         nbt.put_string("id", self.resource_location().to_string());
@@ -241,6 +243,7 @@ pub trait BlockEntity: Any + Send + Sync {
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        self.unpack_loot(LootAccess::Removal);
         if let Some(inventory) = self.get_inventory() {
             world.scatter_inventory(position, &inventory);
         }
@@ -381,6 +384,8 @@ fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
 #[derive(Default)]
 pub struct ContainerMetadata {
+    /// Only the types that vanilla makes randomizable write it and unpack it.
+    pub loot: ContainerLoot,
     pub custom_name: std::sync::Mutex<Option<SavedName>>,
     pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
     pub unread_slots: UnreadSlots,
@@ -398,6 +403,7 @@ impl ContainerMetadata {
             .or_else(|| nbt.get("Lock"))
             .and_then(LockImpl::read_data);
         Self {
+            loot: ContainerLoot::from_nbt(nbt),
             custom_name: std::sync::Mutex::new(custom_name),
             lock: std::sync::Mutex::new(lock),
             unread_slots: UnreadSlots::default(),
@@ -899,6 +905,12 @@ mod test {
             ("hopper", "Items", items()),
             ("shulker_box", "Items", items()),
             ("crafter", "Items", items()),
+            ("barrel", "LootTable", loot()),
+            ("dispenser", "LootTable", loot()),
+            ("dropper", "LootTable", loot()),
+            ("hopper", "LootTable", loot()),
+            ("shulker_box", "LootTable", loot()),
+            ("crafter", "LootTable", loot()),
             ("brewing_stand", "Items", items()),
             ("chest", "Items", items()),
             ("chest", "LootTable", loot()),

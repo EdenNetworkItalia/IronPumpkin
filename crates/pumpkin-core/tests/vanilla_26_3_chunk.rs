@@ -217,6 +217,37 @@ fn decorated_pots_round_trip_their_four_side_sherds() {
     assert_eq!(round_trip(&vanilla), vanilla);
 }
 
+/// Vanilla `PotDecorationsBlockEntityUnflatteningFix`: a pot of 26.2 with no `sherds` has four
+/// bricks.
+#[test]
+fn a_decorated_pot_of_26_2_without_sherds_gets_four_bricks() {
+    let mut pot = NbtCompound::new();
+    pot.put_string("id", "minecraft:decorated_pot".to_string());
+    for key in ["x", "y", "z"] {
+        pot.put_int(key, 0);
+    }
+    let mut chunk = read_nbt(VANILLA_CHUNK);
+    chunk.put_int("DataVersion", 4903);
+    chunk.put_list("block_entities", vec![NbtTag::Compound(pot)]);
+
+    let mut bytes = Vec::new();
+    pumpkin_nbt::Nbt::new(String::new(), chunk)
+        .write_to_writer(&mut bytes)
+        .unwrap();
+    let loaded = load(&bytes).internal_to_bytes().unwrap();
+
+    let written = read_nbt(&loaded);
+    let pot = written.get_list("block_entities").unwrap()[0]
+        .extract_compound()
+        .unwrap();
+    let saved = round_trip(pot);
+    let sherds = saved.get_compound("sherds").unwrap();
+    assert_eq!(
+        sides(sherds),
+        ["back", "left", "right", "front"].map(|side| (side, "minecraft:brick"))
+    );
+}
+
 #[test]
 fn signs_round_trip_their_text_and_op_flag() {
     for (x, z, op) in [(3, 1, true), (4, 1, false), (5, 1, true)] {

@@ -9023,6 +9023,22 @@ impl Player {
             .is::<PlayerScreenHandler>()
     }
 
+    /// Vanilla `RandomizableContainerBlockEntity.createMenu`: `canOpen`, then the unpack.
+    /// Returns `false` when a spectator gets no menu of a packed container.
+    fn unpack_for_menu(&self, block_pos: Option<BlockPos>) -> bool {
+        let Some(be) = block_pos
+            .and_then(|pos| self.world().get_block_entity(&pos))
+            .filter(|be| be.has_loot_table())
+        else {
+            return true;
+        };
+        if self.gamemode.load() == GameMode::Spectator {
+            return false;
+        }
+        be.unpack_loot(crate::block::entities::LootAccess::Open(self));
+        true
+    }
+
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,
@@ -9051,7 +9067,7 @@ impl Player {
             return None;
         }
 
-        if !self.close_previous_screen() {
+        if !self.unpack_for_menu(block_pos) || !self.close_previous_screen() {
             return None;
         }
 

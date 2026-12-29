@@ -840,32 +840,6 @@ pub fn place_items_in_slots(
     });
 }
 
-/// Vanilla `RandomizableContainer.unpackLootTable` lock protocol for concurrent containers.
-///
-/// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither
-/// chest lock held, then places into still-empty slots so concurrent inserts stay. `generate`
-/// gets the key and the seed of the container and returns the loot with the random source of its
-/// roll: as `LootTable.fill`, the placement goes on with that source.
-pub fn unpack_loot_into_slots<const N: usize>(
-    loot_table: &std::sync::Mutex<Option<String>>,
-    seed: i64,
-    items: &std::sync::RwLock<[ItemStack; N]>,
-    generate: impl FnOnce(String, i64) -> (Vec<ItemStack>, RollRandom),
-) -> Option<String> {
-    let key = {
-        let mut loot = loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loot.take()?
-    };
-    let (generated, mut random) = generate(key.clone(), seed);
-    let mut slots = items
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    place_items_in_slots(&mut *slots, generated, random.rng());
-    Some(key)
-}
-
 fn place_items_in_chest(
     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
     items_to_place: Vec<ItemStack>,

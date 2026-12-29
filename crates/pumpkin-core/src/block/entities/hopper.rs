@@ -71,7 +71,7 @@ impl BlockEntity for HopperBlockEntity {
             TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
-        self.write_inventory_nbt(nbt, true);
+        self.metadata.loot.write_nbt(nbt, &self.items, true);
         self.metadata.write_nbt(nbt);
     }
 
@@ -178,8 +178,33 @@ impl BlockEntity for HopperBlockEntity {
         self
     }
 
+    fn set_world(&self, world: std::sync::Weak<crate::world::World>) {
+        self.metadata.loot.set_world(world);
+    }
+
+    fn container_loot(&self) -> Option<&super::ContainerLoot> {
+        Some(&self.metadata.loot)
+    }
+
+    fn unpack_loot(&self, access: super::LootAccess<'_>) {
+        if self.metadata.loot.unpack(self, &self.items, access) {
+            self.mark_dirty();
+        }
+    }
+
+    fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
+        if let Some(to) = to.as_any().downcast_ref::<Self>() {
+            self.metadata
+                .loot
+                .move_to(&self.items, &to.metadata.loot, &to.items);
+            self.mark_dirty();
+            to.mark_dirty();
+        }
+    }
+
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.metadata.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -198,6 +223,7 @@ impl BlockEntity for HopperBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
+        self.metadata.loot.collect_item_components(stack);
     }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -298,8 +324,6 @@ impl HopperBlockEntity {
         if ChestLikeProperties::handles_block_id(block.id) {
             chest_container(world, block, pos, state.id, &entity)
         } else {
-            // TODO vanilla `RandomizableContainerBlockEntity.getItem` unpacks barrels, shulker boxes,
-            // dispensers, droppers, hoppers and crafters. Only chests unpack in `chest_container`.
             entity.get_container()
         }
     }
@@ -730,6 +754,7 @@ impl HopperBlockEntity {
         // Vanilla `wasEmpty` only matters for a hopper target. Read under the same lock as the
         // insert and the cooldown, so two sources filling one empty hopper can't both see it empty.
         if let Some(hopper) = to.as_any().downcast_ref::<Self>() {
+            hopper.unpack_loot(super::LootAccess::Slot);
             let mut items = hopper.write_items();
             let was_empty = items.iter().all(ItemStack::is_empty);
             if hopper.closed.is_closed() {
@@ -805,11 +830,13 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn is_empty(&self) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self.read_items();
         items.iter().all(ItemStack::is_empty)
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let items = self.read_items();
         items
             .get(slot)
@@ -818,6 +845,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -828,6 +856,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self.write_items();
         let Some(slot_item) = items.get_mut(slot) else {
             return ItemStack::EMPTY.clone();
@@ -842,6 +871,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.unpack_loot(super::LootAccess::Slot);
         let mut items = self.write_items();
         if let Some(slot_item) = items.get_mut(slot) {
             *slot_item = stack;
@@ -854,6 +884,7 @@ impl Inventory for HopperBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.unpack_loot(super::LootAccess::Slot);
         self.closed.update(&self.items, slot, update)
     }
 
