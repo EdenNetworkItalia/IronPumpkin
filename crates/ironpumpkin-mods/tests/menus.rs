@@ -23,7 +23,7 @@ use std::{
 use ironpumpkin_mods::{
     event::{BoxFuture, EventHandler, EventPriority},
     menus::{
-        ContainerData, ContainerInput, MenuAccess, MenuDefinition, MenuError, MenuLogic,
+        ContainerData, ContainerInput, Menu, MenuAccess, MenuDefinition, MenuError, MenuLogic,
         SimpleContainerData, SlotDefinition, SlotSource, StackCopyInventory, VanillaMenuLogic,
         get_open_menu, open_menu, still_valid_at,
     },
@@ -1401,6 +1401,94 @@ impl MenuLogic for Refusing {
     }
 }
 
+/// A [`Refusing`] menu of 3 container slots, the refusing handler and 5 shared slots.
+fn open_refusing(
+    player: &Arc<Player>,
+    refused_first: bool,
+    clears: bool,
+) -> (Menu, Arc<Refusing>, Arc<Recording>) {
+    let log: Log = Arc::default();
+    let mut tank = Recording::new(ItemStacksResourceHandler::new(1, 64), &log);
+    tank.refuse_insert = true;
+    let tank = Arc::new(tank);
+    let shared: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(5));
+    let mut definition = MenuDefinition::new(WindowType::Generic9x1, title()).with_container(3);
+    for index in 0..3 {
+        definition = definition.slot(SlotDefinition::new(SlotSource::MenuContainer, index));
+    }
+    definition = definition.slot(SlotDefinition::new(SlotSource::Handler(tank.clone()), 0));
+    for index in 0..5 {
+        definition = definition.slot(SlotDefinition::new(
+            SlotSource::Container(shared.clone()),
+            index,
+        ));
+    }
+    let logic = Arc::new(Refusing {
+        log: Arc::default(),
+        armed: AtomicBool::new(false),
+        refused_first,
+        clears,
+    });
+    let menu = open_menu(player, definition.player_inventory(), logic.clone()).unwrap();
+    (menu, logic, tank)
+}
+
+/// 5 nether stars and 3 coal in the container, 2 gold ingots on the cursor.
+fn fill_refusing(menu: &Menu) {
+    menu.with(|menu| {
+        menu.set_item(0, stack(5, &Item::NETHER_STAR));
+        menu.set_item(1, stack(3, &Item::COAL));
+        menu.set_carried(stack(2, &Item::GOLD_INGOT));
+    });
+}
+
+/// The counts of the stacks of [`fill_refusing`] that the player holds.
+fn filled_in(player: &Arc<Player>) -> [u32; 3] {
+    [&Item::NETHER_STAR, &Item::COAL, &Item::GOLD_INGOT].map(|item| player_count(player, item))
+}
+
+/// A close from a callback of another menu is no part of that action: a refusal of the action
+/// keeps what the close gives, and each stack goes back once.
+#[test]
+fn a_close_inside_the_action_of_another_menu_gives_the_stacks_once() {
+    let _serial = support::serial();
+    for (actor_name, closer_name, refused_before, refused_after) in [
+        ("NestActorA", "NestCloserA", false, false),
+        ("NestActorB", "NestCloserB", true, false),
+        ("NestActorC", "NestCloserC", false, true),
+    ] {
+        let actor = support::player(actor_name);
+        let closer = support::player(closer_name);
+        let (actor_menu, _, tank) = open_refusing(&actor, false, false);
+        let (closer_menu, closer_logic, _) = open_refusing(&closer, false, true);
+        fill_refusing(&closer_menu);
+
+        let other = closer.clone();
+        finish_within(&actor, move |_| {
+            actor_menu.with(|menu| {
+                if refused_before {
+                    menu.set_item(TANK, stack(1, &Item::DIAMOND));
+                }
+                other.close_handled_screen();
+                if refused_after {
+                    menu.set_item(TANK, stack(1, &Item::DIAMOND));
+                }
+            });
+        });
+        finish_within(&closer, |player| player.close_handled_screen());
+
+        assert_eq!(filled_in(&closer), [5, 3, 2], "{closer_name}");
+        let left = closer_menu.with(|menu| [0, 1].map(|slot| menu.get_item(slot).item_count));
+        assert_eq!(left, [0, 0], "{closer_name}");
+        assert_eq!(tank.get_amount_as_long(0), 0, "{closer_name}");
+        assert_eq!(
+            entries(&closer_logic.log),
+            ["changed", "removed", "changed"],
+            "{closer_name}"
+        );
+    }
+}
+
 /// The rollback of a refused close leaves nothing behind in the closed menu: the slots that
 /// `clear_container` emptied go back to the player once, with the cursor. A preview that the mod
 /// removed before the call stays, and a menu that never calls it keeps its stacks.
@@ -1414,29 +1502,7 @@ fn a_refused_close_returns_the_cleared_stacks_once() {
         ("RefusedKeeper", true, false, false),
     ] {
         let player = support::player(name);
-        let log: Log = Arc::default();
-        let mut tank = Recording::new(ItemStacksResourceHandler::new(1, 64), &log);
-        tank.refuse_insert = true;
-        let tank = Arc::new(tank);
-        let shared: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(5));
-        let mut definition = MenuDefinition::new(WindowType::Generic9x1, title()).with_container(3);
-        for index in 0..3 {
-            definition = definition.slot(SlotDefinition::new(SlotSource::MenuContainer, index));
-        }
-        definition = definition.slot(SlotDefinition::new(SlotSource::Handler(tank.clone()), 0));
-        for index in 0..5 {
-            definition = definition.slot(SlotDefinition::new(
-                SlotSource::Container(shared.clone()),
-                index,
-            ));
-        }
-        let logic = Arc::new(Refusing {
-            log: Arc::default(),
-            armed: AtomicBool::new(false),
-            refused_first,
-            clears,
-        });
-        let menu = open_menu(&player, definition.player_inventory(), logic.clone()).unwrap();
+        let (menu, logic, tank) = open_refusing(&player, refused_first, clears);
         menu.with(|menu| {
             menu.set_item(0, stack(5, &Item::NETHER_STAR));
             menu.set_item(1, stack(3, &Item::COAL));
