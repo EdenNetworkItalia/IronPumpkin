@@ -216,3 +216,7 @@ workspace = true
 [[bench]]
 name = "recipe_matching"
 harness = false
+
+[[bench]]
+name = "has_tag"
+harness = false
