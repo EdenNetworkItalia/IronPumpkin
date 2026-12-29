@@ -1,3 +1,4 @@
+use pumpkin_data::item_stack::ItemStack;
 use std::borrow::Cow;
 use std::sync::{
     Arc, Mutex,
@@ -52,6 +53,9 @@ pub struct SignText {
     pub messages: Arc<Mutex<[Box<str>; 4]>>,
     pub filtered_messages: Arc<Mutex<[Box<str>; 4]>>,
     kept: Arc<Mutex<KeptMessages>>,
+    /// The saved side, when it does not read. It is saved unchanged until a player changes the
+    /// text.
+    raw: Arc<Mutex<Option<NbtTag>>>,
 }
 
 /// A saved line that the server cannot hold as JSON: malformed, nested deeper than the text
@@ -75,6 +79,7 @@ impl Clone for SignText {
             messages: self.messages.clone(),
             filtered_messages: self.filtered_messages.clone(),
             kept: self.kept.clone(),
+            raw: self.raw.clone(),
         }
     }
 }
@@ -87,6 +92,7 @@ impl Default for SignText {
             messages: Arc::new(Mutex::new(Self::empty_messages())),
             filtered_messages: Arc::new(Mutex::new(Self::empty_messages())),
             kept: Arc::default(),
+            raw: Arc::default(),
         }
     }
 }
@@ -236,6 +242,9 @@ impl SignText {
 #[allow(clippy::fallible_impl_from)]
 impl From<SignText> for NbtTag {
     fn from(value: SignText) -> Self {
+        if let Some(raw) = value.raw_side() {
+            return raw;
+        }
         let kept = value
             .kept
             .lock()
@@ -260,8 +269,20 @@ impl SignText {
         let kept_messages = take_unreadable_lines(&mut text, "messages");
         let kept_filtered = take_unreadable_lines(&mut text, "filtered_messages");
         let Some(data) = SignTextFrontImpl::read_data(&text) else {
-            return Self::default();
+            return Self {
+                raw: Arc::new(Mutex::new(Some(tag.clone()))),
+                ..Self::default()
+            };
         };
+        // Vanilla leaves out such a list and shows the messages.
+        let is_malformed = tag
+            .extract_compound()
+            .and_then(|nbt| nbt.get("filtered_messages"))
+            .is_some_and(|lines| {
+                lines
+                    .extract_list()
+                    .is_none_or(|lines| lines.len() != Self::LINES)
+            });
         let owned = |line: Cow<'static, str>| line.into_owned().into_boxed_str();
         let mut messages = data.messages.map(owned);
         // Only older Pumpkin signs with operator features stored raw JSON as string tags.
@@ -301,6 +322,7 @@ impl SignText {
         };
         Self {
             kept: Arc::new(Mutex::new([kept_messages, kept_filtered])),
+            raw: Arc::new(Mutex::new(is_malformed.then(|| tag.clone()))),
             ..Self::new(messages, filtered, data.color, data.has_glowing_text)
         }
     }
@@ -328,6 +350,7 @@ impl SignText {
             messages: Arc::new(Mutex::new(messages)),
             filtered_messages: Arc::new(Mutex::new(filtered)),
             kept: Arc::default(),
+            raw: Arc::default(),
         }
     }
 
@@ -342,8 +365,13 @@ impl SignText {
     }
 
     pub fn set_has_glowing_text(&self, has_glowing_text: bool) {
-        self.has_glowing_text
-            .store(has_glowing_text, Ordering::Relaxed);
+        if self
+            .has_glowing_text
+            .swap(has_glowing_text, Ordering::Relaxed)
+            != has_glowing_text
+        {
+            self.change_side();
+        }
     }
 
     #[must_use]
@@ -357,7 +385,24 @@ impl SignText {
     }
 
     pub fn set_color(&self, color: DyeColor) {
-        self.color.store(color.id() as i8, Ordering::Relaxed);
+        if self.color.swap(color.id() as i8, Ordering::Relaxed) != color.id() as i8 {
+            self.change_side();
+        }
+    }
+
+    /// Drops the saved side: the text changes.
+    fn change_side(&self) {
+        *self
+            .raw
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn raw_side(&self) -> Option<NbtTag> {
+        self.raw
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
@@ -378,6 +423,7 @@ impl SignText {
             return;
         }
         let filtered = filtered_message.unwrap_or_else(|| message.clone());
+        self.change_side();
         self.messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = message;
@@ -402,13 +448,16 @@ impl SignText {
             .is_some()
     }
 
-    fn has_kept_line(&self) -> bool {
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .flatten()
-            .any(Option::is_some)
+    /// Whether the text holds saved data that no item component holds.
+    fn keeps_saved_data(&self) -> bool {
+        self.raw_side().is_some()
+            || self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .flatten()
+                .any(Option::is_some)
     }
 
     /// [`Self::set_message`] for a line of an item. An empty line there does not replace a kept
@@ -443,6 +492,13 @@ impl SignText {
         }
     }
 
+    /// Whether `stack` holds no text for the side `id` of a sign that keeps the saved side.
+    fn is_without_text(&self, stack: &ItemStack, id: DataComponent) -> bool {
+        self.raw_side().is_some()
+            && stack.saved_component(id).is_none()
+            && !stack.patch.iter().any(|(entry, _)| *entry == id)
+    }
+
     /// Takes the text that an item holds for one side. `saved` is its saved form, when it did not
     /// load in full.
     fn apply_item_text(
@@ -457,6 +513,10 @@ impl SignText {
         self.set_has_glowing_text(has_glowing_text);
         if let Some(saved) = saved {
             let loaded = Self::from_nbt_tag(&saved, false);
+            *self
+                .raw
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.raw_side();
             for (side, other) in [
                 (&self.messages, loaded.get_messages(false)),
                 (&self.filtered_messages, loaded.get_messages(true)),
@@ -484,6 +544,7 @@ impl SignText {
 
     /// Replaces the raw lines and drops the saved tags kept for them.
     pub fn replace_messages(&self, messages: [Box<str>; 4]) {
+        self.change_side();
         *self
             .messages
             .lock()
@@ -546,6 +607,16 @@ impl SignText {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let old = if filter { &*filtered } else { &*raw };
+        // An editor that closes sends the lines that it shows. That is no change.
+        if self.raw_side().is_some()
+            && old
+                .iter()
+                .zip(messages)
+                .all(|(old, new)| display_line(old).get_text() == **new)
+        {
+            return;
+        }
+        self.change_side();
         // The server currently uses a pass-through text filter.
         *raw = std::array::from_fn(|i| literal_message(&messages[i], &old[i]));
         filtered.clone_from(&raw);
@@ -668,23 +739,27 @@ pub(crate) fn apply_sign_item_components(
     let front = stack
         .get_data_component::<SignTextFrontImpl>()
         .unwrap_or(&SignTextFrontImpl::DEFAULT);
-    front_text.apply_item_text(
-        stack.saved_component(DataComponent::SignTextFront),
-        &front.messages,
-        front.filtered_messages.as_ref(),
-        front.color,
-        front.has_glowing_text,
-    );
+    if !front_text.is_without_text(stack, DataComponent::SignTextFront) {
+        front_text.apply_item_text(
+            stack.saved_component(DataComponent::SignTextFront),
+            &front.messages,
+            front.filtered_messages.as_ref(),
+            front.color,
+            front.has_glowing_text,
+        );
+    }
     let back = stack
         .get_data_component::<SignTextBackImpl>()
         .unwrap_or(&SignTextBackImpl::DEFAULT);
-    back_text.apply_item_text(
-        stack.saved_component(DataComponent::SignTextBack),
-        &back.messages,
-        back.filtered_messages.as_ref(),
-        back.color,
-        back.has_glowing_text,
-    );
+    if !back_text.is_without_text(stack, DataComponent::SignTextBack) {
+        back_text.apply_item_text(
+            stack.saved_component(DataComponent::SignTextBack),
+            &back.messages,
+            back.filtered_messages.as_ref(),
+            back.color,
+            back.has_glowing_text,
+        );
+    }
     is_waxed.store(
         stack.get_data_component::<WaxedImpl>().is_some(),
         Ordering::Relaxed,
@@ -711,21 +786,25 @@ pub(crate) fn collect_sign_item_components(
 
     let front_msgs = front_text.get_messages(false);
     let front_filtered = front_text.get_messages(true);
-    stack.set_data_component(SignTextFrontImpl {
-        filtered_messages: (front_filtered != front_msgs).then(|| to_cow_lines(front_filtered)),
-        messages: to_cow_lines(front_msgs),
-        color: front_text.get_color(),
-        has_glowing_text: front_text.has_glowing_text(),
-    });
+    if front_text.raw_side().is_none() {
+        stack.set_data_component(SignTextFrontImpl {
+            filtered_messages: (front_filtered != front_msgs).then(|| to_cow_lines(front_filtered)),
+            messages: to_cow_lines(front_msgs),
+            color: front_text.get_color(),
+            has_glowing_text: front_text.has_glowing_text(),
+        });
+    }
 
     let back_msgs = back_text.get_messages(false);
     let back_filtered = back_text.get_messages(true);
-    stack.set_data_component(SignTextBackImpl {
-        filtered_messages: (back_filtered != back_msgs).then(|| to_cow_lines(back_filtered)),
-        messages: to_cow_lines(back_msgs),
-        color: back_text.get_color(),
-        has_glowing_text: back_text.has_glowing_text(),
-    });
+    if back_text.raw_side().is_none() {
+        stack.set_data_component(SignTextBackImpl {
+            filtered_messages: (back_filtered != back_msgs).then(|| to_cow_lines(back_filtered)),
+            messages: to_cow_lines(back_msgs),
+            color: back_text.get_color(),
+            has_glowing_text: back_text.has_glowing_text(),
+        });
+    }
 
     if is_waxed.load(Ordering::Relaxed) {
         stack.set_data_component(WaxedImpl);
@@ -912,7 +991,7 @@ impl<'a> SignEntityRef<'a> {
             ("front_text", self.front_text()),
             ("back_text", self.back_text()),
         ] {
-            if !text.has_kept_line() {
+            if !text.keeps_saved_data() {
                 nbt.child_tags.remove(key);
             }
         }

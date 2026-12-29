@@ -319,3 +319,74 @@ fn a_sign_line_with_a_bad_style_goes_to_no_client() {
     let placed = place_sign(&sign, &item);
     assert_eq!(saved_line(&placed, "front_text", 0), bad);
 }
+
+/// Vanilla `SignText.CODEC` reads no such side. The save keeps it until a player changes it.
+#[test]
+fn a_sign_side_with_an_unknown_color_keeps_its_lines() {
+    let position = BlockPos::new(1, 64, 2);
+    for side in [
+        r#"{messages:["a","b","c","d"],color:"gone:pink",has_glowing_text:0b}"#,
+        r#"{messages:["a","b","c"],color:"black",has_glowing_text:0b}"#,
+        r#"{messages:["a","b","c","d"],filtered_messages:["e"],color:"black",has_glowing_text:0b}"#,
+    ] {
+        let side = pumpkin_nbt::snbt::parse_snbt(side).unwrap();
+        let mut nbt = NbtCompound::new();
+        nbt.put("front_text", side.clone());
+        let sign = SignBlockEntity::from_nbt(&nbt, position);
+        let saved_side = |saved: &NbtCompound| saved.get("front_text").cloned();
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_side(&saved), Some(side.clone()));
+
+        let sent = sign.chunk_data_nbt().unwrap();
+        let sent = sent.get_compound("front_text").unwrap();
+        assert_eq!(sent.get_list("messages").unwrap().len(), 4);
+        assert_ne!(sent.get_string("color"), Some("gone:pink"));
+
+        let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+        sign.collect_item_components(&mut item);
+        assert_eq!(saved_side(&place_sign(&sign, &item)), Some(side.clone()));
+
+        // A closed editor sends the lines that it shows.
+        let shown = std::array::from_fn(|line| {
+            plain_text(&sign.front_text.get_message(line, false)).into_boxed_str()
+        });
+        let shown = shown.map(|line: Box<str>| {
+            if line.starts_with('<') {
+                "".into()
+            } else {
+                line
+            }
+        });
+        sign.front_text.set_client_messages(&shown);
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_side(&saved), Some(side));
+
+        sign.front_text
+            .set_client_messages(&["new".into(), "".into(), "".into(), "".into()]);
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        let line = saved_line(&saved, "front_text", 0);
+        assert_eq!(TextComponent::from_nbt(&line).get_text(), "new");
+    }
+}
+
+/// An item of a vanilla world holds the side in its component.
+#[test]
+fn a_sign_side_that_does_not_read_goes_from_the_item_to_the_sign() {
+    let side = r#"{messages:["a","b","c","d"],color:"gone:pink",has_glowing_text:0b}"#;
+    let side = pumpkin_nbt::snbt::parse_snbt(side).unwrap();
+    let mut components = NbtCompound::new();
+    components.put("minecraft:sign_text_front", side.clone());
+    let mut record = NbtCompound::new();
+    record.put_string("id", "minecraft:oak_sign".to_string());
+    record.put_int("count", 1);
+    record.put_compound("components", components);
+    let item = ItemStack::read_item_stack(&record).unwrap();
+    let sign = SignBlockEntity::from_nbt(&NbtCompound::new(), BlockPos::new(1, 64, 2));
+    sign.apply_item_components(&item);
+    let mut saved = NbtCompound::new();
+    sign.write_nbt(&mut saved);
+    assert_eq!(saved.get("front_text"), Some(&side));
+}
