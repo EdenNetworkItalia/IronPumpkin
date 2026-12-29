@@ -15,6 +15,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CMapItemData, CSetEntityMetadata, MapPatch, Metadata};
@@ -449,6 +450,11 @@ impl EntityBase for ItemFrameEntity {
         nbt.put_float("ItemDropChance", self.item_drop_chance.load());
         nbt.put_byte("ItemRotation", self.rotation.load(Ordering::Relaxed) as i8);
         nbt.put_byte("Facing", self.facing.load(Ordering::Relaxed) as i8);
+        let block = super::hanging_block(self.entity.pos.load(), self.get_facing(), 1, 1).0;
+        nbt.put(
+            "block_pos",
+            NbtTag::IntArray(vec![block.x, block.y, block.z]),
+        );
         nbt.put_bool("Invisible", self.invisible.load(Ordering::Relaxed));
         nbt.put_bool("Fixed", self.fixed.load(Ordering::Relaxed));
     }
@@ -639,5 +645,41 @@ impl EntityBase for ItemFrameEntity {
 
     fn cast_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestServer;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+
+    /// Vanilla `BlockAttachedEntity` saves `block_pos`, the block the frame hangs in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_pos_survives_a_load_and_a_save() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let block = BlockPos::new(3, 64, -8);
+
+        for facing in BlockDirection::all() {
+            let position = crate::entity::decoration::hanging_position(block, facing, 1, 1);
+            let frame = ItemFrameEntity::new(Entity::new(
+                world.clone(),
+                position,
+                &EntityType::ITEM_FRAME,
+            ));
+            let mut loaded = NbtCompound::new();
+            loaded.put_byte("Facing", facing.to_index() as i8);
+            loaded.put("block_pos", NbtTag::IntArray(vec![3, 64, -8]));
+            frame.read_custom_nbt(&loaded);
+            let mut saved = NbtCompound::new();
+            frame.write_custom_nbt(&mut saved);
+            assert_eq!(
+                saved.get("block_pos"),
+                Some(&NbtTag::IntArray(vec![3, 64, -8])),
+                "{facing:?}"
+            );
+        }
     }
 }
