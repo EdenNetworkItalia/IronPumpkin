@@ -1,5 +1,5 @@
 use pumpkin_data::{
-    Block, BlockId, BlockState, Property,
+    Block, BlockId, BlockState, BlockStateId, Property,
     processor_list::{
         StaticAxis, StaticBlockEntityModifier, StaticHeightmapType, StaticPosRuleTest,
         StaticProcessor, StaticProcessorList, StaticRottableBlocks, StaticRuleTest,
@@ -153,6 +153,12 @@ pub enum RuleTest {
     AlwaysTrue,
     BlockMatch(BlockId),
     BlockStateMatch(BlockStateMatch),
+    /// The whole state of a mod block, which [`BlockStateMatch`] cannot hold.
+    StateMatch(BlockStateId),
+    RandomStateMatch {
+        state: BlockStateId,
+        probability: f32,
+    },
     RandomBlockMatch {
         block: BlockId,
         probability: f32,
@@ -201,6 +207,11 @@ impl RuleTest {
             Self::AlwaysTrue => true,
             Self::BlockMatch(block_id) => state.id.to_block_id() == *block_id,
             Self::BlockStateMatch(matcher) => matcher.matches(state),
+            Self::StateMatch(id) => state.id == *id,
+            Self::RandomStateMatch {
+                state: id,
+                probability,
+            } => state.id == *id && rng.next_f32() < *probability,
             Self::RandomBlockMatch { block, probability } => {
                 state.id.to_block_id() == *block && rng.next_f32() < *probability
             }
@@ -842,6 +853,15 @@ fn resolve_output_state(raw: &RawOutputState) -> Option<&'static BlockState> {
     }
 }
 
+/// The state that `raw` names, when `block` is a mod block: vanilla `BlockStateMatchTest` compares
+/// the whole state. A vanilla block keeps the match by the named properties.
+fn mod_state(block: &Block, raw: &RawOutputState) -> Option<BlockStateId> {
+    if block.id.as_u16() < BlockId::COUNT {
+        return None;
+    }
+    resolve_output_state(raw).map(|state| state.id)
+}
+
 fn json_to_nbt(value: serde_json::Value) -> NbtTag {
     match value {
         serde_json::Value::Null => NbtTag::Byte(0),
@@ -882,6 +902,9 @@ fn convert_raw_rule_test(raw: RawRuleTest) -> Option<RuleTest> {
                     .unwrap_or(&raw_state.name);
                 let block_obj =
                     Block::from_name(name).or_else(|| Block::from_registry_key(name))?;
+                if let Some(state) = mod_state(block_obj, &raw_state) {
+                    return Some(RuleTest::StateMatch(state));
+                }
                 Some(RuleTest::BlockStateMatch(BlockStateMatch {
                     block_id: block_obj.id,
                     properties: raw_state
@@ -920,6 +943,9 @@ fn convert_raw_rule_test(raw: RawRuleTest) -> Option<RuleTest> {
                     .unwrap_or(&raw_state.name);
                 let block_obj =
                     Block::from_name(name).or_else(|| Block::from_registry_key(name))?;
+                if let Some(state) = mod_state(block_obj, &raw_state) {
+                    return Some(RuleTest::RandomStateMatch { state, probability });
+                }
                 Some(RuleTest::RandomBlockStateMatch {
                     match_state: BlockStateMatch {
                         block_id: block_obj.id,

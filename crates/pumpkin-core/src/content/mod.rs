@@ -32,8 +32,11 @@ use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId, BlockStateId, dynamic_types};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_world::block::state_nbt::unregistered_block_name;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+
+use crate::entity::{decoration::display, falling, unread::warn_kept};
 
 /// The manifest format this build reads and writes.
 const FORMAT: u32 = 1;
@@ -564,36 +567,61 @@ fn write_manifest(path: &Path, manifest: &Manifest) -> Result<(), ContentError> 
 
 /// Whether this server cannot spawn a saved entity record.
 ///
-/// Its type is a placeholder, is not registered, or is absent. Such a record stays in its chunk's
-/// saved data and is written back unchanged, so the entity works again when its mod returns.
+/// Its type is a placeholder, is not registered, or is absent, or it is nothing but a block whose
+/// mod is absent. Such a record stays in its chunk's saved data and is written back unchanged, so
+/// the entity works again when its mod returns.
 #[must_use]
 pub fn is_inactive_record(record: &NbtCompound) -> bool {
     record
         .get_string("id")
         .and_then(EntityType::from_name)
-        .is_none_or(EntityType::is_placeholder)
+        .is_none_or(|entity_type| {
+            entity_type.is_placeholder() || absent_block(entity_type, record).is_some()
+        })
+}
+
+/// The block of a falling block or a block display, when that block is not registered. Without its
+/// state such an entity is another one: sand, or air.
+fn absent_block<'a>(entity_type: &EntityType, record: &'a NbtCompound) -> Option<&'a str> {
+    let key = if entity_type.id == EntityType::FALLING_BLOCK.id {
+        falling::BLOCK_STATE
+    } else if entity_type.id == EntityType::BLOCK_DISPLAY.id {
+        display::BLOCK_STATE
+    } else {
+        return None;
+    };
+    unregistered_block_name(record.get(key)?)
 }
 
 /// The unregistered entity types that [`warn_unregistered_type`] has reported.
 static REPORTED_TYPES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Warns once per entity type. The start reports the placeholder types.
+/// Warns once per entity type, or once per absent block of a known type. The start reports the
+/// placeholder types.
 pub(crate) fn warn_unregistered_type(record: &NbtCompound) {
     let id = record.get_string("id").unwrap_or_default();
-    if EntityType::from_name(id).is_some()
-        || !REPORTED_TYPES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.to_owned())
+    let position = || -> Vec<f64> {
+        record
+            .get_list("Pos")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(NbtTag::as_numeric_double)
+            .collect()
+    };
+    if let Some(entity_type) = EntityType::from_name(id) {
+        if let Some(block) = absent_block(entity_type, record) {
+            warn_kept("block", block, format!("the {id} at {:?}", position()));
+        }
+        return;
+    }
+    if !REPORTED_TYPES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(id.to_owned())
     {
         return;
     }
-    let position: Vec<f64> = record
-        .get_list("Pos")
-        .unwrap_or_default()
-        .iter()
-        .filter_map(NbtTag::as_numeric_double)
-        .collect();
+    let position = position();
     warn!(
         "[ironpumpkin] entity type \"{id}\" is not registered: the entity at {position:?} stays in the save, inactive. Other entities of this type are not logged"
     );

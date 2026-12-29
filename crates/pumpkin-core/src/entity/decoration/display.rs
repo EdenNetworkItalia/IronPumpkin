@@ -19,7 +19,7 @@ use crate::{
     server::Server,
 };
 
-const BLOCK_STATE: &str = "block_state";
+pub(crate) const BLOCK_STATE: &str = "block_state";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Vector3fSerializer(pub f32, pub f32, pub f32);
