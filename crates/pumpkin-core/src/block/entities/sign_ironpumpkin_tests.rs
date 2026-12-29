@@ -251,3 +251,33 @@ async fn a_picked_sign_keeps_an_unreadable_line() -> Result<(), Box<dyn std::err
     }
     Ok(())
 }
+
+/// A client does not decode a line that the server keeps, and then it drops the whole side.
+#[test]
+fn a_client_gets_an_empty_line_for_a_kept_line() {
+    let position = BlockPos::new(1, 64, 2);
+    let unread = NbtTag::Compound(
+        pumpkin_nbt::snbt::parse_snbt("{zzz:1}")
+            .unwrap()
+            .extract_compound()
+            .unwrap()
+            .clone(),
+    );
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, unread.clone()));
+    let signs: [Arc<dyn BlockEntity>; 2] = [
+        Arc::new(SignBlockEntity::from_nbt(&nbt, position)),
+        Arc::new(HangingSignBlockEntity::from_nbt(&nbt, position)),
+    ];
+    for sign in signs {
+        let sent = sign.chunk_data_nbt().unwrap();
+        let line = saved_line(&sent, "front_text", 0);
+        assert_eq!(
+            TextComponent::try_from_nbt(&line),
+            Some(TextComponent::empty())
+        );
+        let mut saved = NbtCompound::new();
+        sign.write_nbt(&mut saved);
+        assert_eq!(saved_line(&saved, "front_text", 0), unread);
+    }
+}

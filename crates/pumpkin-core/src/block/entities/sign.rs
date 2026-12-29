@@ -191,29 +191,42 @@ pub(crate) fn display_line(message: &str) -> TextComponent {
     TextComponent::from_nbt(&tag)
 }
 
-#[allow(clippy::fallible_impl_from)]
-impl From<SignText> for NbtTag {
-    fn from(value: SignText) -> Self {
+impl SignText {
+    /// The compound of the text, with `kept` for the tags that the server does not read.
+    fn compound(&self, kept: &KeptMessages) -> NbtTag {
         let mut nbt = NbtCompound::new();
         nbt.put_bool(
             "has_glowing_text",
-            value.has_glowing_text.load(Ordering::Relaxed),
+            self.has_glowing_text.load(Ordering::Relaxed),
         );
-        nbt.put_string("color", value.get_color().name().to_string());
+        nbt.put_string("color", self.get_color().name().to_string());
 
-        let [kept_messages, kept_filtered] = value
-            .kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let messages = saved_lines(&value.get_messages(false), &kept_messages);
-        let filtered_messages = saved_lines(&value.get_messages(true), &kept_filtered);
+        let [kept_messages, kept_filtered] = kept;
+        let messages = saved_lines(&self.get_messages(false), kept_messages);
+        let filtered_messages = saved_lines(&self.get_messages(true), kept_filtered);
         if filtered_messages != messages {
             nbt.put_list("filtered_messages", filtered_messages);
         }
         nbt.put_list("messages", messages);
 
-        Self::Compound(nbt)
+        NbtTag::Compound(nbt)
+    }
+
+    /// The text as a client gets it: a kept line has the text that the server shows.
+    pub(crate) fn client_tag(&self) -> NbtTag {
+        self.compound(&KeptMessages::default())
+    }
+}
+
+#[allow(clippy::fallible_impl_from)]
+impl From<SignText> for NbtTag {
+    fn from(value: SignText) -> Self {
+        let kept = value
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        value.compound(&kept)
     }
 }
 
@@ -577,8 +590,8 @@ impl BlockEntity for SignBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put("front_text", self.front_text.clone());
-        nbt.put("back_text", self.back_text.clone());
+        nbt.put("front_text", self.front_text.client_tag());
+        nbt.put("back_text", self.back_text.client_tag());
         nbt.put_bool("is_waxed", self.is_waxed.load(Ordering::Relaxed));
         write_allow_op_features(&mut nbt, &self.allow_op_features);
         Some(nbt)
