@@ -8,7 +8,7 @@
 use std::io::Cursor;
 use std::sync::Once;
 
-use pumpkin_data::data_component_impl::IDSetContent;
+use pumpkin_data::data_component_impl::{BundleContentsImpl, IDSetContent};
 use pumpkin_data::dynamic::{self, ContentIds, ContentKind, ItemDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -19,6 +19,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::hover::HoverEvent;
 
 const RUBY: &str = "test:ruby";
+const BOX: &str = "test:box";
 /// Listed in the world's content manifest, but no mod registers it.
 const GHOST: &str = "test:ghost";
 
@@ -32,6 +33,13 @@ fn ruby() -> &'static Item {
             tags: Vec::new(),
         })
         .expect("register test item");
+        dynamic::register_item(ItemDefinition {
+            name: BOX.to_string(),
+            display: &Item::SHULKER_BOX,
+            block: None,
+            tags: Vec::new(),
+        })
+        .expect("register test box");
         dynamic::register_placeholder_item(ItemDefinition {
             name: GHOST.to_string(),
             display: &Item::EMERALD,
@@ -195,4 +203,14 @@ fn placeholder_stack_is_displayed_as_its_display_item_in_both_modes() {
     for ids in [ContentIds::Display, ContentIds::Real] {
         assert!(placeholder.is_displayed_as(&ItemStack::new(3, &Item::EMERALD), ids));
     }
+}
+
+#[test]
+fn a_mod_shulker_box_does_not_fit_in_a_bundle() {
+    let ruby = ruby();
+    let shulker_box = Item::from_registry_key(BOX).expect("custom item resolves after the freeze");
+    let fits = |item| BundleContentsImpl::can_item_be_in_bundle(&ItemStack::new(1, item));
+    assert!(fits(ruby));
+    assert!(!fits(&Item::SHULKER_BOX));
+    assert!(!fits(shulker_box));
 }

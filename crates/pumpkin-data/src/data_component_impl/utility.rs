@@ -789,9 +789,10 @@ impl BundleContentsImpl {
     pub fn can_item_be_in_bundle(stack: &crate::item_stack::ItemStack) -> bool {
         // Vanilla `Item.canFitInsideContainerItems` goes by the block's class, not by the tag.
         !stack.is_empty()
-            && !crate::tag::Item::MINECRAFT_SHULKER_BOXES
-                .built_in_ids()
-                .contains(&stack.item.id)
+            && !crate::tag::Taggable::has_built_in_tag(
+                stack.item,
+                &crate::tag::Item::MINECRAFT_SHULKER_BOXES,
+            )
     }
 
     fn single_item_weight(stack: &crate::item_stack::ItemStack) -> Option<WeightFraction> {
