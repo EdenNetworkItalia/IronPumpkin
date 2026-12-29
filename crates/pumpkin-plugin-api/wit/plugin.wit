@@ -3220,11 +3220,14 @@ interface block-entity {
         /// Returns the generic inventory handle for this container.
         get-inventory: func() -> inventory;
         get-size: func() -> u32;
+        /// A packed container rolls its loot table here, and no Wasm handler gets that roll.
         is-empty: func() -> bool;
+        /// A packed container rolls its loot table here, and no Wasm handler gets that roll.
         get-stack: func(slot: u32) -> option<item-stack>;
         /// Sets the stack in `slot` at once. The `generic-game-event` of a jukebox and the start or
         /// stop of its song follow after the guest call returns, in call order with
-        /// `start-playing` and `stop-playing`.
+        /// `start-playing` and `stop-playing`. A packed container rolls its loot table first, and no
+        /// Wasm handler gets that roll.
         set-stack: async func(slot: u32, stack: option<item-stack>);
         /// Removes the stack in `slot` and returns it, in one step: no hopper and no player takes
         /// an item of it too. Outside an event handler or a command, take an item with this
@@ -9937,7 +9940,9 @@ interface inventory {
     resource inventory {
         /// Returns the number of slots in this inventory.
         get-size: func() -> u32;
-        /// Returns true if all slots in this inventory are empty.
+        /// Returns true if all slots in this inventory are empty. A packed container rolls its loot
+        /// table here and in each function that reads or changes its slots, and no Wasm handler gets
+        /// that roll.
         is-empty: func() -> bool;
         /// Returns the item in the specified slot index, or none if empty.
         get-item: func(slot: u32) -> option<item-stack>;

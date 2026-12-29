@@ -328,8 +328,8 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
-    ScreenHandlerListener, SharedScreenHandler, offer_or_drop_stack,
+    ClickType, InventoryPlayer, MenuScope, ScreenHandler, ScreenHandlerBehaviour,
+    ScreenHandlerFactory, ScreenHandlerListener, SharedScreenHandler, offer_or_drop_stack,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
@@ -2475,12 +2475,53 @@ impl Player {
             .map_or(0, |w| w.item_damage_per_attack as i32)
     }
 
+    /// Rolls the pending loot of the containers that `menu` shows, with the menu unlocked. No roll
+    /// starts under its lock, so this comes before a menu is synced or clicked.
+    pub(crate) fn unpack_menu_loot(menu: &SharedScreenHandler) {
+        let inventories = {
+            let Ok(menu) = menu.try_lock() else {
+                return;
+            };
+            if menu.as_any().is::<PlayerScreenHandler>() {
+                return;
+            }
+            let mut inventories: Vec<Arc<dyn Inventory>> = Vec::new();
+            for slot in &menu.get_behaviour().slots {
+                let inventory = slot.get_inventory();
+                if !inventories
+                    .iter()
+                    .any(|other| std::ptr::addr_eq(Arc::as_ptr(other), Arc::as_ptr(&inventory)))
+                {
+                    inventories.push(inventory);
+                }
+            }
+            inventories
+        };
+        for inventory in inventories {
+            // The first read rolls a pending table. The halves of a double chest roll apart.
+            if let Some(last) = inventory.size().checked_sub(1) {
+                inventory.get_stack(0);
+                inventory.get_stack(last);
+            }
+        }
+    }
+
+    fn unpack_current_menu_loot(&self) {
+        // The roll runs a plugin event: the guard of this match ends with it.
+        let current = match self.current_screen_handler.try_lock() {
+            Ok(current) => current.clone(),
+            Err(_) => return,
+        };
+        Self::unpack_menu_loot(&current);
+    }
+
     /// Pushes current inventory contents to the client via `CONTAINER_SET_SLOT`.
     ///
     /// `minecraft:set_player_inventory` is missing on 1.21.0/1.21.1 and is not
     /// applied to the local hotbar on later 1.21.x clients. Screen-handler slot
     /// updates are the vanilla path and (should) work on every supported version.
     pub fn sync_inventory_to_client(&self) {
+        self.unpack_current_menu_loot();
         if let Ok(mut handler) = self.player_screen_handler.try_lock() {
             handler.send_content_updates();
         }
@@ -4129,6 +4170,10 @@ impl Player {
             let is_invalid = current_screen_handler
                 .try_lock()
                 .is_ok_and(|screen_handler| !screen_handler.can_use(self));
+
+            if !is_invalid {
+                Self::unpack_menu_loot(&current_screen_handler);
+            }
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
@@ -8889,6 +8934,7 @@ impl Player {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _menu = MenuScope::enter();
             let wt = handler.window_type();
             let viewer = handler
                 .as_any_mut()
@@ -9036,19 +9082,46 @@ impl Player {
             .is::<PlayerScreenHandler>()
     }
 
-    /// Vanilla `RandomizableContainerBlockEntity.createMenu`: `canOpen`, then the unpack.
-    /// Returns `false` when a spectator gets no menu of a packed container.
-    fn unpack_for_menu(&self, block_pos: Option<BlockPos>) -> bool {
-        let Some(be) = block_pos
-            .and_then(|pos| self.world().get_block_entity(&pos))
-            .filter(|be| be.has_loot_table())
-        else {
+    /// Vanilla `createMenu` of a container: `canOpen` of each block entity of the menu (a double
+    /// chest has two), then the unpack of each. Returns `false` when the player gets no menu.
+    fn unlock_for_menu(&self, block_pos: Option<BlockPos>, display_name: &TextComponent) -> bool {
+        let Some(pos) = block_pos else {
             return true;
         };
+        let world = self.world();
+        let other = crate::block::blocks::chests::other_half_at(&world, &pos);
+        let entities: Vec<_> = std::iter::once(pos)
+            .chain(other)
+            .filter_map(|pos| world.get_block_entity(&pos))
+            .collect();
+        // `canOpen`: a lock never stops a spectator, a packed loot table does.
         if self.gamemode.load() == GameMode::Spectator {
+            return !entities.iter().any(|entity| entity.has_loot_table());
+        }
+        let held = self.inventory.held_item();
+        if entities
+            .iter()
+            .filter_map(|entity| entity.get_lock())
+            .any(|lock| !lock.unlocks_with(&held))
+        {
+            self.send_system_message_raw(
+                &TextComponent::translate("container.isLocked", [display_name.clone()]),
+                true,
+            );
+            let mut center = pos.to_centered_f64();
+            if let Some(other) = other {
+                center = (center + other.to_centered_f64()) * 0.5;
+            }
+            world.play_sound(
+                pumpkin_data::sound::Sound::BlockChestLocked,
+                pumpkin_data::sound::SoundCategory::Blocks,
+                &center,
+            );
             return false;
         }
-        be.unpack_loot(crate::block::entities::LootAccess::Open(self));
+        for entity in &entities {
+            entity.unpack_loot(crate::block::entities::LootAccess::Open(self));
+        }
         true
     }
 
@@ -9062,25 +9135,8 @@ impl Player {
             .and_then(|be| be.get_custom_name());
         let display_name = custom_name.unwrap_or_else(|| screen_handler_factory.get_display_name());
 
-        if let Some(pos) = block_pos
-            && let Some(be) = self.world().get_block_entity(&pos)
-            && let Some(lock) = be.get_lock()
-            && self.gamemode.load() != GameMode::Spectator
-            && !lock.unlocks_with(&self.inventory.held_item())
-        {
-            self.send_system_message_raw(
-                &TextComponent::translate("container.isLocked", [display_name]),
-                true,
-            );
-            self.world().play_sound(
-                pumpkin_data::sound::Sound::BlockChestLocked,
-                pumpkin_data::sound::SoundCategory::Blocks,
-                &pos.to_centered_f64(),
-            );
-            return None;
-        }
-
-        if !self.unpack_for_menu(block_pos) || !self.close_previous_screen() {
+        // Vanilla `openMenu` closes the old menu before `createMenu` unpacks.
+        if !self.close_previous_screen() || !self.unlock_for_menu(block_pos, &display_name) {
             return None;
         }
 
@@ -9093,6 +9149,8 @@ impl Player {
             &self.inventory,
             self,
         ) {
+            // A menu of a mod has no block position, so its containers roll here.
+            Self::unpack_menu_loot(&screen_handler);
             let (sync_id, window_type) = {
                 let screen_handler_temp = screen_handler
                     .lock()
@@ -9293,6 +9351,7 @@ impl Player {
         if !self.close_previous_screen() {
             return;
         }
+        Self::unpack_menu_loot(&screen_handler);
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -9328,6 +9387,7 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         self.update_last_action_time();
+        self.unpack_current_menu_loot();
 
         let (
             sync_id,
@@ -9346,6 +9406,7 @@ impl Player {
             let screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _menu = MenuScope::enter();
 
             let b = screen_handler.get_behaviour();
             let sync_id = b.sync_id;
@@ -10074,6 +10135,21 @@ impl NBTStorage for PlayerInventory {
                 }
             }
         }
+        if !pumpkin_data::item_stack::is_for_client() {
+            let mut unread = NbtCompound::new();
+            self.unread_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write_into(&mut unread);
+            for (name, tag) in unread.child_tags {
+                // A new item has the slot: the entry waits beside it.
+                let mut name = name.to_string();
+                while equipment_compound.has(&name) {
+                    name = format!("ironpumpkin:{name}");
+                }
+                equipment_compound.put(&name, tag);
+            }
+        }
         nbt.put_compound("equipment", equipment_compound);
         nbt.put("Inventory", NbtTag::List(items));
         self.unread_slots.write_into(nbt, "Inventory");
@@ -10120,20 +10196,33 @@ impl NBTStorage for PlayerInventory {
             self.unread_slots.set(unread);
         }
 
-        for (name, tag) in
-            equipment.map_or_else(Default::default, |equipment| equipment.child_tags.iter())
-        {
-            if let Some(slot) = EquipmentSlot::get_from_name(name)
-                && !matches!(slot, EquipmentSlot::MainHand(_))
-                && let Some(compound) = tag.extract_compound()
-                && let Some(stack) = ItemStack::read_item_stack(compound)
-            {
-                self.entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put(slot, stack);
+        let mut unread = pumpkin_nbt::unread::Unread::<NbtCompound>::new();
+        if let Some(equipment) = equipment {
+            for (name, tag) in &equipment.child_tags {
+                // An entry that waited beside a new item takes its slot again when it is free.
+                let slot_name = name
+                    .strip_prefix("ironpumpkin:")
+                    .filter(|slot| !equipment.has(slot))
+                    .unwrap_or(name);
+                let slot = EquipmentSlot::get_from_name(slot_name);
+                if matches!(slot, Some(EquipmentSlot::MainHand(_))) {
+                    continue;
+                }
+                let stack = tag.extract_compound().and_then(ItemStack::read_item_stack);
+                if let (Some(slot), Some(stack)) = (slot, stack) {
+                    self.entity_equipment
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .put(slot, stack);
+                } else {
+                    unread.keep(name, tag.clone());
+                }
             }
         }
+        *self
+            .unread_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = unread;
     }
 }
 

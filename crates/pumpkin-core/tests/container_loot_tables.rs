@@ -8,8 +8,10 @@
 mod support;
 
 use std::{
+    fs,
     marker::PhantomData,
-    sync::{Arc, Barrier},
+    path::Path,
+    sync::{Arc, Barrier, Mutex},
     time::{Duration, Instant},
 };
 
@@ -17,7 +19,7 @@ use pumpkin_core::{
     block::{
         calculate_comparator_output,
         entities::{
-            BlockEntity, block_entity_from_nbt, crafter::CrafterBlockEntity,
+            BlockEntity, LootAccess, block_entity_from_nbt, crafter::CrafterBlockEntity,
             dispenser::DispenserBlockEntity, hopper::HopperBlockEntity,
         },
     },
@@ -29,7 +31,8 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::{
-    Block, BlockDirection,
+    Block, BlockDirection, BlockStateId,
+    block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
     data_component_impl::{ContainerImpl, ContainerLootImpl},
     item::Item,
     item_stack::ItemStack,
@@ -58,6 +61,16 @@ const TYPES: [(&str, &Block); 7] = [
     ("hopper", &Block::HOPPER),
     ("shulker_box", &Block::SHULKER_BOX),
     ("crafter", &Block::CRAFTER),
+    ("chest", &Block::CHEST),
+];
+
+/// The [`TYPES`] that a read unpacks. A crafter is not one, as in vanilla.
+const READ_UNPACKS: [(&str, &Block); 6] = [
+    ("barrel", &Block::BARREL),
+    ("dispenser", &Block::DISPENSER),
+    ("dropper", &Block::DROPPER),
+    ("hopper", &Block::HOPPER),
+    ("shulker_box", &Block::SHULKER_BOX),
     ("chest", &Block::CHEST),
 ];
 
@@ -174,6 +187,8 @@ fn total(inventory: &dyn Inventory) -> u32 {
 /// The number of items that one roll of [`TABLE`] with [`SEED`] gives in a container of the type.
 fn one_roll(id: &str, block: &Block, pos: BlockPos) -> u32 {
     let twin = place(id, block, pos.add(0, 4, 0), TABLE);
+    // A read leaves a crafter packed.
+    twin.unpack_loot(LootAccess::Slot);
     let count = total(inventory(&twin).as_ref());
     assert!(count > 0, "{id}: the table gives nothing");
     count
@@ -289,7 +304,7 @@ fn a_crafter_keeps_its_loot_table() {
 #[test]
 fn the_first_slot_access_gives_the_loot_once() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_100 + index * 16, 150, 0);
         let expected = one_roll(id, block, pos);
         let entity = place(id, block, pos, TABLE);
@@ -329,7 +344,7 @@ fn the_seed_sets_the_slots() {
 #[test]
 fn a_hopper_that_pulls_first_unpacks() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_400 + index * 16, 150, 0);
         let expected = one_roll(id, block, pos);
         let entity = place(id, block, pos, TABLE);
@@ -367,20 +382,14 @@ fn an_insert_unpacks_first_and_keeps_both() {
     }
 }
 
-/// `AbstractContainerMenu.getRedstoneSignalFromContainer` and `CrafterBlockEntity.getRedstoneSignal`.
+/// `AbstractContainerMenu.getRedstoneSignalFromContainer`.
 #[test]
 fn a_comparator_unpacks() {
     let _serial = support::serial();
-    for (index, (id, block)) in (0..).zip(TYPES) {
+    for (index, (id, block)) in (0..).zip(READ_UNPACKS) {
         let pos = BlockPos::new(8_800 + index * 16, 150, 0);
         let entity = place(id, block, pos, TABLE);
-        let signal = entity
-            .as_any()
-            .downcast_ref::<CrafterBlockEntity>()
-            .map_or_else(
-                || calculate_comparator_output(inventory(&entity).as_ref()),
-                CrafterBlockEntity::get_redstone_signal,
-            );
+        let signal = calculate_comparator_output(inventory(&entity).as_ref());
         assert!(signal > 0, "{id}");
         assert!(!entity.has_loot_table(), "{id}");
     }
@@ -694,4 +703,298 @@ fn a_moved_container_takes_its_table_along() {
         assert_eq!(moved.loot_table_key().as_deref(), Some(TABLE), "{id}");
         assert!(dropped(from).is_empty(), "{id}");
     }
+}
+
+/// A live container with the loot table [`TABLE`] and a lock that a stick opens.
+fn place_locked(id: &str, pos: BlockPos, state: BlockStateId) -> Arc<dyn BlockEntity> {
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, state, BlockFlags::empty());
+    let mut lock = NbtCompound::new();
+    lock.put_string("items", "minecraft:stick".to_string());
+    let mut nbt = saved(id, pos, TABLE);
+    nbt.put_compound("lock", lock);
+    let entity = block_entity_from_nbt(&nbt).unwrap();
+    world.add_block_entity(entity.clone());
+    entity
+}
+
+fn hold_key(player: &Arc<Player>) {
+    let inventory = player.inventory();
+    let slot = usize::from(inventory.get_selected_slot());
+    inventory.set_stack(slot, ItemStack::new(1, &Item::STICK));
+}
+
+/// `RandomizableContainerBlockEntity.createMenu`: `canOpen` comes before the unpack.
+#[test]
+fn a_locked_container_stays_packed_without_the_key() {
+    let _serial = support::serial();
+    for (index, (id, block)) in (0..).zip(TYPES) {
+        let pos = BlockPos::new(10_600 + index * 16, 150, 0);
+        let entity = place_locked(id, pos, block.default_state.id);
+        let player = player_at("Stranger", pos);
+        use_block(&player, pos);
+        assert!(entity.has_loot_table(), "{id}: unpacked without the key");
+
+        hold_key(&player);
+        use_block(&player, pos);
+        assert!(!entity.has_loot_table(), "{id}: the key did not open it");
+    }
+}
+
+/// `ChestBlock.getMenuProvider` of a double chest: `canOpen` of both halves, then both unpack.
+#[test]
+fn a_double_chest_with_one_locked_half_stays_packed() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(10_800, 150, 0);
+    let half = |chest_type| {
+        let mut properties = ChestLikeProperties::default(&Block::CHEST);
+        properties.facing = HorizontalFacing::North;
+        properties.r#type = chest_type;
+        properties.to_state_id(&Block::CHEST)
+    };
+    // The clicked half has no lock.
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, half(ChestType::Left), BlockFlags::empty());
+    let open = block_entity_from_nbt(&saved("chest", pos, TABLE)).unwrap();
+    world.add_block_entity(open.clone());
+    let locked = place_locked("chest", pos.add(1, 0, 0), half(ChestType::Right));
+
+    let player = player_at("Stranger", pos);
+    use_block(&player, pos);
+    assert!(open.has_loot_table(), "the clicked half unpacked");
+    assert!(locked.has_loot_table(), "the locked half unpacked");
+
+    hold_key(&player);
+    use_block(&player, pos);
+    assert!(!open.has_loot_table());
+    assert!(!locked.has_loot_table());
+}
+
+/// The fail-safe rule for `DecoratedPotBlockEntity`, a `RandomizableContainer` with one slot.
+#[test]
+fn a_decorated_pot_keeps_a_table_of_an_absent_data_pack() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(10_900, 150, 0);
+    let entity = place("decorated_pot", &Block::DECORATED_POT, pos, UNKNOWN);
+    let held = inventory(&entity);
+    assert!(held.get_stack(0).is_empty());
+    assert_eq!(entity.loot_table_key().as_deref(), Some(UNKNOWN));
+
+    held.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+    let again = block_entity_from_nbt(&save(entity.as_ref())).unwrap();
+    let nbt = save(again.as_ref());
+    assert_eq!(nbt.get_string("LootTable"), Some(UNKNOWN));
+    assert_eq!(nbt.get_long("LootTableSeed"), Some(SEED));
+    assert_eq!(
+        total(inventory(&again).as_ref()),
+        3,
+        "the item beside the table"
+    );
+
+    // The pot goes, and the item that was put in drops once.
+    support::world().destroy_block(&pos, false, None);
+    assert_eq!(count_of(&dropped(pos)), 3);
+}
+
+/// A table of a data pack that comes back.
+const RETURNING: &str = "returning_pack:chests/vault";
+
+/// Loads a data pack that has [`RETURNING`], as `/reload` does after the pack is back.
+fn bring_the_pack_back() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("container_loot_tables");
+    fs::create_dir_all(&scratch).unwrap();
+    let folder = tempfile::tempdir_in(scratch).unwrap();
+    let pack = folder.path().join("datapacks/returning");
+    let tables = pack.join("data/returning_pack/loot_table/chests");
+    fs::create_dir_all(&tables).unwrap();
+    fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+    fs::write(
+        tables.join("vault.json"),
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}]}"#,
+    )
+    .unwrap();
+    let server = support::server();
+    server.datapack_manager.load_all(
+        folder.path(),
+        &["file/returning".to_string()],
+        &server.recipe_manager,
+    );
+}
+
+/// The next update of an open menu rolls a table that came back, and no handler runs under the
+/// lock of the menu. A lookup that missed before the reload must not be remembered after it.
+#[test]
+fn a_table_that_returns_under_an_open_menu_rolls_with_the_menu_unlocked() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_000, 150, 0);
+    let entity = place("barrel", &Block::BARREL, pos, RETURNING);
+    let player = player_at("Looker", pos);
+    use_block(&player, pos);
+    assert_eq!(player.open_container_pos.load(), Some(pos));
+    assert!(entity.has_loot_table());
+    let unlocked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (seen, viewer) = (unlocked.clone(), player.clone());
+    on_loot(RETURNING, move |_| {
+        let menu = viewer.current_screen_handler.lock().unwrap().clone();
+        let is_free = menu.try_lock().is_ok();
+        seen.lock().unwrap().push(is_free);
+    });
+    bring_the_pack_back();
+
+    let menu = player.current_screen_handler.lock().unwrap().clone();
+    menu.lock().unwrap().send_content_updates();
+    assert!(entity.has_loot_table(), "rolled under the menu lock");
+
+    player.sync_inventory_to_client();
+    assert!(!entity.has_loot_table(), "the update did not unpack");
+    assert_eq!(*unlocked.lock().unwrap(), [true]);
+}
+
+/// A live container with no table and no item.
+fn place_empty(id: &str, block: &Block, pos: BlockPos) -> Arc<dyn BlockEntity> {
+    load_chunk(pos);
+    let world = support::world();
+    world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", format!("minecraft:{id}"));
+    nbt.put_int("x", pos.0.x);
+    nbt.put_int("y", pos.0.y);
+    nbt.put_int("z", pos.0.z);
+    let entity = block_entity_from_nbt(&nbt).unwrap();
+    world.add_block_entity(entity.clone());
+    entity
+}
+
+fn merge_table(pos: BlockPos, table: &str) {
+    command(&format!(
+        "data merge block {} {} {} {{LootTable:\"{table}\",LootTableSeed:{SEED}L}}",
+        pos.0.x, pos.0.y, pos.0.z
+    ));
+}
+
+fn saved_items(entity: &dyn BlockEntity) -> usize {
+    let nbt = save(entity);
+    item_count(&nbt) + usize::from(nbt.get_compound("item").is_some())
+}
+
+/// `loadAdditional` of a container reads no items beside a table that loads. Items beside a table
+/// that no data pack has stay.
+#[test]
+fn a_merged_table_replaces_the_items_only_when_a_pack_has_it() {
+    let _serial = support::serial();
+    let types = TYPES.into_iter().chain([
+        ("trapped_chest", &Block::TRAPPED_CHEST),
+        ("decorated_pot", &Block::DECORATED_POT),
+    ]);
+    for (index, (id, block)) in (0..).zip(types) {
+        for (z, table, kept) in [(0, TABLE, 0), (16, UNKNOWN, 1)] {
+            let pos = BlockPos::new(11_100 + index * 16, 150, z);
+            let entity = place_empty(id, block, pos);
+            inventory(&entity).set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+            merge_table(pos, table);
+
+            let merged = support::world().get_block_entity(&pos).unwrap();
+            assert_eq!(merged.loot_table_key().as_deref(), Some(table), "{id}");
+            assert_eq!(saved_items(merged.as_ref()), kept, "{id} {table}");
+        }
+    }
+}
+
+/// Items that are beside a table already came there while no pack had it: an edit of another
+/// field keeps them.
+#[test]
+fn an_edit_of_a_packed_container_keeps_the_items_beside_its_table() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_300, 150, 0);
+    let entity = place_empty("chest", &Block::CHEST, pos);
+    inventory(&entity).set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let mut nbt = save(entity.as_ref());
+    nbt.put_string("LootTable", TABLE.to_string());
+    support::world().add_block_entity(block_entity_from_nbt(&nbt).unwrap());
+
+    command(&format!(
+        "data merge block {} {} {} {{CustomName:\"Kept\"}}",
+        pos.0.x, pos.0.y, pos.0.z
+    ));
+
+    let merged = support::world().get_block_entity(&pos).unwrap();
+    assert_eq!(saved_items(merged.as_ref()), 1);
+}
+
+/// `CrafterBlockEntity` overrides `getItem` and `isEmpty` with a read of its list: a comparator, a
+/// hopper and `canPlaceItem` leave it packed. `setItem` and `removeItem` unpack.
+#[test]
+fn a_read_leaves_a_crafter_packed() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_400, 150, 0);
+    let entity = place("crafter", &Block::CRAFTER, pos, TABLE);
+    let crafter = entity
+        .as_any()
+        .downcast_ref::<CrafterBlockEntity>()
+        .unwrap();
+    let hopper = HopperBlockEntity::new(pos.down());
+
+    assert_eq!(crafter.get_redstone_signal(), 0);
+    assert!(crafter.is_empty());
+    assert!(crafter.get_stack(0).is_empty());
+    assert!(crafter.is_valid_slot_for(0, &ItemStack::new(1, &Item::DIAMOND)));
+    let _ = HopperBlockEntity::try_take_from_source(&hopper, inventory(&entity).as_ref());
+    assert_eq!(total(&hopper), 0);
+    assert!(entity.has_loot_table());
+
+    let _ = crafter.remove_stack(0);
+    assert!(!entity.has_loot_table(), "removeItem unpacks");
+}
+
+/// `ServerPlayer.openMenu` closes the old menu before `createMenu` unpacks.
+#[test]
+fn the_old_menu_closes_before_the_next_container_unpacks() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_500, 150, 0);
+    let first = pos.add(0, 0, 2);
+    place_empty("barrel", &Block::BARREL, first);
+    let entity = place("barrel", &Block::BARREL, pos, TABLE);
+    let player = player_at("Visitor", pos);
+    use_block(&player, first);
+    assert_eq!(player.open_container_pos.load(), Some(first));
+    let open: Arc<Mutex<Vec<Option<BlockPos>>>> = Arc::default();
+    let (seen, viewer) = (open.clone(), player.clone());
+    on_loot(TABLE, move |_| {
+        seen.lock().unwrap().push(viewer.open_container_pos.load());
+    });
+
+    use_block(&player, pos);
+
+    assert!(!entity.has_loot_table());
+    assert_eq!(*open.lock().unwrap(), [None]);
+}
+
+/// `ShulkerBoxBlock.playerWillDestroy` asks `isEmpty` after the unpack: a creative player gets no
+/// box from a roll that gives nothing.
+#[test]
+fn a_creative_break_drops_no_box_that_rolls_empty() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_600, 150, 0);
+    place("shulker_box", &Block::SHULKER_BOX, pos, TABLE);
+    on_loot(TABLE, |event| event.cancelled = true);
+    let player = player_at("Sculptor", pos);
+    player.gamemode.store(GameMode::Creative);
+
+    assert!(player.break_block(&support::world(), &pos));
+
+    assert!(dropped(pos).is_empty());
+}
+
+/// `minecraft:empty` is `LootTable.EMPTY`: the roll gives nothing and ends the table.
+#[test]
+fn the_empty_table_ends_with_no_loot() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_700, 150, 0);
+    let entity = place("chest", &Block::CHEST, pos, "minecraft:empty");
+
+    assert_eq!(total(inventory(&entity).as_ref()), 0);
+    assert!(!entity.has_loot_table());
 }

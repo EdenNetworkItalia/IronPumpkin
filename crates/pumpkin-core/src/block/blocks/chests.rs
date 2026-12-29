@@ -2,9 +2,9 @@ use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 
 use crate::block::blocks::weathering_copper;
+use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::jukebox::JukeboxBlockEntity;
-use crate::block::entities::{BlockEntity, LootAccess};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, ChestType, HorizontalFacing,
@@ -25,7 +25,6 @@ use pumpkin_inventory::screen_handler::{
 };
 use pumpkin_inventory::window_property::PropertyDelegate;
 use pumpkin_macros::{pumpkin_block, pumpkin_block_from_tag};
-use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
@@ -45,11 +44,8 @@ use crate::entity::player::Player;
 use crate::world::World;
 use pumpkin_data::BlockState;
 
-// TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
-// `CHEST_LOCKED` sound on a failed open.
 struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
-    loot_pending: bool,
     jukebox_data: Option<Arc<dyn PropertyDelegate>>,
 }
 
@@ -60,10 +56,6 @@ impl ScreenHandlerFactory for ChestScreenFactory {
         player_inventory: &Arc<PlayerInventory>,
         player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        if self.loot_pending && player.is_spectator() {
-            return None;
-        }
-
         let concrete_handler = if self.inventory.size() > 27 {
             create_generic_9x6(sync_id, player_inventory, self.inventory.clone(), player)
         } else if let Some(jukebox_data) = &self.jukebox_data {
@@ -174,6 +166,19 @@ pub(crate) fn connected_half(
     Some(position.offset(direction.to_offset()))
 }
 
+/// The other half of the double chest at `position`, `None` for every other block.
+pub(crate) fn other_half_at(world: &World, position: &BlockPos) -> Option<BlockPos> {
+    let state = world.get_block_state_id(position);
+    let block = Block::from_state_id(state);
+    if !block.has_tag(&tag::Block::C_CHESTS_WOODEN)
+        && !block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+    {
+        return None;
+    }
+    let props = ChestLikeProperties::from_state_id(state);
+    connected_half(world, block, position, props)
+}
+
 /// Vanilla `CompoundContainer` order: the `RIGHT` half comes first.
 fn combine_halves(
     chest_type: ChestType,
@@ -238,8 +243,8 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
 
 /// Returns a screen handler factory for opening a chest or double chest inventory.
 ///
-/// Unpacks deferred loot tables on first open (for non-spectator players) and combines
-/// connected inventories for double chests if neither chest half is obstructed.
+/// Combines the inventories of a double chest if neither half is obstructed.
+/// `Player::open_handled_screen` checks the locks and unpacks the loot tables.
 fn get_chest_screen_handler_factory(
     args: GetScreenHandlerFactoryArgs<'_>,
 ) -> Option<Box<dyn ScreenHandlerFactory>> {
@@ -257,17 +262,6 @@ fn get_chest_screen_handler_factory(
     }
 
     let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
-    // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    if args.player.gamemode.load() != GameMode::Spectator {
-        for entity in first_chest.iter().chain(&second) {
-            entity.unpack_loot(LootAccess::Open(args.player));
-        }
-    }
-
-    let loot_pending = first_chest
-        .iter()
-        .chain(&second)
-        .any(|entity| entity.has_loot_table());
     let halves: Vec<Arc<dyn BlockEntity>> = first_chest.iter().chain(&second).cloned().collect();
     let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
 
@@ -286,7 +280,6 @@ fn get_chest_screen_handler_factory(
     Some(with_block_entities(
         Box::new(ChestScreenFactory {
             inventory,
-            loot_pending,
             jukebox_data,
         }),
         &halves,

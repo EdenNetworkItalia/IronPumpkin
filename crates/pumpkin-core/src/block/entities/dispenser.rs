@@ -59,9 +59,9 @@ impl BlockEntity for DispenserBlockEntity {
     }
 
     fn unpack_loot(&self, access: super::LootAccess<'_>) {
-        if self.metadata.loot.unpack(self, &self.items, access) {
-            self.mark_dirty();
-        }
+        self.metadata
+            .loot
+            .unpack(self, &self.items, access, || self.mark_dirty());
     }
 
     fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {

@@ -59,9 +59,11 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
+            Player::unpack_menu_loot(&current_screen_handler);
             let mut screen_handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _menu = pumpkin_inventory::screen_handler::MenuScope::enter();
 
             let mut responses = Vec::with_capacity(packet.requests.len());
             // The client undoes a refused request, also the actions that the server did before.

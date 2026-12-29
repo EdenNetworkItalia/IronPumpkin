@@ -465,11 +465,13 @@ impl ContainerBlockEntityView {
         self.0.inventory.size() as u32
     }
 
+    /// A packed container rolls its loot table here, and no Wasm handler gets that roll.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.inventory.is_empty()
     }
 
+    /// A packed container rolls its loot table here, and no Wasm handler gets that roll.
     #[must_use]
     pub fn get_stack(&self, slot: u32) -> Option<ItemStack> {
         let stack = self.0.inventory.get_stack(slot as usize);
@@ -478,7 +480,8 @@ impl ContainerBlockEntityView {
 
     /// Sets the stack in `slot` at once. The `generic-game-event` of a jukebox and the start or
     /// stop of its song follow after the guest call returns, in call order with
-    /// `start-playing` and `stop-playing`.
+    /// `start-playing` and `stop-playing`. A packed container rolls its loot table first, and no
+    /// Wasm handler gets that roll.
     #[api(blocking)]
     pub fn set_stack(&self, slot: u32, stack: Option<ItemStack>) {
         let stack = stack.map_or_else(

@@ -6263,6 +6263,11 @@ impl World {
                     self, state_id, player,
                 )
             });
+        // A creative break drops a shulker box for its packed table, see `fire_block_break_event`.
+        let packed_box = cause
+            .filter(|player| player.is_creative())
+            .and_then(|_| self.get_block_entity(position))
+            .filter(|entity| entity.has_loot_table() && entity.drops_for_creative_player());
         let state = self.will_destroy(
             position,
             broken_block_state,
@@ -6270,6 +6275,10 @@ impl World {
             breaker,
             mining_tool.is_some(),
         )?;
+        // `ShulkerBoxBlock.playerWillDestroy` asks `isEmpty` after the unpack.
+        if packed_box.is_some_and(|entity| !entity.drops_for_creative_player()) {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
         let infested = broken_block.id.host_by_infested().is_some();
         let tool = mining_tool
             .cloned()
@@ -7074,6 +7083,17 @@ impl World {
         } else {
             if let Some(pot) = existing.as_any().downcast_ref::<DecoratedPotBlockEntity>() {
                 pot.exclude_active_roll(&mut load_nbt);
+            }
+            // Vanilla `loadAdditional` reads no items beside a table that loads. Items beside a
+            // table that no data pack has stay.
+            if (existing.container_loot().is_some()
+                || existing.as_any().is::<DecoratedPotBlockEntity>())
+                && let Some(table) = load_nbt.get_string("LootTable")
+                && before.get_string("LootTable") != Some(table)
+                && self.get_loot_table(table).is_some()
+            {
+                load_nbt.child_tags.remove("Items");
+                load_nbt.child_tags.remove("item");
             }
             let Some(reloaded) = block_entity_from_nbt(&load_nbt) else {
                 return Ok(None);
@@ -8224,6 +8244,14 @@ impl World {
             || crate::world::loot::get_loot_table(key),
             |server| server.datapack_manager.get_loot_table(key),
         )
+    }
+
+    /// See [`DatapackManager::loot_generation`]. 0 with no server: remember nothing.
+    #[must_use]
+    pub(crate) fn loot_generation(&self) -> u64 {
+        self.server
+            .upgrade()
+            .map_or(0, |server| server.datapack_manager.loot_generation())
     }
 
     pub fn generate_loot(&self, loot_table: String) {

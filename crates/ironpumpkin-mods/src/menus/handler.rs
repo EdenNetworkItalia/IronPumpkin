@@ -22,7 +22,7 @@ use pumpkin_inventory::{
     Clearable, Inventory, PropertyDelegate, SimpleInventory,
     player::player_inventory::PlayerInventory,
     screen_handler::{
-        InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+        InventoryPlayer, MenuScope, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
         ScreenProperty, offer_or_drop_stack,
     },
     slot::Slot,
@@ -639,6 +639,8 @@ impl ModMenu {
 
     /// [`Self::run_action`], and whether the action was refused and rolled back.
     fn run_scoped<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> (R, bool) {
+        // The callbacks of the mod run under the lock of this menu.
+        let _menu = MenuScope::enter();
         let guard = scope::enter();
         if guard.owns() {
             self.undo_own_stacks();

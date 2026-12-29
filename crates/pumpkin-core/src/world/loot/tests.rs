@@ -1083,7 +1083,10 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
             (),
         ))
     });
-    assert_eq!(key.as_deref(), Some("minecraft:chests/simple_dungeon"));
+    assert_eq!(
+        key.map(|(key, ())| key).as_deref(),
+        Some("minecraft:chests/simple_dungeon")
+    );
     assert!(!loot_table.is_pending());
     let slots = items.read().unwrap();
     assert_eq!(slots[0].item.id, Item::DIAMOND.id);

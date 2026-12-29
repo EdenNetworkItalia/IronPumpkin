@@ -56,6 +56,35 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::text::TextComponent;
 
+thread_local! {
+    /// How many methods of screen handlers run on this thread, each under the lock of its menu.
+    static MENU_SCOPES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks the current thread as one that holds the lock of a menu, until it is dropped. Nothing
+/// that runs plugin code starts there: a handler that reads the menu would block.
+#[must_use]
+pub struct MenuScope(PhantomData<*const ()>);
+
+impl MenuScope {
+    pub fn enter() -> Self {
+        MENU_SCOPES.set(MENU_SCOPES.get() + 1);
+        Self(PhantomData)
+    }
+
+    /// Whether the current thread is inside a scope.
+    #[must_use]
+    pub fn is_entered() -> bool {
+        MENU_SCOPES.get() != 0
+    }
+}
+
+impl Drop for MenuScope {
+    fn drop(&mut self) {
+        MENU_SCOPES.set(MENU_SCOPES.get() - 1);
+    }
+}
+
 /// Offhand slot of the player screen handler
 pub const OFF_HAND_SCREEN_SLOT: i32 = 45;
 
@@ -71,6 +100,8 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
         _ => None,
     }
 }
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::{any::Any, collections::HashMap, sync::Arc};
@@ -526,6 +557,7 @@ pub trait ScreenHandler: Send + Sync {
     ///
     /// Captures current slot states and sends a full update packet.
     fn sync_state(&mut self) {
+        let _menu = MenuScope::enter();
         let behaviour = self.get_behaviour_mut();
         let mut previous_tracked_stacks = Vec::new();
 
@@ -583,6 +615,7 @@ pub trait ScreenHandler: Send + Sync {
     ///
     /// Updates tracked slots and properties.
     fn update_to_client(&mut self) {
+        let _menu = MenuScope::enter();
         for i in 0..self.get_behaviour().slots.len() {
             let behaviour = self.get_behaviour_mut();
             let slot = behaviour.slots[i].clone();
@@ -674,6 +707,7 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Sends all content updates to listeners and sync handler.
     fn send_content_updates(&mut self) {
+        let _menu = MenuScope::enter();
         let slots_len = self.get_behaviour().slots.len();
 
         for i in 0..slots_len {
@@ -946,6 +980,7 @@ pub trait ScreenHandler: Send + Sync {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        let _menu = MenuScope::enter();
         if self.get_behaviour().is_closed() {
             return;
         }

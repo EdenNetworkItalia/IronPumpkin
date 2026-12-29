@@ -14,6 +14,8 @@ use crate::inventory::{Clearable, Inventory};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::unread::Unread;
 use pumpkin_protocol::java::client::play::CSetPlayerInventory;
 use pumpkin_util::Hand;
 use rustc_hash::FxHashMap;
@@ -43,6 +45,8 @@ pub struct PlayerInventory {
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
     pub unread_slots: crate::UnreadSlots,
+    /// The saved `equipment` entries that are no slot or give no stack.
+    pub unread_equipment: Mutex<Unread<NbtCompound>>,
     /// See [`Self::freeze`].
     is_frozen: AtomicBool,
     has_dropped: AtomicBool,
@@ -72,6 +76,7 @@ impl PlayerInventory {
             selected_slot: AtomicU8::new(0),
             entity_equipment,
             unread_slots: crate::UnreadSlots::default(),
+            unread_equipment: Mutex::default(),
             is_frozen: AtomicBool::new(false),
             has_dropped: AtomicBool::new(false),
         }

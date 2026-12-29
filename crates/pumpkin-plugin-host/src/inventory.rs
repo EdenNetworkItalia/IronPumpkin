@@ -306,7 +306,9 @@ impl Inventory {
         self.size() as u32
     }
 
-    /// Returns true if all slots in this inventory are empty.
+    /// Returns true if all slots in this inventory are empty. A packed container rolls its loot
+    /// table here and in each function that reads or changes its slots, and no Wasm handler gets
+    /// that roll.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match &self.0 {

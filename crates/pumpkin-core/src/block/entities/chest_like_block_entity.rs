@@ -110,9 +110,9 @@ macro_rules! impl_block_entity_for_chest {
             }
 
             fn unpack_loot(&self, access: $crate::block::entities::LootAccess<'_>) {
-                if self.metadata.loot.unpack(self, &self.items, access) {
+                self.metadata.loot.unpack(self, &self.items, access, || {
                     pumpkin_inventory::Inventory::mark_dirty(self);
-                }
+                });
             }
 
             fn move_content(self: Arc<Self>, to: &Arc<dyn $crate::block::entities::BlockEntity>) {
@@ -527,7 +527,10 @@ mod tests {
                 (),
             ))
         });
-        assert_eq!(ended.as_deref(), Some("minecraft:chests/simple_dungeon"));
+        assert_eq!(
+            ended.map(|(key, ())| key).as_deref(),
+            Some("minecraft:chests/simple_dungeon")
+        );
         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
         let placed: Vec<_> = (1..ChestBlockEntity::INVENTORY_SIZE)
             .filter_map(|slot| {
