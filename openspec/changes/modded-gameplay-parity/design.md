@@ -52,11 +52,10 @@ The table maps the 156 rows outside the extension interface tables to the decisi
 | Recipes | 2 | 2 |
 | Mod block entity types | 1 | 1 |
 | Game rules | 1 | 1 |
-| The remaining rows | 13 | 13 |
-| No decision | 4 | 3 |
-| Total | 156 | 115 |
+| The remaining rows | 17 | 11 |
+| Total | 156 | 110 |
 
-The rows with no decision are `AlterGroundEvent`, `RegisterRpcSchemaEvent`, `common.damagesource` and `entity`.
+The section "The remaining rows" also decides four rows that the table counts under another decision: `DeferredRegister#addAlias`, `IRegistryExtension`, `IShearable` and `ChunkTicketLevelUpdatedEvent`.
 
 ## Goals / Non-Goals
 
@@ -870,7 +869,389 @@ Rejected alternatives:
 
 ### The remaining rows
 
-These rows have no decision above: `ChunkDataEvent.Load` and `.Save`, `EntityEvent.Size`, `ModifyDefaultComponentsEvent`, `DefaultDataComponentsBoundEvent`, the three `RegisterCauldronInteractionEvent` rows (item interactions with a cauldron, not the fluid content of the Fluids decision), `neoforge:auxiliary_light_data`, `neoforge:entity_data_serializers`, `NeoForgeLootContextParams`, `common.advancements.critereon` and `common.command`. Each row gets a task after the scope rule, or becomes `not supported` with the reason in the inventory.
+The rows of this section have no decision above. The table gives the mods of the scan, the answer and the task. A count with "21.1" is the demand of the old name.
+
+| Row | Mods | Answer | Task |
+|:--|--:|:--|:--|
+| `DeferredRegister#addAlias`, `IRegistryExtension` | 11, 31 | an alias map per registry | 6.60 |
+| the `entity` package (`PartEntity`), `isMultipartEntity`, `getParts` | 20, 11, 7 | parts for each entity type | 6.61 |
+| `common.damagesource` | 18 | death message types and damage effects of mods | 6.62 |
+| `IShearable` | 11 | shear functions for mods, with the drops as a result | 6.63 |
+| `ChunkTicketLevelUpdatedEvent` | 3 | event | 6.64 |
+| `ChunkDataEvent.Load`, `.Save` | 5, 4 | two events on `ChunkData` | 6.65 |
+| `EntityEvent.Size` | 3 | event | 6.66 |
+| `ModifyDefaultComponentsEvent` | 6 | an override table of the default components | 6.67 |
+| `RegisterCauldronInteractionEvent`, `.Dispatcher`, `.Interaction` | 11 (21.1 `CauldronInteraction$InteractionMap`) | an interaction table | 6.68 |
+| `neoforge:auxiliary_light_data`, `getAuxLightManager`, `hasDynamicLightEmission`, `getLightEmission` | 4, 8, 7, 29 | a light map per chunk and an emission table | 6.69 |
+| `neoforge:entity_data_serializers` | 9 | ids of the id table | 6.70 |
+| `RegisterRpcSchemaEvent`, `DefaultDataComponentsBoundEvent`, `NeoForgeLootContextParams`, `common.advancements.critereon`, `common.command` | 0 | `not supported`: no mod of the reference modpack uses it | none |
+
+`AlterGroundEvent` is `not supported` for the same reason. The data files of the jars were part of the check: no file names a predicate type of `common.advancements.critereon`.
+
+Other tasks own these neighbours:
+- 6.6 owns the item abilities, the shears item and the shears checks of loot tables.
+- 6.13 owns the registry callbacks (`IRegistryExtension#addCallback`).
+- 6.16 owns the chunk tickets of a mod.
+- 6.22 owns `RegisterCauldronFluidContentEvent`.
+- 6.30 owns the extension interface hooks that this section does not name.
+
+Two rules hold for each event of this section. The fire site checks `has_handlers` before it builds the event, as the functions in `crates/pumpkin-core/src/plugin/level_events.rs` do. The event fires with no lock held.
+
+#### Registry aliases
+
+Eleven mods call `DeferredRegister.addAlias` for blocks, items, block entity types and data component types. Apotheosis, Create and Create: Dragons Plus call `Registry.addAlias`. Of the other methods of `IRegistryExtension`, the mods use `getKeyOrNull`, `containsValue`, `getDataMap` and `addCallback`. No mod uses `resolve`, `doesSync` or `getMaxId`.
+
+NeoForge: `BaseMappedRegistry.addAlias` maps an old name to a new one. An equal second call changes nothing. A second target for one name and a loop are errors. `BaseMappedRegistry.resolve` prefers a present name, then follows the chain. The patch of `MappedRegistry` resolves in each lookup by name, and `containsKey` does not resolve. `RegistrySnapshot` sends the aliases of a synced registry.
+
+The API in `ironpumpkin-mods`:
+
+```rust
+impl ModInit {
+    pub fn add_alias(&mut self, kind: ContentKind, from: &str, to: &str) -> Result<(), RegistryError>;
+}
+impl Registry {
+    /// The name after the aliases. The name itself when it is present or has no alias.
+    pub fn resolve(self, key: &str) -> Identifier;
+}
+```
+
+`RegistryError` gets `AliasConflict { kind, from, to, existing }` and `AliasLoop { kind, from }`. After the freeze the call gives `RegistryFrozen`. The namespace of `from` is free, as in NeoForge. `Registry::contains` does not resolve, and `Registry::id_of` does. `key_of` is the counterpart of `getKey` and `getKeyOrNull`, and `key_of(id).is_some()` is the counterpart of `containsValue`.
+
+The map lives in the new file `crates/pumpkin-data/src/aliases.rs`, one frozen map per `ContentKind`. The generated lookups (`Block::from_name`, `Item::from_registry_key`, `EntityType::from_name`, `StatusEffect::from_minecraft_name`, `Attributes::from_name`) end in the cold functions `block_by_name`, `item_by_name` and `entity_type_by_name` of `dynamic.rs`, and in the four `*_by_name` functions of `dynamic_registries.rs`. Each of these functions asks the alias map after a miss and looks up the target. The target can be a vanilla entry. So the vanilla path costs nothing, and each reader of saves, data packs and commands resolves. The tasks 6.4 and 6.18 add a `ContentKind`, and the match on it gives their kinds an alias map. The id table of 6.2 asks the same map with its registry id.
+
+`configuration_tasks.rs` builds each `RegistrySnapshot` with `from_ids`, which leaves `aliases` empty. The task fills it there with the aliases of the registry.
+
+Saved data:
+- An entry with the old name loads as the new entry. The next save of its chunk or player writes the new name. This is the NeoForge behaviour. A chunk that does not load keeps the old name.
+- The content manifest gets the optional map `aliases`, per registry. It keeps the manifest entry of the old name. A name that resolves gets no placeholder.
+- When the mod goes, the new name and the old name both get their placeholder from the manifest. Both names stay in the save unchanged. When the mod returns, both resolve again.
+- A target that no registry has gives no result. The old name then stays in the save, as an unknown name does, and the freeze logs the alias once.
+
+Rejected alternatives:
+- Keep the old name beside the entry and write it back. Each block state, stack and entity then needs a second name, and a mod that reads the save sees a name that NeoForge does not write.
+- Rewrite the names in all region files at the start. It changes chunks that nothing loads, and it cannot be undone when the mod goes.
+
+#### Part entities
+
+Seven mods define parts: Draconic Evolution, Cataclysm, Entity JS, FTB Ocean Mobs, Iron's Spellbooks, Mighty Ender Chicken and Twilight Forest. Iron's Spellbooks has parents that are no living entity. Eight more mods read parts, as Jade, Mekanism, Ars Nouveau and Occultism do.
+
+NeoForge: `ServerLevel` adds the `getParts` of an entity to its part list when tracking starts, and removes them when it stops. `Level.getEntities` tests the box of each part, and leaves out a part whose parent is the excluded entity. `ChunkMap.addEntity` never tracks a part, and the entity tick skips it. `Player.itemAttackInteraction` hurts the parent. `ServerPlayer.setCamera` takes the parent.
+
+We have this for the ender dragon: `EnderDragonPart`, `Entity::part_of`, `parent_entity`, the part entries of `entity_index.rs` and `World::get_entity_or_part`. Three pieces are fixed to it: `entity_id_count` in `type.rs` reserves ids for the dragon only, `Mob::collect_sub_entities` exists on mobs only, and the constructor is private.
+
+```rust
+// ironpumpkin_mods::content
+impl EntityTypeBuilder {
+    /// How many parts each entity of the type has. The ids of the parts follow the id of the parent.
+    pub fn parts(self, count: u8) -> Self;
+}
+// pumpkin_core::entity
+trait EntityBase {
+    /// The default calls `Mob::collect_sub_entities` of a mob.
+    fn collect_parts(&self, parts: &mut Vec<Weak<dyn EntityBase>>);
+}
+impl Entity {
+    /// The part `index` of `parent`. `None` when the type of the parent declares fewer parts.
+    pub fn new_part(parent: &Entity, index: u8, size: EntityDimensions) -> Option<Entity>;
+    pub fn parent(&self) -> Option<Arc<dyn EntityBase>>;
+    pub fn is_part(&self) -> bool;
+}
+impl World {
+    pub fn get_parts_at_box(&self, area: &BoundingBox) -> Vec<Arc<dyn EntityBase>>;
+}
+```
+
+- `EntityTypeDefinition` gets `parts: u8`, and a frozen table by entity type id holds it. `entity_id_count` reads the table for a mod type. The ids are reserved before the factory of the mod runs, so a part always finds its id.
+- `Index::rebuild` calls `EntityBase::collect_parts` for each entity. Its default calls the upstream method `Mob::collect_sub_entities`, so the dragon code stays as upstream has it.
+- `collect_parts` runs in the rebuild of the index, so its documentation says that it only pushes the handles that the parent holds. It takes no lock and calls no world function.
+- The mod moves its parts in the tick of the parent and forwards the damage in `damage_with_context`, as `EnderDragonPart` does.
+- The spectator camera takes `parent()` when its target is a part.
+- The query by entity type keeps its answer without parts. `get_parts_at_box` is the counterpart of the typed query of NeoForge for a part class, and the mod casts the result.
+
+A part never enters `World.entities`, the tracker or a save. The save writes the parent only, and the parent creates its parts again at the load. So a part has no second copy, and an absent mod leaves no part data. `isMultipartEntity` is `parts > 0` of the type.
+
+Rejected alternative: add each part to the world as a hidden entity. Each save, tracker, tick and count then needs an exception, and a missed one saves the part as a second entity.
+
+#### Damage types of mods
+
+`DamageContainer`, `Reduction` and `IReductionFunction` are done, with the tests of `crates/pumpkin-core/tests/damage_container.rs`. No mod uses `IScalingFunction`, so it is out of scope. Two mods extend the enums of a damage type: Productive Metalworks has a death message type with an `IDeathMessageProvider`, and Twilight Forest has a damage effect. Both name the value in a file of `data/<mod>/damage_type/`.
+
+Today such a file does not parse, and `load_damage_types_recursive` drops it with no log line. The damage type is then missing.
+
+NeoForge: `CombatTracker.getDeathMessage` calls `IDeathMessageProvider.getDeathMessage` of the message type with the victim, the last entry and the most significant fall. The vanilla logic is `IDeathMessageProvider.DEFAULT`. A tracker with no entry does not ask the provider. `CheckExtensibleEnums` compares the added constants of each enum between client and server, by number and order. `RuntimeEnumExtender` of FML orders them by mod id, then by constant name.
+
+```rust
+pub struct DeathMessageContext<'a> {
+    pub victim: &'a dyn EntityBase,
+    pub last: &'a CombatEntry,
+    pub fall: Option<&'a CombatEntry>,
+}
+pub type DeathMessageProvider = Arc<dyn Fn(&DeathMessageContext<'_>) -> TextComponent + Send + Sync>;
+impl ModInit {
+    /// `name` is the serialized name, `constant` the Java constant of the enum extension.
+    pub fn register_death_message_type(&mut self, name: &str, constant: &str, provider: DeathMessageProvider) -> Result<(), RegistryError>;
+    pub fn register_damage_effects(&mut self, name: &str, constant: &str, sound: Sound) -> Result<(), RegistryError>;
+}
+```
+
+- The new file `crates/pumpkin-data/src/damage_extensions.rs` holds both frozen tables. The generated enums get no variant. The loader of the damage types fills a third table there: damage type id to the message type and the effects of a mod. `DamageType` does not change, and its fields hold `Default` and `Hurt` for such a type.
+- `LivingEntity::get_death_message` holds the lock of the combat tracker today. It copies the last entry and the most significant fall, releases the lock and then calls the provider.
+- `extensible_enum_data` in `configuration_payloads.rs` fills `data` with the vanilla count, the total count and the constants in the order of FML. A `Real` client without the mod then disconnects, as on NeoForge.
+- The registry data of a `Display` connection has the effect `hurt` for a mod effect and leaves out a mod message type. NeoForge refuses such a client. We accept it, as for each other mod entry.
+- A damage type file that does not decode gets a log line through `load_error.rs`.
+
+No saved data holds these values: a save has the name of the damage type.
+
+Rejected alternative: a generated variant `Mod(u16)` in both enums. The enums are `Copy` constants in generated code, and each upstream match on them then needs an arm.
+
+#### Shear hooks
+
+Four mods implement `IShearable`, all on blocks: Farmer's Delight, Create Crafts & Additions, Irregular Implements and Malum. Mekanism, ProjectE, Ars Nouveau and Industrial Foregoing call it on entities or blocks. Advanced Peripherals and Sophisticated Backpacks call `isShearable` only.
+
+NeoForge: `IShearable` has `isShearable`, `onSheared` and `spawnShearedDrop`. The interface is on `DeadBushBlock`, `LeavesBlock`, `SeagrassBlock`, `TallGrassBlock`, `VineBlock` and `WebBlock`, and on each `Shearable`. For a vanilla mob, `onSheared` captures the drops of `shear` and returns them. For a block the default returns an empty list. The engine itself calls the interface for entities only: `ShearsItem.interactLivingEntity` and `ShearDispenseBehavior`.
+
+The API is the new file `crates/ironpumpkin-mods/src/shearing.rs`:
+
+```rust
+pub trait ShearableBlock: Send + Sync {
+    fn is_shearable(&self, ctx: &BlockShearContext<'_>) -> bool { true }
+    /// The drops. The caller of the trait has removed the block already.
+    fn on_sheared(&self, ctx: &BlockShearContext<'_>) -> Vec<ItemStack> { Vec::new() }
+}
+/// `state` is the state that the check saw.
+pub struct BlockShearContext<'a> { pub world: &'a Arc<World>, pub pos: BlockPos, pub state: BlockStateId, pub player: Option<&'a Arc<Player>>, pub shears: &'a ItemStack }
+
+pub fn is_block_shearable(ctx: &BlockShearContext<'_>) -> bool;
+/// Removes the block and gives its drops. `None` when the block is not shearable or changed.
+pub fn shear_block(ctx: &BlockShearContext<'_>) -> Option<Vec<ItemStack>>;
+pub fn is_entity_shearable(entity: &Arc<dyn EntityBase>, player: Option<&Arc<Player>>, shears: &ItemStack) -> bool;
+/// Shears the entity and gives its drops. `None` when it was not ready.
+pub fn shear_entity(entity: &Arc<dyn EntityBase>, player: Option<&Arc<Player>>, shears: &ItemStack) -> Option<Vec<ItemStack>>;
+pub fn spawn_sheared_drop(entity: &Arc<dyn EntityBase>, stack: ItemStack);
+```
+
+- `BlockBuilder::shearable(Arc<dyn ShearableBlock>)` registers the trait. A frozen table by block id holds it. `is_block_shearable` answers true for a vanilla block of the six classes above and for a typed mod block of such a type.
+- `shear_block` changes the block with `World::set_block_state_if` and the checked state. It asks for the drops only after that change. Two callers at once then get one set of drops. A mod that removes the block itself, as ProjectE does, finds it removed.
+- `shear_entity` calls `Shearable::shear` inside `world::capture_item_drops`. `shear` claims the state of the mob in one atomic step, so one caller gets the drops.
+- The capture sees `World::spawn_item_at` and `Entity::spawn_at_location` only. The sheep, the bogged and the mooshroom build an `ItemEntity` and call `World::spawn_entity`, and the sulfur cube uses `spawn_at_attachment`. Without a change the drop would be in the world and also missing in the result. These four use a captured spawn, with the same position and motion.
+- A mod entity implements the existing trait `Shearable` through `Mob::as_shearable`. The shears item and the dispenser then accept it.
+- `spawn_sheared_drop` uses the offsets of `IShearable.spawnShearedDrop` per mob type.
+- 6.6 decides which item counts as shears. This task does not touch that check.
+
+The counterpart of `IEntityExtension#captureDrops` is `world::capture_item_drops`. This task makes it public for mods, so that row becomes `supported` here.
+
+Rejected alternative: `on_sheared` before the removal of the block, as the callers of NeoForge do. NeoForge runs them on one thread. Our players interact in parallel, so two callers could both get the drops.
+
+#### Chunk ticket level event
+
+Mekanism, CC: Tweaked and All The Leaks listen. Mekanism compares the old and the new level with the block ticking and entity ticking thresholds.
+
+NeoForge: `ChunkMap.updateChunkScheduling` ends with `EventHooks.fireChunkTicketLevelUpdated` when the level changed.
+
+```rust
+pub struct ChunkTicketLevelUpdatedEvent {
+    pub world: Arc<World>,
+    pub chunk_pos: Vector2<i32>,
+    pub old_level: i32,
+    pub new_level: i32,
+}
+```
+
+- `ChunkLoading::take_level_changes` gives the changes once per world tick. The tick drains it while it holds several guards. It keeps the list when a handler listens, and fires after the last guard drops, before `level_events::chunk_changes`.
+- The levels are vanilla levels: our level minus 10. Our maximum of 49 means that the chunk has no ticket. It becomes the vanilla `ChunkLevel.MAX_LEVEL + 1`, which is 45.
+- Changes within one tick give one event with the first old level and the last new level. A chunk with an equal first and last level gives none. The documentation of the event says so.
+- The event has no `ChunkHolder`. No mod of the scan needs it on our side: `World` answers for the position.
+
+Rejected alternative: an event for each step inside `ChunkLoading`. It runs under the lock of the chunk loading.
+
+#### Chunk data events
+
+Immersive Engineering and Mekanism mark chunks for a later ore generation, and Chisel stores its offsets. Architectury wraps both events, and Crash Utilities removes blocks of a loading chunk. They wrote own root keys in 21.1. In 26.4.1 `getData()` is the record `SerializableChunkData`, which has no place for an own key. NeoForge sends custom data to the attachments, and our API has them (`ironpumpkin_mods::attachments`).
+
+NeoForge: `ChunkMap.scheduleChunkLoad` fires `Load` after the read, also for a chunk in generation. `ChunkMap.save` fires `Save` after `SerializableChunkData.copyOf` and before the write. Neither can be cancelled.
+
+`ChunkData` is our counterpart of the record. The events are in the new file `crates/pumpkin-core/src/plugin/api/events/world/chunk_data.rs`:
+
+```rust
+pub struct ChunkDataLoadEvent { pub world: Arc<World>, pub data: SyncChunk, pub chunk_type: ChunkType }
+pub struct ChunkDataSaveEvent { pub world: Arc<World>, pub data: SyncChunk }
+pub enum ChunkType { Proto, Level }
+```
+
+Load:
+- The arm `RecvChunk::IO` of `receive_chunk` puts the new entry `LoadedChunkChange::Read(SyncChunk, ChunkType)` into the change queue before `publish_chunk` puts `Loaded`. It does so only while a handler listens. `chunk_changes` fires the event in the world tick, so the event comes before `ChunkLoad` of the same chunk.
+- `process_loaded_chunk` turns a chunk in generation into a `ProtoChunk`, so it hands the read `ChunkData` on beside it. Its type is `Proto`. A change of this data does not reach the generation. The documentation says so.
+- A full chunk without stored light runs through the light pass again before it is public. The arm marks its holder. The entry `Read` comes when that pass publishes the chunk, with the live chunk and the type `Level`, so an attachment that a handler sets stays.
+- A chunk that becomes public again from memory was not read, so it has no event.
+- For a full chunk, `data` is the live chunk. A handler that edits blocks or attachments edits the world. The chunk can be public for up to one tick before the event.
+
+Save:
+- `Snapshot::take_rest` copies the chunks under the lock `pass`, so the event cannot fire there. `Saves::write` puts the snapshot into its queue and starts a task. The task first fires the event for each copy of `QueuedTerrain`, with no lock held, and then takes the lock `writer`.
+- Two of these tasks can overtake each other. Each queue entry therefore has a gate. The writer takes the first entry and waits for its gate before it writes. The gate also opens when a handler panics, and it is open from the start when no handler listens.
+- `data` is the copy that the save writes. A change of its blocks or block entities reaches the file. A change of the live chunk reaches the next save. The event fires once per copy and write attempt.
+- A handler must not wait for a save, because that save waits for this one. It can start one. The documentation says so.
+- `Level::shutdown` writes the copies that no save took. `pumpkin-world` has no event bus, so no event fires for them. A mod loses nothing: its own data is in the attachments, and each copy has them.
+- An unload puts the copy into the waiting terrain. The next save writes it and fires the event then.
+
+The upstream event `ChunkSave` has no fire site and stays as it is.
+
+Fail-safe: a chunk that does not read fires no `Load`, and its bytes stay as the read path keeps them today.
+
+Rejected alternatives:
+- Wait for the handlers in the chunk scheduler. A tick that waits for a chunk then waits for itself.
+- Fire `Save` in `copy_changed`. It holds the lock of the waiting terrain and `pass`.
+- A map of own root keys in `ChunkData`. NeoForge 26.4.1 has none.
+
+#### Entity size event
+
+Create, Create: Hypertube and Puzzles Lib listen. Create sets the size of a player in a cardboard armor and of its deployer player.
+
+NeoForge: `EventHooks` posts the event in the constructor of `Entity` with the standing pose, and in `Entity.refreshDimensions` before the position is corrected. A handler sets the new size, and the eye height is part of it. `fudgePositionAfterSizeChange` reads the size of the pose without the event.
+
+```rust
+pub struct EntitySizeEvent {
+    pub subject: SizeSubject,
+    pub pose: EntityPose,
+    pub old_size: EntityDimensions,
+    pub new_size: EntityDimensions,
+}
+pub enum SizeSubject {
+    /// The entity is in its constructor: no handle exists.
+    Constructing { entity_type: &'static EntityType, uuid: Uuid, world: Arc<World> },
+    Live(Arc<dyn EntityBase>),
+}
+```
+
+- `Entity::from_uuid_with_id` fires it before the constructing event of `entity_events.rs`. `refresh_dimensions_into` fires it before it swaps `entity_dimension`. Both sites use the helpers `listening` and `live`.
+- The part constructor and `fudge_position_after_size_change_of` do not change.
+- `refresh_dimensions_into` has callers in `shulker.rs`, `spawn.rs`, `living.rs`, `ageable.rs`, `area_effect_cloud.rs` and `entity/mod.rs`. The task moves a call out of a guard where one is held.
+- A size that is not finite or is negative is an error of the handler: the event keeps the old size and logs it once.
+
+The size is not saved.
+
+#### Default components
+
+Farmer's Delight, Cataclysm, Puzzles Lib, Functional Storage, Iron's Spellbooks and Relics change the default components of vanilla or own items. Relics uses `modifyMatching`.
+
+NeoForge: `ModifyDefaultComponentsEvent.modify` and `modifyMatching` collect initializers. `DataComponentModifiers.apply` runs for each item the initializer of the item, then those of the matching predicates in the order of the calls. A NeoForge client with the same mods computes the same defaults.
+
+```rust
+impl NativeMod { fn modify_default_components(&self, event: &mut ModifyDefaultComponentsEvent) {} }
+impl ModifyDefaultComponentsEvent {
+    pub fn modify(&mut self, item: &str, edit: impl Fn(&mut DefaultComponents) + 'static) -> Result<(), RegistrationError>;
+    pub fn modify_matching(&mut self, matches: impl Fn(&'static Item) -> bool + 'static, edit: impl Fn(&mut DefaultComponents) + 'static);
+}
+impl DefaultComponents {
+    pub fn get<T: DataComponentImpl + 'static>(&self) -> Option<&T>;
+    pub fn set<T: DataComponentImpl + 'static>(&mut self, value: T);
+    pub fn remove(&mut self, id: DataComponent);
+    pub fn set_custom(&mut self, name: &str, value: NbtTag) -> Result<(), RegistrationError>;
+    pub fn remove_custom(&mut self, name: &str);
+}
+```
+
+- The event runs once, after the content freeze and before the first world opens. No later change exists, so the readers take no lock.
+- The new file `crates/pumpkin-data/src/default_components.rs` has the frozen table: item id to the full list of vanilla components, plus the list of mod components. `Item::default_components()` reads the table, else `Item.components`. A server without a change pays one compare.
+- These readers of `Item.components` call it: `get_data_component`, `get_data_component_by_id`, `has_data_component` and `default_component` in `item_stack/mod.rs`, `color_from_item` in `cushion.rs`, `get_dye_color_from_item` in `animal.rs`, `get_food_points` in `villager/data.rs`, `get_item_data_component` in `loot/predicates.rs`, and the test reader in `codec/data_component.rs`. The task searches again for others before it starts.
+- A mod component type has no default today: `ItemStack::custom_components` has values only. Its entry becomes `(u16, Option<NbtTag>)`, where `None` is a removal, as in `patch`. `get_custom_component` falls back to the default, and a redundant entry drops out as `is_redundant` does for the vanilla types. The NBT form of a removal is `!modid:name`, and the network form is the removal list of the patch.
+- A `Real` client has the same defaults, so it gets the patch as it is.
+- A `Display` client has the vanilla defaults. `ItemStack::client_form` gets the parameter `ids: ContentIds`. For `Display` it adds each changed default that the patch does not name, as a value or as a removal. `HashedStack::matches` uses the same form, so the click check agrees with the client.
+
+Saved data: a save has the patch only, compared with the current defaults, as on NeoForge. A stack without an entry follows the default. When the mod goes, the stack has the vanilla default again and loses nothing. An entry that equals the current default is dropped at the load, as in vanilla.
+
+Rejected alternatives:
+- Write the changed defaults into each stack. Every save then holds them, and they stay when the mod goes.
+- Leak a new `Item` per changed item. The items are compared by id and address in upstream code.
+
+#### Cauldron interactions
+
+NeoForge: `CauldronInteractions.registerCustomInteractions` posts `RegisterCauldronInteractionEvent.Dispatcher`, then `.Interaction`. A dispatcher has a name and belongs to a cauldron block. The vanilla names are `empty`, `water`, `lava` and `powder_snow`. An interaction is for an item or a tag, in one dispatcher or in all. An unknown dispatcher is an error. `CauldronInteraction.Dispatcher.get` asks the tags first, then the item. A later entry for an item replaces the vanilla one.
+
+Eleven mods use the 21.1 form, as AE2, Mekanism, CC: Tweaked, Supplementaries and Sophisticated Storage do. Create: Dragons Plus and Iron's Spellbooks have their own dispatcher.
+
+```rust
+// ironpumpkin_mods::fluids::cauldron
+pub type CauldronInteraction = Arc<dyn Fn(&mut CauldronUse<'_>) -> BlockActionResult + Send + Sync>;
+pub enum CauldronItem<'a> { Item(&'a str), Tag(&'a str) }
+impl NativeMod { fn register_cauldron_interactions(&self, event: &mut RegisterCauldronInteractionEvent) {} }
+impl RegisterCauldronInteractionEvent {
+    pub fn dispatcher(&mut self, name: &str, blocks: &[&str]) -> Result<(), RegistrationError>;
+    pub fn interaction(&mut self, dispatcher: &str, item: CauldronItem<'_>, run: CauldronInteraction) -> Result<(), RegistrationError>;
+    pub fn interaction_for_all(&mut self, item: CauldronItem<'_>, run: CauldronInteraction) -> Result<(), RegistrationError>;
+}
+impl CauldronUse<'_> {
+    /// Changes the cauldron when it still has the state of this use, with the level event.
+    pub fn change(&mut self, new_state: BlockStateId, reason: CauldronChangeReason) -> bool;
+}
+```
+
+- `CauldronUse` has the world, the position, the state, the player, the hand and `item_stack`.
+- The host calls the hook of all mods in two passes, first with the dispatchers, then with the interactions. So a mod can use the dispatcher of another mod.
+- The frozen table is the new file `crates/pumpkin-core/src/block/cauldron_interactions.rs`, by block id. `CauldronBlock::use_with_item` reads it at its top. An empty table costs one compare.
+- The lookup order is: the vanilla tag entries, the mod tag entries, the mod item entries, then the vanilla item chain of `use_with_item`. A mod can replace a vanilla item entry. The vanilla tag entries win, as in `Dispatcher.get`.
+- A mod cauldron block that names a dispatcher uses the behaviour of `CauldronBlock` for an item.
+- An interaction calls `change` first. When it gives `false`, another player was faster, and the interaction returns `Pass` with no item taken and no item given. `change` is `change_cauldron`, which compares the state in the write itself.
+
+No saved data. 6.22 comes first, because it edits the same function.
+
+Rejected alternative: move the vanilla chain into the table. It rewrites an upstream file for no new behaviour.
+
+#### Auxiliary light
+
+Create, Elevator Mod, FramedBlocks and Twilight Forest write the light manager. Of the 54 block classes in the scan that override `getLightEmission`, most read the block state only. Our luminance per state covers these. The others read the light manager or a block entity, and the documentation of `IBlockExtension.getLightEmission` sends the second group to the light manager.
+
+NeoForge: `LevelChunkAuxiliaryLightManager` has a level from 0 to 15 per position. A change starts a light check and marks the chunk unsaved. The chunk saves the list `neoforge:aux_lights` with `pos` and `level`. `BlockLightEngine.getEmission`, `ChunkAccess.findBlockLightSources`, `LightEngine.hasDifferentLightProperties` and the spawn check read the emission by position. `PlayerChunkSender.sendChunk` sends the chunk packet and `AuxiliaryLightDataPayload` in one bundle, also with an empty map. NeoForge does not send a later change: the block entity of the mod does.
+
+```rust
+// ironpumpkin_mods::content
+impl BlockBuilder {
+    /// The light of a state for the auxiliary level at its position. `emission` is pure.
+    pub fn dynamic_light(self, emission: impl Fn(&BlockProperties, u8) -> u8 + 'static) -> Self;
+}
+// pumpkin_core::world
+impl World {
+    /// `None` when the chunk is not loaded.
+    pub fn aux_light(&self, pos: &BlockPos) -> Option<u8>;
+    pub fn set_aux_light(&self, pos: &BlockPos, level: u8) -> bool;
+    pub fn remove_aux_light(&self, pos: &BlockPos) -> bool;
+    pub fn light_emission(&self, pos: &BlockPos) -> u8;
+}
+```
+
+- The freeze evaluates `emission` for each state and each level. The new file `crates/pumpkin-data/src/dynamic_light.rs` holds 16 bytes per state of a block with dynamic light. So no code of a mod runs under the locks of the light engine.
+- `ChunkData` gets the field `aux_lights`: a small map with its own lock. The lock is a leaf: no code takes another lock while it holds it. `set_aux_light` changes the map, releases it, marks the chunk dirty and calls `update_lighting_at`, whose queue takes no lock.
+- One function `emission_at(chunk, pos, state)` gives the luminance of the state, or the table value for a dynamic state. These sites call it: `luminance_of` in `lighting/provider.rs`, both reads in `lighting/runtime/block.rs`, the stale check in `lighting/runtime/mod.rs`, `seed_proto_column` and `seed_level_column` in `lighting/engine/block.rs`, and the spawn check in `natural_spawner.rs`.
+- `has_different_light_properties` answers true when one state is dynamic. `max_luminance` of a palette and the emitter sections of `proto_chunk.rs` count a dynamic state as 15, so no section with one is skipped.
+- A position whose block changes keeps its level, as on NeoForge. The block entity of the mod removes it.
+- `chunk_sender.rs` sends the bundle to a `Real` connection only, in `encode_batch` and `encode_batch_shared`. The payload has the chunk position and a map from a block position to a byte. The bytes of the form come from `NeoForgeStreamCodecs.CHUNK_POS`, `BlockPos.STREAM_CODEC` and `ByteBufCodecs.BYTE`.
+- A `Display` client gets the light sections, which hold the result. It shows the light of its display block after a local change until the next light update.
+
+Saved data: a full chunk writes `neoforge:aux_lights` only when it has an entry. The Anvil form is the NeoForge form. The pump form stores the same list. An entry that does not decode, or whose position is outside the chunk, stays in the save unchanged and has no effect. An entry of an absent mod also stays, because the map does not depend on the block.
+
+Rejected alternatives:
+- A callback in the light engine. It runs under the light locks and on the light threads, and the owner of the state can be gone.
+- A light state per level (16 states per block). It needs state ids that a NeoForge client does not have.
+
+#### Entity data serializers
+
+NeoForge: `CommonHooks.getSerializerId` gives a mod serializer the id 256 plus its registry id. The registry is synced.
+
+```rust
+impl ModInit {
+    pub fn register_entity_data_serializer(&mut self, name: &str) -> Result<EntityDataSerializer, RegistryError>;
+}
+impl EntityDataSerializer {
+    /// After the freeze.
+    pub fn data_type(&self) -> MetaDataType;
+}
+```
+
+- The names go to the row `neoforge:entity_data_serializers` of the id table (6.2). `data_type` has the id 256 plus the index in that row.
+- The value of `Metadata` writes its own bytes, as each vanilla value does. The mod gives a value type with the byte form of its Java codec.
+- `Metadata::write` leaves an entry with an id of 256 or more out for a `Display` connection. The client would disconnect on an unknown serializer.
+- `SynchedEntityData::write_canonical` keeps the entry, because it writes the `Real` form.
+
+No saved data holds a serializer id.
 
 ## Files each decision touches
 
@@ -880,22 +1261,22 @@ Several tasks need the same large files. This table gives the functions that eac
 
 | File | Tasks |
 |:--|:--|
-| `crates/pumpkin-data/src/dynamic_ids.rs` | 6.2 creates it with every sync row, the order function and the slot of the attachment types. Each of these tasks adds the mod names of its registry to one row: 6.4, 6.5, 6.10, 6.11, 6.12, 6.13, 6.15, 6.18, 6.48, 6.49 |
-| `crates/pumpkin-data/src/dynamic.rs` | 6.41 (the tag functions), 6.4 (the content kind), then 6.18 (the content kind), 6.44 (`BlockDefinition` and the state loop) |
-| `crates/pumpkin-core/src/net/java/configuration_tasks.rs` | 6.2 only: it reads the row list of `dynamic_ids.rs` |
-| `crates/ironpumpkin-mods/src/registry.rs` | 6.4, then 6.18 (both the match arms of `ContentKind`), 6.13 (the freeze of the custom registries) |
+| `crates/pumpkin-data/src/dynamic_ids.rs` | 6.2 creates it with every sync row, the order function and the slot of the attachment types. Each of these tasks adds the mod names of its registry to one row: 6.4, 6.5, 6.10, 6.11, 6.12, 6.13, 6.15, 6.18, 6.48, 6.49, 6.70. 6.60 adds the alias lookup |
+| `crates/pumpkin-data/src/dynamic.rs` | 6.41 (the tag functions), 6.4 (the content kind), then 6.18 (the content kind), 6.44 (`BlockDefinition` and the state loop), 6.60 (the three `*_by_name` functions and `RegistryError`), 6.61 (`EntityTypeDefinition`) |
+| `crates/pumpkin-core/src/net/java/configuration_tasks.rs` | 6.2 (it reads the row list of `dynamic_ids.rs`), then 6.60 (the aliases of a snapshot) |
+| `crates/ironpumpkin-mods/src/registry.rs` | 6.4, then 6.18 (both the match arms of `ContentKind`), 6.13 (the freeze of the custom registries), 6.60 (`resolve` and `id_of`) |
 | `crates/ironpumpkin-mods/src/registration.rs` | 6.4 (`BlockEntityTypeAddBlocksEvent`), 6.49 (`ExtendPoiTypesEvent`), 6.13 (`NewRegistryEvent`), 6.44 (the sound set of a block), 6.29 (the hooks of a builder) |
 | `crates/pumpkin-core/src/plugin/api/events/registries.rs` | 6.4, then 6.18 (the match arm of `ContentKind`) |
-| `crates/pumpkin-data/src/item_stack/mod.rs` | 6.47 (the patch functions), 6.48 (the matches on `IDSet`), 6.36 (`should_apply_durability_damage_with`) |
+| `crates/pumpkin-data/src/item_stack/mod.rs` | 6.47 (the patch functions), 6.48 (the matches on `IDSet`), 6.36 (`should_apply_durability_damage_with`), 6.67 (the readers of the default components and `custom_components`) |
 | `crates/pumpkin-data/src/data_component_impl/hash_ops.rs` | 6.47 (the patch hash), 6.48 (the hash of `IDSet`) |
 | `crates/ironpumpkin-mods/src/transfer/mod.rs` | 6.47 (the type and its handler), 6.20 (the hover name), 6.22 (the `mod` lines) |
 | `crates/pumpkin-core/src/content/behaviour.rs` | 6.18 (the fluid table), 6.19 (one `ModFlowingFluid` per fluid) |
 | `crates/pumpkin-core/src/server/mod.rs` | 6.25 (`load_datapacks`), 6.52 (the dimensions of the start and `create_world_with_generator`) |
-| `crates/pumpkin-core/src/net/java/login/known_packs.rs` | 6.41 (the tags), 6.43 (the registry data per connection), 6.36 (the form of an enchantment), 6.45 (the mod registries), 6.32 (the attributes of a mod biome and a mod dimension type) |
-| `crates/pumpkin-core/src/entity/mod.rs` | 6.6 (the shears of a leash), 6.44 (the step sound), 6.21 (the fluid scan) |
-| `crates/pumpkin-core/src/entity/living.rs` | 6.48 (the matches on `IDSet`), 6.36 (protection and equipment drops), 6.44 (the fall sound), 6.21 (travel, jump and air) |
+| `crates/pumpkin-core/src/net/java/login/known_packs.rs` | 6.41 (the tags), 6.43 (the registry data per connection), 6.36 (the form of an enchantment), 6.45 (the mod registries), 6.32 (the attributes of a mod biome and a mod dimension type), 6.62 (the damage types of a `Display` connection) |
+| `crates/pumpkin-core/src/entity/mod.rs` | 6.6 (the shears of a leash), 6.44 (the step sound), 6.21 (the fluid scan), 6.61 (`collect_parts`), 6.66 (`from_uuid_with_id` and `refresh_dimensions_into`) |
+| `crates/pumpkin-core/src/entity/living.rs` | 6.48 (the matches on `IDSet`), 6.36 (protection and equipment drops), 6.44 (the fall sound), 6.21 (travel, jump and air), 6.62 (`get_death_message`), 6.66 (a call of the size refresh) |
 | `crates/pumpkin-core/src/entity/player.rs` | 6.5 (the open functions, the click check and the property packet), 6.44 (the muffled step sound), 6.21 (swim and mining speed), 6.36 (the damage of an attack) |
-| `crates/pumpkin-core/src/world/mod.rs` | 6.4 (block entity load and data swap), 6.7 (one field and one unload call), 6.16 (forced chunks and natural spawning), 6.41 (the tags packet of a reload), 6.46 (fluid height and shape), 6.49 (the queries by type) |
+| `crates/pumpkin-core/src/world/mod.rs` | 6.4 (block entity load and data swap), 6.7 (one field and one unload call), 6.16 (forced chunks and natural spawning), 6.41 (the tags packet of a reload), 6.46 (fluid height and shape), 6.49 (the queries by type), 6.64 and 6.65 (the drain of the chunk changes, one after the other) |
 | `crates/pumpkin-data/src/fluid.rs` | 6.18, then 6.46 (the extra state index) |
 | `crates/pumpkin-core/src/block/fluid/flowing_trait.rs` | 6.17 (`try_flow`, `flow_to_sides`), then 6.19 (the nested steps), then 6.46 (source and amount) |
 | `crates/pumpkin-core/src/block/fluid/mod_flowing.rs` | 6.19 creates it, then 6.46 |
@@ -914,29 +1295,36 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-world/src/generation/carver/mod.rs` | 6.28, then 6.51 |
 | `crates/pumpkin-world/src/generation/feature/placed_features.rs` | 6.25, 6.26, 6.27 (the arm of a modifier type), 6.59 (the lookup of a replaced feature) |
 | `crates/pumpkin-world/src/biome/mod.rs` | 6.32 (the vanilla name lookups), 6.53 (the arm `Mod` of `ActiveBiomeSupplier`) |
-| `crates/pumpkin-core/src/world/spawner/natural_spawner.rs` | 6.28 (the biome spawns), 6.58 (`structure_spawn_override_at`) |
+| `crates/pumpkin-core/src/world/spawner/natural_spawner.rs` | 6.28 (the biome spawns), 6.58 (`structure_spawn_override_at`), 6.69 (the light check of a spawn) |
 | `crates/pumpkin-core/src/command/commands/locate.rs` | 6.32 (the biome names), 6.55 (`wanted_structures` and the set list), 6.56 (the search for a mod placement) |
 | `crates/pumpkin-data/src/data_component_impl/combat.rs` | 6.48 (the matches on `IDSet`), 6.36 (`read_enchantment_levels`) |
 | `crates/pumpkin-util/src/loot_table.rs` | 6.14 (the `Custom` arms), 6.36 (the arm of `LootCondition`) |
 | `crates/pumpkin-core/src/world/loot/mod.rs` | 6.6 (the shears checks), 6.14 (the `Custom` arms), 6.36 (the test of the new arm) |
 | `crates/pumpkin-core/src/world/loot/generation.rs` | 6.41 (the tag members of an item entry), 6.6 (the shears checks), 6.14 (the `Custom` arms), 6.36 (the arm of `LootFunctionKind::EnchantRandomly`) |
 | `crates/pumpkin-core/src/world/loot/modifiers.rs` | 6.3 (`LootModifierTypes`), 6.6 (the shears check of a condition), 6.14 (the `Custom` arms), 6.9 (the tests) |
-| `crates/pumpkin-core/src/entity/combat.rs` | 6.6 (the sword check of a sweep), 6.36 (the damage and the effects after an attack) |
+| `crates/pumpkin-core/src/entity/combat.rs` | 6.6 (the sword check of a sweep), 6.36 (the damage and the effects after an attack), 6.62 (`CombatTracker::get_death_message`) |
 | `crates/pumpkin-core/src/entity/mob/equipment.rs` | 6.48 (the matches on `IDSet`), 6.36 (the enchantments of a spawned mob) |
 | `crates/pumpkin-core/src/entity/passive/villager/mod.rs` | 6.7 (`wants_to_pick_up`), 6.36 (`enchanted_book_offer_items` and `enchant_trade_item`) |
 | `crates/pumpkin-core/src/block/blocks/campfire.rs` | 6.6 (`use_with_item`), 6.36 (`on_entity_collision`) |
-| `crates/pumpkin-core/src/plugin/level_events.rs` | 6.6 (`tool_modification`), 6.15 (`game_rule_changed`) |
+| `crates/pumpkin-core/src/plugin/level_events.rs` | 6.6 (`tool_modification`), 6.15 (`game_rule_changed`), 6.64 (a new function), 6.65 (`chunk_changes`) |
 | `crates/pumpkin-core/src/world/environment/weather.rs` | 6.28 (the climate reads), 6.49 (`find_lightning_rod`) |
 | `crates/pumpkin-data/src/loaded_tags.rs` | 6.41, then 6.36 (the enchantment registry), 6.49 (the names of the id table) and 6.32 (the names of mod biomes) |
-| `crates/pumpkin-protocol/src/codec/data_component.rs` | 6.2 (potions and map decorations), 6.4 (the `block_entity_data` component), 6.48 (the functions of `IDSet`) |
+| `crates/pumpkin-protocol/src/codec/data_component.rs` | 6.2 (potions and map decorations), 6.4 (the `block_entity_data` component), 6.48 (the functions of `IDSet`), 6.67 (a test reader) |
 | `crates/pumpkin-inventory/src/player/player_screen_handler.rs` | 6.5 (the test player), 6.48 (a test value of `IDSet`) |
 | `crates/pumpkin-wasm-host/src/events/mod.rs` | 6.15 and 6.36, both in `handle_dyn`, one after the other |
-| `crates/pumpkin-world/src/generation/proto_chunk.rs` | 6.4 (`ensure_block_entity` and the block entity type list), 6.25 (the feature step), 6.32 (the order of the feature step), 6.55 (the structure steps and `structure_biomes`), 6.56 (`structure_references_in_chunk`) |
+| `crates/pumpkin-world/src/generation/proto_chunk.rs` | 6.4 (`ensure_block_entity` and the block entity type list), 6.25 (the feature step), 6.32 (the order of the feature step), 6.55 (the structure steps and `structure_biomes`), 6.56 (`structure_references_in_chunk`), 6.69 (the emitter sections) |
 | `crates/pumpkin-world/src/world_info/data_files.rs` | 6.15 (the game rule functions), 6.16 (`write_forced_chunks`), 6.52 (a dimension that a mod creates) |
 | `crates/pumpkin-world/src/world_info/mod.rs` | 6.15 (the game rules), 6.53 (`BiomeSource`) |
 | `crates/ironpumpkin-mods/src/capabilities/mod.rs` | 6.4 (the registration for a mod type), 6.47 (the use of `FluidResource`), 6.22 (the handler of a cauldron) |
+| `crates/pumpkin-core/src/block/blocks/cauldron.rs` | 6.22, then 6.68 (the top of `use_with_item`) |
+| `crates/ironpumpkin-mods/src/fluids/cauldron.rs` | 6.22 creates it, then 6.68 |
+| `crates/pumpkin-core/src/content/mod.rs` | 6.2 (the freeze), 6.60 (the manifest and the placeholders), 6.61, 6.67 and 6.69 (one freeze call each) |
+| `crates/ironpumpkin-mods/src/content.rs` | 6.61 (`EntityTypeBuilder`), 6.63 and 6.69 (one function each of `BlockBuilder`) |
+| `crates/ironpumpkin-mods/src/lib.rs` | 6.60, 6.62 and 6.70 (one function each of `ModInit`), 6.67 and 6.68 (one hook each of `NativeMod`) |
+| `crates/pumpkin-world/src/chunk/format/mod.rs` | 6.32 (the biomes of an absent mod), 6.69 (the light list) |
+| `crates/pumpkin-protocol/src/java/client/play/entity_metadata.rs` | 6.2 (particle ids), then 6.70 (`Metadata::write`) |
 | `crates/pumpkin-core/Cargo.toml` | 6.10 and 6.23: one `[[bench]]` entry each |
-| this file | 6.1 (the row map), 6.31 (the last world generation design pass) |
+| this file | 6.1 (the row map), 6.31 (the last world generation design pass), 6.33 (the section "The remaining rows") |
 
 Each task puts its test mod entry in a new file of `crates/ironpumpkin-test-mod/src/` and adds one `mod` line and one call to `lib.rs`. The parent module of a new file gets its `mod` line in alphabetical order. Two tasks can add such lines to the same file; the later merge resolves the conflict. Each task puts its API in a new module of `crates/ironpumpkin-mods/src/`, except 6.5 (`menus/`).
 
@@ -957,6 +1345,9 @@ This change adds save data. It writes no new data into a world without mod conte
 - Mod block entities save under the full type name. A world that loses the mod keeps the NBT and writes it back.
 - Mod POI records and mod custom stats save under their names. A world that loses the mod keeps a POI record of an unknown type: the store keeps the name of each record, and a query skips a name that it does not know (`typed_record` in `crates/pumpkin-world/src/poi/mod.rs`). The stats file keeps unknown stat keys (`parse_statistics`).
 - Mod game rules save under `modid:rule` keys in the game rule data. Unknown keys stay.
+- An aliased name loads as its new entry, and the next save writes the new name. The content manifest keeps the entry of the old name and its alias, so both names get a placeholder when the mod goes.
+- The auxiliary light of a full chunk saves under the NeoForge key `neoforge:aux_lights`, only when it has an entry. An entry that does not decode stays unchanged.
+- A changed default component is not in a save. A stack of a server without the mod follows the vanilla default.
 - Mod fluids save under the full fluid name in the scheduled fluid ticks. A world that loses the mod keeps those ticks: the chunk holds the saved form of a tick of an unknown fluid (`read_pump_v4_fluid_table` in `crates/pumpkin-world/src/chunk/format/mod.rs`) and writes it back, and the tick does not run. Vanilla drops it. The liquid block of an absent mod becomes an M2 placeholder with the liquid flag. It shows the display fluid, it does not flow, and it keeps its name and level in the save. `Fluid::of_block_state` answers water for it, so an entity in it is in water.
 - Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The tickets of an absent mod stay in the file, inactive, as the decision "Chunk tickets" says.
 - Fluid stacks of the transfer handlers save with the full fluid name. The record of an unknown fluid stays in its index, inactive, as the section "Fluid resources" says.
@@ -967,7 +1358,7 @@ This change adds save data. It writes no new data into a world without mod conte
 
 ## Issue planning
 
-Before a task starts, the orchestrator writes its issue. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants), the files the task creates or changes, and the acceptance criteria from the specs. The design and the research are its sources. An agent reports `question` on a contract that its issue does not fix. Tasks 6.30, 6.33, 6.34 and 6.35 get a design note in their issue first, because they have no decision here.
+Before a task starts, the orchestrator writes its issue. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants), the files the task creates or changes, and the acceptance criteria from the specs. The design and the research are its sources. An agent reports `question` on a contract that its issue does not fix. Tasks 6.30, 6.34 and 6.35 get a design note in their issue first, because they have no decision here.
 
 ## Verification
 
@@ -999,6 +1390,10 @@ Before a task starts, the orchestrator writes its issue. The issue fixes the pub
 - [A mod structure moves the index of a vanilla structure in its generation step, so the blocks inside that structure differ in new chunks.] -> This is the NeoForge order, as for the features. Positions, layouts and existing chunks do not change.
 - [A mod chunk generator, a mod carver or a mod density function is slow, and it runs in the generation hot path.] -> Only a dimension that names it pays the cost. The vanilla dimensions run the generated values.
 - [A mod dimension opens with a wrong generator and writes wrong terrain.] -> An unknown name in a dimension file is an error, and the server does not open the dimension.
+
+- [A handler of the chunk save event waits for a save and stops all saves.] -> The writer waits for the handlers of its snapshot, so the documentation of the event forbids it. A handler that starts a save and returns is safe, and a test does it.
+- [An alias rewrites the names of a world, and the mod then goes.] -> The manifest keeps the alias and both entries, so the data stays under both names. A test removes the mod and adds it again.
+- [A `Real` client extends an enum that our server does not extend, and it disconnects.] -> 6.62 covers the death message types and the damage effects. The other extensible enums have no counterpart.
 
 ## Open Questions
 
