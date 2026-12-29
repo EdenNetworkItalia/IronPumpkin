@@ -212,14 +212,14 @@ impl ContainerLoot {
     /// `roll` gets the table and the seed and runs with no lock held. It returns `None` to leave
     /// the table pending, else the loot, the random source of the roll and a guard that lives
     /// until the loot is in place. The loot of a table that another access ended is discarded.
-    /// Returns the key of the table that this call ended.
+    /// Returns the key of the table that this call ended, and the guard.
     pub(crate) fn roll_into<const N: usize, G>(
         &self,
         items: &RwLock<[ItemStack; N]>,
         roll: impl FnOnce(&str, i64) -> Option<(Vec<ItemStack>, RollRandom, G)>,
-    ) -> Option<String> {
+    ) -> Option<(String, G)> {
         let pending = self.lock().clone()?;
-        let (loot, mut random, _guard) = roll(&pending.table, pending.seed)?;
+        let (loot, mut random, guard) = roll(&pending.table, pending.seed)?;
         let mut items = items.write().unwrap_or_else(PoisonError::into_inner);
         let mut current = self.lock();
         if current.as_ref() != Some(&pending) {
@@ -227,10 +227,11 @@ impl ContainerLoot {
         }
         *current = None;
         place_items_in_slots(items.as_mut_slice(), loot, random.rng());
-        Some(pending.table)
+        Some((pending.table, guard))
     }
 
-    /// Vanilla `RandomizableContainer.unpackLootTable`. Returns whether loot can have landed.
+    /// Vanilla `RandomizableContainer.unpackLootTable`. `landed` runs when loot can have landed,
+    /// while an unload of the chunk still waits for it.
     ///
     /// A table that no data pack has stays pending: it gives its loot when the pack returns.
     pub fn unpack<const N: usize>(
@@ -238,10 +239,11 @@ impl ContainerLoot {
         entity: &dyn BlockEntity,
         items: &RwLock<[ItemStack; N]>,
         access: LootAccess<'_>,
-    ) -> bool {
+        landed: impl FnOnce(),
+    ) {
         // An import of a Wasm plugin reaches a roll through many calls. A Wasm handler of its
         // events would wait for the store that the import holds.
-        guest_call::native_handlers_only(|| self.unpack_in_place(entity, items, access))
+        guest_call::native_handlers_only(|| self.unpack_in_place(entity, items, access, landed));
     }
 
     fn unpack_in_place<const N: usize>(
@@ -249,12 +251,13 @@ impl ContainerLoot {
         entity: &dyn BlockEntity,
         items: &RwLock<[ItemStack; N]>,
         access: LootAccess<'_>,
-    ) -> bool {
+        landed: impl FnOnce(),
+    ) {
         if !self.is_pending() {
-            return false;
+            return;
         }
         let Some(world) = self.world.get().and_then(Weak::upgrade) else {
-            return false;
+            return;
         };
         let position = entity.get_position();
         let container = (Arc::as_ptr(&world) as usize, position);
@@ -262,12 +265,12 @@ impl ContainerLoot {
         // A handler or a loot modifier that reads the container which rolls finds it packed. A
         // removal cannot wait for that roll: its block is gone.
         if !removal && ROLLING.with_borrow(|containers| containers.contains(&container)) {
-            return false;
+            return;
         }
         // The roll fires plugin events. Under a menu lock the container stays packed:
         // `Player::unpack_menu_loot` rolls it before the menu is locked.
         if !removal && MenuScope::is_entered() {
-            return false;
+            return;
         }
         // A hopper or a screen can hold an entity that left its chunk, which is in the save.
         let is_live = || {
@@ -278,7 +281,7 @@ impl ContainerLoot {
                         .is_some_and(|live| std::ptr::addr_eq(Arc::as_ptr(&live), entity))
         };
         if !is_live() {
-            return false;
+            return;
         }
         let player = match access {
             LootAccess::Open(player) => Some(player),
@@ -310,16 +313,20 @@ impl ContainerLoot {
             let hold = (!removal).then(|| world.level.hold_unloads());
             is_live().then_some((loot, random, hold))
         });
-        let Some(key) = ended else {
+        let Some((key, hold)) = ended else {
             // Another thread can have placed the loot in the meantime.
-            return !self.is_pending();
+            if !self.is_pending() {
+                landed();
+            }
+            return;
         };
+        landed();
+        drop(hold);
         // TODO vanilla `CriteriaTriggers.GENERATE_LOOT` runs before `setLootTable(null)`.
         if let Some(player) = player {
             player.trigger_advancement(AdvancementTrigger::PlayerGeneratesContainerLoot {
                 loot_table_id: key,
             });
         }
-        true
     }
 }

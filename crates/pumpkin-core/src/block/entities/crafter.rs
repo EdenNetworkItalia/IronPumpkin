@@ -184,10 +184,10 @@ impl BlockEntity for CrafterBlockEntity {
 
     // A removal unpacks too, so a broken packed crafter drops its loot. Vanilla drops nothing: that loses data.
     fn unpack_loot(&self, access: super::LootAccess<'_>) {
-        if self.metadata.loot.unpack(self, &self.items, access) {
+        self.metadata.loot.unpack(self, &self.items, access, || {
             self.enable_filled_slots();
             self.mark_dirty();
-        }
+        });
     }
 
     fn move_content(self: Arc<Self>, to: &Arc<dyn BlockEntity>) {
