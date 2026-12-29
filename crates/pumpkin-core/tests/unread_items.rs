@@ -13,13 +13,18 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use pumpkin_core::block::entities::{BlockEntity, block_entity_from_nbt};
 use pumpkin_core::entity::item::ItemEntity;
+use pumpkin_core::entity::mob::conversion::{ConversionParams, convert_to};
 use pumpkin_core::entity::player::Player;
-use pumpkin_core::entity::{EntityBase, NBTStorage, r#type::from_type};
+use pumpkin_core::entity::{
+    EntityBase, NBTStorage,
+    r#type::{from_type, load_entity_from_nbt},
+};
 use pumpkin_core::net::ClientPlatform;
 use pumpkin_core::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
 use pumpkin_core::plugin::api::events::inventory::inventory_creative::InventoryCreativeEvent;
 use pumpkin_core::plugin::{BoxFuture, EventHandler, EventPriority, Payload};
 use pumpkin_core::server::Server;
+use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::entity::EntityType;
@@ -312,6 +317,56 @@ fn a_player_keeps_unreadable_equipment() {
     with_helmet.put_compound("equipment", saved());
     player.inventory().read_nbt_non_mut(&with_helmet);
     let kept = saved();
+    let helmet = ItemStack::read_item_stack(kept.get_compound("head").unwrap()).unwrap();
+    assert_eq!(helmet.item.id, Item::IRON_HELMET.id);
+    assert_eq!(kept.get_compound("ironpumpkin:head"), Some(&unreadable));
+    assert_eq!(kept.get_compound("tail"), Some(&tail));
+}
+
+/// The same for a mob, also when it becomes another mob.
+#[test]
+fn a_mob_keeps_unreadable_equipment() {
+    let _serial = start();
+    let unreadable = parse("{count:3}");
+    let tail = parse(&format!("{{{BACKPACK}}}"));
+    let saved = |zombie: &dyn EntityBase| {
+        let mut saved = NbtCompound::new();
+        zombie.save_nbt(&mut saved);
+        saved
+    };
+    let equipment = |nbt: &NbtCompound| nbt.get_compound("equipment").unwrap().clone();
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:zombie".into());
+    nbt.put_list("Pos", [8.5, 64.0, 8.5].map(NbtTag::Double).to_vec());
+    let mut worn = NbtCompound::new();
+    worn.put_compound("head", unreadable.clone());
+    worn.put_compound("tail", tail.clone());
+    nbt.put_compound("equipment", worn);
+    let load = |nbt: &NbtCompound| {
+        load_entity_from_nbt(nbt, Vector3::default(), &support::world()).unwrap()
+    };
+
+    let zombie = load(&nbt);
+    assert_eq!(
+        equipment(&saved(zombie.as_ref())).get_compound("head"),
+        Some(&unreadable)
+    );
+    let living = zombie.get_living_entity().unwrap();
+    living
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .put(&EquipmentSlot::HEAD, ItemStack::new(1, &Item::IRON_HELMET));
+    let zombie = load(&saved(zombie.as_ref()));
+    let drowned = convert_to(
+        zombie.get_mob().unwrap(),
+        &EntityType::DROWNED,
+        ConversionParams::single(true, false),
+        |_| {},
+    )
+    .unwrap();
+    let kept = equipment(&saved(drowned.as_ref()));
+    drowned.get_entity().remove();
     let helmet = ItemStack::read_item_stack(kept.get_compound("head").unwrap()).unwrap();
     assert_eq!(helmet.item.id, Item::IRON_HELMET.id);
     assert_eq!(kept.get_compound("ironpumpkin:head"), Some(&unreadable));

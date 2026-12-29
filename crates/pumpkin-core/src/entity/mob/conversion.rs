@@ -152,6 +152,8 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(slot, chance);
         }
+        drop((from_equipment, to_equipment));
+        to_living.copy_unread_equipment(from_living);
     }
 
     to_entity

@@ -5253,17 +5253,9 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         equipment.clear();
-        for (name, tag) in nbt
-            .get_compound("equipment")
-            .map_or_else(Default::default, |equipment| equipment.child_tags.iter())
-        {
-            if let Some(slot) = EquipmentSlot::get_from_name(name)
-                && let Some(compound) = tag.extract_compound()
-                && let Some(stack) = ItemStack::read_item_stack(compound)
-            {
-                equipment.put(slot, stack);
-            }
-        }
+        self.read_saved_equipment(nbt, |slot, stack| {
+            equipment.put(slot, stack);
+        });
         drop(equipment);
         let current = self.snapshot_equipped_stacks();
         for (slot, _) in previous.iter().chain(&current) {

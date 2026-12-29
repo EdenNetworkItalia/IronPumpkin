@@ -10136,19 +10136,11 @@ impl NBTStorage for PlayerInventory {
             }
         }
         if !pumpkin_data::item_stack::is_for_client() {
-            let mut unread = NbtCompound::new();
-            self.unread_equipment
+            let unread = self
+                .unread_equipment
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .write_into(&mut unread);
-            for (name, tag) in unread.child_tags {
-                // A new item has the slot: the entry waits beside it.
-                let mut name = name.to_string();
-                while equipment_compound.has(&name) {
-                    name = format!("ironpumpkin:{name}");
-                }
-                equipment_compound.put(&name, tag);
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            crate::entity::unread::write_equipment(&unread, &mut equipment_compound);
         }
         nbt.put_compound("equipment", equipment_compound);
         nbt.put("Inventory", NbtTag::List(items));
@@ -10196,29 +10188,16 @@ impl NBTStorage for PlayerInventory {
             self.unread_slots.set(unread);
         }
 
-        let mut unread = pumpkin_nbt::unread::Unread::<NbtCompound>::new();
-        if let Some(equipment) = equipment {
-            for (name, tag) in &equipment.child_tags {
-                // An entry that waited beside a new item takes its slot again when it is free.
-                let slot_name = name
-                    .strip_prefix("ironpumpkin:")
-                    .filter(|slot| !equipment.has(slot))
-                    .unwrap_or(name);
-                let slot = EquipmentSlot::get_from_name(slot_name);
-                if matches!(slot, Some(EquipmentSlot::MainHand(_))) {
-                    continue;
-                }
-                let stack = tag.extract_compound().and_then(ItemStack::read_item_stack);
-                if let (Some(slot), Some(stack)) = (slot, stack) {
+        let unread = equipment.map_or_else(Default::default, |equipment| {
+            crate::entity::unread::read_equipment(equipment, |slot, stack| {
+                if !matches!(slot, EquipmentSlot::MainHand(_)) {
                     self.entity_equipment
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .put(slot, stack);
-                } else {
-                    unread.keep(name, tag.clone());
                 }
-            }
-        }
+            })
+        });
         *self
             .unread_equipment
             .lock()

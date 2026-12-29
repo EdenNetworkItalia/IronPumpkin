@@ -1,10 +1,11 @@
-//! Saved data of effects, attributes and passengers whose type this server does not have, for
+//! Saved data of effects, attributes, equipment and passengers that this server does not read, for
 //! example because their mod is absent. It is inactive: only `EntityBase::save_nbt` writes it.
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use pumpkin_data::{data_component_impl::EquipmentSlot, entity::EntityType, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::block::state_nbt::{
@@ -16,12 +17,52 @@ use super::{Entity, living::LivingEntity};
 
 const EFFECTS: &str = "active_effects";
 const ATTRIBUTES: &str = "attributes";
+const EQUIPMENT: &str = "equipment";
+/// Before the slot name of an unread `equipment` entry that waits beside a new item.
+const WAITING: &str = "ironpumpkin:";
 
-/// The saved list entries of a living entity that this server does not read.
+/// The saved entries of a living entity that this server does not read.
 #[derive(Default)]
 pub struct UnreadLivingData {
     effects: Unread<Vec<NbtTag>>,
     attributes: Unread<Vec<NbtTag>>,
+    /// Empty for a player: `PlayerInventory` has it.
+    equipment: Unread<NbtCompound>,
+}
+
+/// Reads the saved compound `equipment` into `put`, and returns the entries that are no slot or
+/// give no stack.
+pub(super) fn read_equipment(
+    equipment: &NbtCompound,
+    mut put: impl FnMut(&'static EquipmentSlot, ItemStack),
+) -> Unread<NbtCompound> {
+    let mut unread = Unread::<NbtCompound>::new();
+    for (name, tag) in &equipment.child_tags {
+        // An entry that waited beside a new item takes its slot again when it is free.
+        let slot_name = name
+            .strip_prefix(WAITING)
+            .filter(|slot| !equipment.has(slot))
+            .unwrap_or(name);
+        let stack = tag.extract_compound().and_then(ItemStack::read_item_stack);
+        match (EquipmentSlot::get_from_name(slot_name), stack) {
+            (Some(slot), Some(stack)) => put(slot, stack),
+            _ => unread.keep(name, tag.clone()),
+        }
+    }
+    unread
+}
+
+/// Adds the entries of `unread` to the written compound `equipment`.
+pub(super) fn write_equipment(unread: &Unread<NbtCompound>, equipment: &mut NbtCompound) {
+    let mut entries = NbtCompound::new();
+    unread.write_into(&mut entries);
+    for (name, tag) in entries.child_tags {
+        let mut name = name.to_string();
+        while equipment.has(&name) {
+            name.insert_str(0, WAITING);
+        }
+        equipment.put(&name, tag);
+    }
 }
 
 /// Warns once per `kind` and `id` that saved data stays inactive in the save of `holder`.
@@ -148,11 +189,33 @@ impl LivingEntity {
         self.unread().attributes = attributes;
     }
 
-    /// Adds the inactive effects and attributes to `nbt`, after the live ones.
+    /// Reads the saved `equipment` into `put` and keeps the entries that do not read.
+    pub(super) fn read_saved_equipment(
+        &self,
+        nbt: &NbtCompound,
+        put: impl FnMut(&'static EquipmentSlot, ItemStack),
+    ) {
+        let unread = nbt
+            .get_compound(EQUIPMENT)
+            .map_or_else(Unread::default, |equipment| read_equipment(equipment, put));
+        let is_kept = !unread.is_empty() && self.entity.entity_type != &EntityType::PLAYER;
+        if is_kept {
+            let place = holder(&self.entity);
+            warn_kept("equipment", "entry that does not read", place);
+        }
+        self.unread().equipment = if is_kept { unread } else { Unread::default() };
+    }
+
+    /// Adds the inactive effects, attributes and equipment to `nbt`, after the live ones.
     pub(crate) fn write_unread(&self, nbt: &mut NbtCompound) {
         let unread = self.unread();
         write_list(&unread.effects, EFFECTS, nbt);
         write_list(&unread.attributes, ATTRIBUTES, nbt);
+        if !unread.equipment.is_empty() {
+            let mut equipment = nbt.get_compound(EQUIPMENT).cloned().unwrap_or_default();
+            write_equipment(&unread.equipment, &mut equipment);
+            nbt.put_compound(EQUIPMENT, equipment);
+        }
     }
 
     /// Drops the inactive effects, as everything that clears all effects does. Returns whether
@@ -189,6 +252,9 @@ impl LivingEntity {
         if keys.iter().any(|key| &**key == ATTRIBUTES) {
             unread.attributes = Unread::default();
         }
+        if keys.iter().any(|key| &**key == EQUIPMENT) {
+            unread.equipment = Unread::default();
+        }
     }
 
     /// Takes the inactive data, for a reset that is no death: see [`Self::restore_unread`].
@@ -204,6 +270,13 @@ impl LivingEntity {
     pub(crate) fn copy_unread_effects(&self, from: &Self) {
         let effects = from.unread().effects.clone();
         self.unread().effects = effects;
+    }
+
+    /// Copies the inactive equipment of `from`, for a mob that changes its type and keeps what it
+    /// wears.
+    pub(crate) fn copy_unread_equipment(&self, from: &Self) {
+        let equipment = from.unread().equipment.clone();
+        self.unread().equipment = equipment;
     }
 }
 
