@@ -65,7 +65,7 @@ No event fires under the brain lock of a mob. A brain behavior runs each action 
 | `pumpkin-core/src/block/blocks/vault.rs` | 5 | none |
 | `pumpkin-core/src/block/blocks/weathering_copper.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/barrel.rs` | 3 | none |
-| `pumpkin-core/src/block/entities/beacon.rs` | 6 | the screen handler lock of the player, at the power select sound (`JavaClient::handle_set_beacon` starts no `Deferral`); none at the other sites |
+| `pumpkin-core/src/block/entities/beacon.rs` | 6 | the screen handler lock of the player, at the power select sound (fixed: `JavaClient::handle_set_beacon` and the Bedrock item stack request start a `FireDeferral`); none at the other sites |
 | `pumpkin-core/src/block/entities/beehive.rs` | 5 | none |
 | `pumpkin-core/src/block/entities/bell.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/brewing_stand.rs` | 1 | none |
