@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use pumpkin_data::item_stack::partial;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation::java as translation;
 use pumpkin_data::{Block, Mirror, Rotation};
@@ -200,7 +201,10 @@ impl TestInstanceData {
             .get_string("status")
             .and_then(TestInstanceStatus::from_serialized_name)
             .unwrap_or(TestInstanceStatus::Cleared);
-        let error_message = nbt.get("error_message").map(TextComponent::from_nbt);
+        let error_message = nbt
+            .get("error_message")
+            .and_then(shown_error)
+            .map(|tag| TextComponent::from_nbt(&tag));
 
         Self {
             test,
@@ -211,6 +215,14 @@ impl TestInstanceData {
             error_message,
         }
     }
+}
+
+/// The form of a saved `error_message` that a client gets, `None` when it gets none.
+fn shown_error(tag: &NbtTag) -> Option<NbtTag> {
+    let filtered = partial::text_for_client(tag);
+    let (text, unread) = TextComponent::from_saved_nbt(filtered.as_ref().unwrap_or(tag));
+    (unread.is_none() || text != TextComponent::empty())
+        .then(|| text.to_nbt_tag_for_version(&CURRENT_MC_VERSION))
 }
 
 fn read_size(nbt: &NbtCompound) -> [i32; 3] {
@@ -376,7 +388,13 @@ impl BlockEntity for TestInstanceBlockBlockEntity {
         if let Ok(data) = self.data.try_lock()
             && let Some(ref d) = *data
         {
-            nbt.put_compound("data", d.clone());
+            let mut sent = d.clone();
+            if let Some(error) = sent.child_tags.remove("error_message")
+                && let Some(shown) = shown_error(&error)
+            {
+                sent.put("error_message", shown);
+            }
+            nbt.put_compound("data", sent);
         }
         if let Ok(errors) = self.errors.try_lock()
             && let Some(ref errs) = *errors
@@ -429,11 +447,23 @@ impl TestInstanceBlockBlockEntity {
     }
 
     pub fn set_data(&self, data: &TestInstanceData) {
-        *self
+        self.replace_data(data.to_nbt());
+        self.mark_dirty();
+    }
+
+    /// Replaces the data. An `error_message` that comes back as a client got it is no change, so
+    /// the saved one stays.
+    pub fn replace_data(&self, mut data: NbtCompound) {
+        let mut stored = self
             .data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(data.to_nbt());
-        self.mark_dirty();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(saved) = stored.as_ref().and_then(|data| data.get("error_message"))
+            && shown_error(saved).as_ref() == data.get("error_message")
+        {
+            data.put("error_message", saved.clone());
+        }
+        *stored = Some(data);
     }
 
     pub fn set_cleared(&self) {
@@ -910,5 +940,48 @@ mod tests {
         let nbt = original.to_nbt();
         let parsed = TestInstanceData::from_nbt(&nbt);
         assert_eq!(parsed, original);
+    }
+
+    /// A client gets the message in the form that it decodes. Vanilla `handleTestInstanceBlockAction`
+    /// sets the data that the client sends: a message that comes back as it was shown is no change.
+    #[test]
+    fn an_error_message_reaches_a_client_filtered_and_stays_saved() {
+        let snbt = |text| pumpkin_nbt::snbt::parse_snbt(text).unwrap();
+        let styled = snbt(r#"{text:"x",click_event:{action:"open_file",path:"a"}}"#);
+        let plain = NbtTag::String("x".into());
+        for (saved, shown) in [(styled, Some(plain)), (snbt("{zzz:1}"), None)] {
+            let mut data = NbtCompound::new();
+            data.put("error_message", saved.clone());
+            let mut nbt = NbtCompound::new();
+            nbt.put_compound("data", data.clone());
+            let block = TestInstanceBlockBlockEntity::from_nbt(&nbt, BlockPos::new(1, 64, 2));
+            let stored = || {
+                let mut nbt = NbtCompound::new();
+                block.write_nbt(&mut nbt);
+                nbt.get_compound("data")
+                    .and_then(|data| data.get("error_message"))
+                    .cloned()
+            };
+            let sent = block.chunk_data_nbt().unwrap();
+            let sent = sent.get_compound("data").unwrap();
+            assert_eq!(sent.get("error_message"), shown.as_ref());
+
+            // A new size writes the data again.
+            let mut changed = block.read_data();
+            changed.size = [1, 1, 1];
+            block.set_data(&changed);
+            assert_eq!(stored(), Some(saved.clone()));
+
+            let mut echo = NbtCompound::new();
+            if let Some(shown) = shown {
+                echo.put("error_message", shown);
+            }
+            block.replace_data(echo.clone());
+            assert_eq!(stored(), Some(saved));
+
+            echo.put_string("error_message", "new".to_string());
+            block.replace_data(echo);
+            assert_eq!(stored(), Some(NbtTag::String("new".into())));
+        }
     }
 }
