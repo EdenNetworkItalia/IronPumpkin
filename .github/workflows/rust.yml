@@ -225,6 +225,8 @@ jobs:
       # The guest SDK tests build a fixture component for this target, and the `wasm_dispatch`
       # test of `ironpumpkin-mods` builds its v0.2 guests for it.
       - run: rustup target add wasm32-wasip3
+      # A test of `pumpkin-codegen` formats the code that it generates.
+      - run: rustup component add rustfmt
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
