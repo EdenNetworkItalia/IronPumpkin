@@ -1232,10 +1232,12 @@ impl ModConfig {
             let _ = fs::remove_file(&temporary);
             return Err(error);
         }
-        for n in (1..=BACKUPS).rev() {
-            if backup(n).exists() {
-                fs::rename(backup(n), backup(n + 1))?;
-            }
+        // Only up to the first free number: a shift that stops half way costs the next try no copy.
+        let free = (1..=BACKUPS)
+            .find(|n| !backup(*n).exists())
+            .unwrap_or(BACKUPS + 1);
+        for n in (1..free).rev() {
+            fs::rename(backup(n), backup(n + 1))?;
         }
         fs::rename(&temporary, backup(1))?;
         let _ = fs::remove_file(backup(BACKUPS + 1));
@@ -2522,9 +2524,12 @@ mod tests {
     fn a_config_whose_backups_cannot_shift_is_not_written_over() {
         let dir = tempfile::tempdir().unwrap();
         let config_dir = dir.path().join("config");
+        let backup = |n: u32| config_dir.join(format!("stuckmod-startup-{n}.toml.bak"));
         for n in [5, 6] {
-            let folder = config_dir.join(format!("stuckmod-startup-{n}.toml.bak"));
-            fs::create_dir_all(folder.join("content")).unwrap();
+            fs::create_dir_all(backup(n).join("content")).unwrap();
+        }
+        for n in 1..5 {
+            fs::write(backup(n), n.to_string()).unwrap();
         }
         let path = config_dir.join("stuckmod-startup.toml");
         fs::write(&path, "[general\n").unwrap();
@@ -2534,6 +2539,18 @@ mod tests {
             .unwrap();
         assert_eq!(config.get::<i64>("general.damage"), Ok(10));
         assert_eq!(fs::read_to_string(&path).unwrap(), "[general\n");
+        for n in 1..5 {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), n.to_string());
+        }
+
+        // A free number takes the shift, so the older backups do not move.
+        fs::remove_file(backup(2)).unwrap();
+        config.save().unwrap();
+        assert_eq!(fs::read_to_string(backup(1)).unwrap(), "[general\n");
+        for (n, old) in [(2, 1), (3, 3), (4, 4)] {
+            assert_eq!(fs::read_to_string(backup(n)).unwrap(), old.to_string());
+        }
+        assert!(backup(5).is_dir());
     }
 
     static STARTUP_FLAG: AtomicUsize = AtomicUsize::new(0);
