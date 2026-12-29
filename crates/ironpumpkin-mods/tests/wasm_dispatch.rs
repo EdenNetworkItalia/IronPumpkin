@@ -2093,7 +2093,8 @@ fn a_plugin_puts_a_player_to_sleep_while_a_wasm_handler_listens_to_the_statistic
     );
 }
 
-/// `world.set-game-rule` fires `GameRuleChangedEvent` after the guest call.
+/// `world.set-game-rule` fires `GameRuleChangedEvent` after the guest call. The guest reads the
+/// new value in the same call, as a plugin of release v0.2 does.
 #[test]
 fn a_plugin_sets_a_game_rule_while_a_wasm_handler_listens_to_the_game_rule_event() {
     let _serial = setup();
@@ -2609,8 +2610,9 @@ fn sync_and_async_sends_of_one_guest_call_keep_their_order() {
     );
 }
 
-/// A deferred kick of a peer that reads nothing does not hold the deferred queue: the game rule
-/// change after it applies at once, not after the flush timeout of the disconnect packet.
+/// A deferred kick of a peer that reads nothing does not hold the deferred queue: the event of
+/// the game rule change after it fires at once. It does not wait for the flush timeout of the
+/// disconnect packet.
 #[test]
 fn a_deferred_kick_of_a_stalled_peer_does_not_hold_the_deferred_queue() {
     let _serial = setup();
@@ -2639,13 +2641,10 @@ fn a_deferred_kick_of_a_stalled_peer_does_not_hold_the_deferred_queue() {
     );
 
     let start = std::time::Instant::now();
-    while !matches!(
-        world.get_game_rule(&GameRule::SpawnPhantoms),
-        GameRuleValue::Bool(set) if set == value
-    ) {
+    while guest_log(GUEST, "GameRuleChangedEvent").is_empty() {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(3),
-            "the game rule change waited for the kick"
+            "the game rule event waited for the kick"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }

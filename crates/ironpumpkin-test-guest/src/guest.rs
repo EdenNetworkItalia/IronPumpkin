@@ -969,10 +969,14 @@ async fn import(words: &[&str]) -> Result<String, String> {
             y: number(y)?,
             z: number(z)?,
         }),
-        ["game-rule", value] => world.set_game_rule(
-            GameRule::SpawnPhantoms,
-            GameRuleValue::Bool(*value == "true"),
-        ),
+        ["game-rule", value] => {
+            let value = *value == "true";
+            world.set_game_rule(GameRule::SpawnPhantoms, GameRuleValue::Bool(value));
+            if !matches!(world.get_game_rule(GameRule::SpawnPhantoms), GameRuleValue::Bool(set) if set == value)
+            {
+                return Err("the guest reads the old value".to_owned());
+            }
+        }
         ["jukebox", x, y, z] => {
             let pos = BlockPos {
                 x: number(x)?,

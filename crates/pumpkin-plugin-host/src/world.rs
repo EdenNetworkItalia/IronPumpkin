@@ -2225,15 +2225,15 @@ impl WorldHandle {
         self.0.get_game_rule(&rule)
     }
 
-    /// Sets the value of a game rule in this world. The change applies after the guest call
-    /// returns, so that a handler of `game-rule-changed-event` can run. A read in the same
-    /// guest call may see the old or the new value: work that reaches no Wasm handler runs at
-    /// once.
+    /// Sets the value of a game rule in this world. A read in the same guest call sees the new
+    /// value. `game-rule-changed-event` fires after the guest call returns.
     pub fn set_game_rule(&self, rule: GameRule, value: GameRuleValue) {
-        let world = Arc::clone(&self.0);
-        guest::defer("world set-game-rule", move || {
-            world.set_game_rule(&rule, value);
-        });
+        if self.0.store_game_rule(&rule, &value) {
+            let world = Arc::clone(&self.0);
+            guest::defer("world set-game-rule", move || {
+                world.game_rule_was_set(&rule, value);
+            });
+        }
     }
 
     /// Sets the total age of the world in ticks.

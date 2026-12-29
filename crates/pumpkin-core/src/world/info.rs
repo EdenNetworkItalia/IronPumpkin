@@ -7,7 +7,6 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_util::{Difficulty, math::position::BlockPos};
 use pumpkin_world::generation::generator::WorldGenerator;
-use std::sync::Arc;
 use tracing::warn;
 
 impl World {
@@ -112,33 +111,50 @@ impl World {
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
+        let is_set = self.store_game_rule(rule, &value);
+        if is_set {
+            self.game_rule_was_set(rule, value);
+        }
+        is_set
+    }
+
+    /// Stores a game rule without its event. A caller that gets `true` calls
+    /// [`Self::game_rule_was_set`] afterwards.
+    pub fn store_game_rule(&self, rule: &GameRule, value: &GameRuleValue<i64, bool>) -> bool {
         let current_info = self.level_info.load();
         if !current_info.is_game_rule_enabled(rule) {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
         }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
+        match (current_info.game_rules.get(rule), value) {
+            (GameRuleValue::Int(_), GameRuleValue::Int(val)) => {
                 if rule
                     .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(val))
                 {
                     warn!("Game rule {rule} value {val} is out of range");
                     return false;
                 }
-                *target = val;
             }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
+            (GameRuleValue::Bool(_), GameRuleValue::Bool(_)) => {}
             _ => return false,
         }
-        self.level_info.store(Arc::new(new_info));
+        self.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            match (info.game_rules.get_mut(rule), value) {
+                (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+                (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
+                _ => {}
+            }
+            info
+        });
+        true
+    }
+
+    /// What follows a change of `rule` to `value`: the event, the tickets and the client time.
+    pub fn game_rule_was_set(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) {
         if let Some(server) = self.server.upgrade() {
-            crate::plugin::level_events::game_rule_changed(&server, rule, Some(self), || {
-                self.get_game_rule(rule)
-            });
+            crate::plugin::level_events::game_rule_changed(&server, rule, Some(self), || value);
             if *rule == GameRule::SpectatorsGenerateChunks {
                 chunker::update_spectator_tickets(&server);
             }
@@ -151,7 +167,6 @@ impl World {
                 .clone();
             level_time.send_time(self);
         }
-        true
     }
 
     pub fn is_spawning_monsters(&self) -> bool {
