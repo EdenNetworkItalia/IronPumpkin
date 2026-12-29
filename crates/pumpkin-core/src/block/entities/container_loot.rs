@@ -41,6 +41,26 @@ struct Pending {
     seed: i64,
 }
 
+/// The log of a loot table that no data pack has. The table stays packed, which is logged once,
+/// unless a removal destroys it with its container.
+pub(super) fn log_unknown_table(
+    logged: &AtomicBool,
+    id: &str,
+    position: BlockPos,
+    key: &str,
+    removal: bool,
+) {
+    if removal {
+        tracing::warn!(
+            "The {id} at {position} is destroyed with the loot table {key}, which no data pack has"
+        );
+    } else if !logged.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "No data pack has the loot table {key} of the {id} at {position}, it stays packed"
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct ContainerLoot {
     world: OnceLock<Weak<World>>,
@@ -249,17 +269,8 @@ impl ContainerLoot {
         let _rolling = Rolling::enter(container);
         let ended = self.roll_into(items, |key, seed| {
             let Some(table) = world.get_loot_table(key) else {
-                if removal {
-                    tracing::warn!(
-                        "The {} at {position} is destroyed with the loot table {key}, which no data pack has",
-                        entity.resource_location()
-                    );
-                } else if !self.unknown_logged.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(
-                        "No data pack has the loot table {key} of the {} at {position}, it stays packed",
-                        entity.resource_location()
-                    );
-                }
+                let id = entity.resource_location();
+                log_unknown_table(&self.unknown_logged, id, position, key, removal);
                 return None;
             };
             let (loot, random) = if world.cancelled_by_plugin(|| LootGenerateEvent::new(key.into()))

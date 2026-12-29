@@ -763,3 +763,29 @@ fn a_double_chest_with_one_locked_half_stays_packed() {
     assert!(!open.has_loot_table());
     assert!(!locked.has_loot_table());
 }
+
+/// The fail-safe rule for `DecoratedPotBlockEntity`, a `RandomizableContainer` with one slot.
+#[test]
+fn a_decorated_pot_keeps_a_table_of_an_absent_data_pack() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(10_900, 150, 0);
+    let entity = place("decorated_pot", &Block::DECORATED_POT, pos, UNKNOWN);
+    let held = inventory(&entity);
+    assert!(held.get_stack(0).is_empty());
+    assert_eq!(entity.loot_table_key().as_deref(), Some(UNKNOWN));
+
+    held.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+    let again = block_entity_from_nbt(&save(entity.as_ref())).unwrap();
+    let nbt = save(again.as_ref());
+    assert_eq!(nbt.get_string("LootTable"), Some(UNKNOWN));
+    assert_eq!(nbt.get_long("LootTableSeed"), Some(SEED));
+    assert_eq!(
+        total(inventory(&again).as_ref()),
+        3,
+        "the item beside the table"
+    );
+
+    // The pot goes, and the item that was put in drops once.
+    support::world().destroy_block(&pos, false, None);
+    assert_eq!(count_of(&dropped(pos)), 3);
+}

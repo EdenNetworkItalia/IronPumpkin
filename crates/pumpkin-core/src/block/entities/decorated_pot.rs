@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use super::container_loot::log_unknown_table;
 use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
 use crate::world::World;
 use crate::world::loot::{
@@ -26,6 +27,7 @@ pub struct DecoratedPotBlockEntity {
     pub loot_table: Mutex<Option<String>>,
     pub loot_table_seed: AtomicI64,
     rolling_loot: AtomicBool,
+    unknown_logged: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
 }
@@ -49,13 +51,10 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .unwrap_or(PotDecorationsImpl::EMPTY);
         let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
         let loot_table_seed = nbt.get_numeric_long("LootTableSeed").unwrap_or(0);
-        let item = if loot_table.is_some() {
-            None
-        } else {
-            nbt.get_compound("item")
-                .and_then(ItemStack::read_item_stack)
-                .filter(|s| !s.is_empty())
-        };
+        let item = nbt
+            .get_compound("item")
+            .and_then(ItemStack::read_item_stack)
+            .filter(|s| !s.is_empty());
         Self {
             decorations: Mutex::new(decorations),
             closed: Closed::new(),
@@ -75,16 +74,18 @@ impl BlockEntity for DecoratedPotBlockEntity {
         if !decorations.is_empty() {
             nbt.put("sherds", decorations.write_data());
         }
+        // The order of the locks of the roll, so a save has the table or its loot.
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        // Vanilla writes no item beside a table. One is there when the table is unknown.
+        if let Some(item) = items[0].to_nbt() {
+            nbt.put_compound("item", item);
+        }
         if let Some(key) = self.loot_table_key() {
             nbt.put_string("LootTable", key);
             let seed = self.loot_table_seed.load(Ordering::Relaxed);
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Some(item) =
-            self.items.read().unwrap_or_else(PoisonError::into_inner)[0].to_nbt()
-        {
-            nbt.put_compound("item", item);
         }
     }
 
@@ -186,7 +187,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
-        self.unpack_loot_table_in(world);
+        self.unpack_loot_table_in(world, true);
         self.scatter_contents(world);
     }
 
@@ -260,6 +261,7 @@ impl DecoratedPotBlockEntity {
             loot_table: Mutex::new(None),
             loot_table_seed: AtomicI64::new(0),
             rolling_loot: AtomicBool::new(false),
+            unknown_logged: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -297,7 +299,7 @@ impl DecoratedPotBlockEntity {
         let _hold = world.level.hold_unloads();
         if !world.level.is_chunk_loaded(&self.position.chunk_position())
             || !self.is_live(&world)
-            || !self.unpack_loot_table_in(&world)
+            || !self.unpack_loot_table_in(&world, false)
         {
             return false;
         }
@@ -308,25 +310,29 @@ impl DecoratedPotBlockEntity {
         true
     }
 
-    fn unpack_loot_table_in(&self, world: &Arc<World>) -> bool {
+    fn unpack_loot_table_in(&self, world: &Arc<World>, removal: bool) -> bool {
+        let Some(key) = self.loot_table_key() else {
+            return false;
+        };
+        // The table of an absent data pack stays, it can roll when the pack is back.
+        let Some(table) = world.get_loot_table(&key) else {
+            let logged = &self.unknown_logged;
+            log_unknown_table(logged, Self::ID, self.position, &key, removal);
+            return false;
+        };
         // Keep the table visible to saves, but do not roll again on a reentrant slot read.
-        let (key, seed) = {
-            let table = self
+        let seed = {
+            let pending = self
                 .loot_table
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let Some(key) = table.as_ref() else {
-                return false;
-            };
-            if self.rolling_loot.swap(true, Ordering::Relaxed) {
+            if pending.as_ref() != Some(&key) || self.rolling_loot.swap(true, Ordering::Relaxed) {
                 return false;
             }
-            (key.clone(), self.loot_table_seed.load(Ordering::Relaxed))
+            self.loot_table_seed.load(Ordering::Relaxed)
         };
         let mut slots = [ItemStack::EMPTY.clone()];
-        if !world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone()))
-            && let Some(table) = world.get_loot_table(&key)
-        {
+        if !world.cancelled_by_plugin(|| LootGenerateEvent::new(key.clone())) {
             // `RandomizableContainer.unpackLootTable(null)`: every vanilla caller of the pot passes
             // no player, so the roll has no `this_entity` and no luck.
             let params = LootContextParameters {
