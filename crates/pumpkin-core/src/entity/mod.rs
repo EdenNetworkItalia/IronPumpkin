@@ -1481,7 +1481,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Sets the custom name and notifies mobs that react to renames (e.g. `Vindicator.setCustomName`).
     fn set_custom_name(&self, name: TextComponent) {
-        self.get_entity().set_custom_name(name.clone());
+        self.set_saved_custom_name(name, None);
+    }
+
+    /// [`Self::set_custom_name`] with the saved tag of a name that did not load in full.
+    fn set_saved_custom_name(&self, name: TextComponent, saved: Option<NbtTag>) {
+        self.get_entity().set_saved_custom_name(name.clone(), saved);
         if let Some(mob) = self.get_mob() {
             mob.on_custom_name_changed(&name);
         }
@@ -2663,7 +2668,24 @@ impl Entity {
 
     /// Sets a custom name for the entity, typically used with nametags
     pub fn set_custom_name(&self, name: TextComponent) {
-        self.custom_name.store(Arc::new(Some(name.clone())));
+        self.set_saved_custom_name(name, None);
+    }
+
+    /// `saved` is the tag of a name that did not load in full. It is bound to the name that this
+    /// call stores, so a later rename drops it.
+    pub(crate) fn set_saved_custom_name(&self, name: TextComponent, saved: Option<NbtTag>) {
+        let stored = Arc::new(Some(name.clone()));
+        if let Some(tag) = saved {
+            // Two calls at once leave the tag and the name of the same one.
+            let mut kept = self
+                .kept_custom_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.custom_name.store(stored.clone());
+            *kept = Some(Box::new((stored, tag)));
+        } else {
+            self.custom_name.store(stored);
+        }
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(
             entity_data_key::NAME,
@@ -7922,15 +7944,6 @@ impl Entity {
             .as_ref()
             .filter(|kept| Arc::ptr_eq(&kept.0, name))
             .map(|kept| kept.1.clone())
-    }
-
-    /// Saves `tag` as the custom name while the entity keeps the name that it has now.
-    pub(crate) fn keep_name_tag(&self, tag: NbtTag) {
-        *self
-            .kept_custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Box::new((self.custom_name.load_full(), tag)));
     }
 
     /// The `CustomName` tag to save: the kept tag while the entity keeps the name its load set.

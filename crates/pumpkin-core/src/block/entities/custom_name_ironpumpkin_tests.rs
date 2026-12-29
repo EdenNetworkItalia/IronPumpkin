@@ -10,6 +10,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::{compound::NbtCompound, snbt::parse_snbt, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::text::TextComponent;
 
 use super::BlockEntity;
 use super::banner::BannerBlockEntity;
@@ -21,6 +22,7 @@ use super::skull::SkullBlockEntity;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::saved_name::SavedName;
 use crate::test_support::TestServer;
 
 type Load = fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>;
@@ -146,5 +148,45 @@ async fn an_unreadable_name_goes_between_an_item_and_an_entity() {
         frame.get_entity().read_nbt_non_mut(&saved);
         let dropped = frame.get_frame_item_stack_with_data();
         assert_eq!(item_name_tag(&reload(&dropped)), Some(name));
+    }
+}
+
+/// Another thread renames the entity while an item gives it a name.
+#[tokio::test]
+async fn a_rename_does_not_get_the_saved_tag_of_another_name() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let stand = ArmorStandEntity::new(Entity::new(
+        world,
+        Vector3::new(0.5, 64.0, 0.5),
+        &EntityType::ARMOR_STAND,
+    ));
+    let unread = parse_snbt("{zzz:1}").unwrap();
+    let name = SavedName::read("test", &unread);
+    let renamed = Some(TextComponent::text("new"));
+    let runtime = tokio::runtime::Handle::current();
+    for _ in 0..2000 {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _runtime = runtime.enter();
+                start.wait();
+                name.clone().set_on(&stand);
+            });
+            scope.spawn(|| {
+                let _runtime = runtime.enter();
+                start.wait();
+                stand.set_custom_name(TextComponent::text("new"));
+            });
+        });
+        let is_renamed = *stand.get_entity().custom_name.load_full() == renamed;
+        let mut saved = NbtCompound::new();
+        stand.get_entity().write_nbt(&mut saved);
+        let expected = if is_renamed {
+            NbtTag::String("new".into())
+        } else {
+            unread.clone()
+        };
+        assert_eq!(saved.get("CustomName"), Some(&expected));
     }
 }

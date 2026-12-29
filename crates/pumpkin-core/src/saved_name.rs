@@ -81,9 +81,6 @@ impl SavedName {
     }
 
     pub fn set_on(self, entity: &dyn EntityBase) {
-        entity.set_custom_name(self.name);
-        if let Some(saved) = self.saved {
-            entity.get_entity().keep_name_tag(saved);
-        }
+        entity.set_saved_custom_name(self.name, self.saved);
     }
 }
