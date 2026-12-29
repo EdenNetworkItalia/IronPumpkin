@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,7 +12,6 @@ use crate::world::World;
 
 use pumpkin_data::Block;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -639,10 +639,8 @@ impl EntityBase for BoatEntity {
                     Item::from_registry_key(self.vehicle.entity.entity_type.resource_name)
                 {
                     let mut stack = ItemStack::new(1, item);
-                    if let Some(custom_name) = self.vehicle.entity.custom_name.load().as_ref() {
-                        stack.set_data_component(CustomNameImpl {
-                            name: custom_name.clone(),
-                        });
+                    if let Some(name) = SavedName::of_entity(&self.vehicle.entity) {
+                        name.put_on(&mut stack);
                     }
                     world.drop_stack(&position, stack);
                 }

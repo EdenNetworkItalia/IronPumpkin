@@ -1,0 +1,150 @@
+//! A `custom_name` that the server does not read in full stays with the block entity, the item or
+//! the entity that has it, and goes on to the next one unchanged.
+
+use std::sync::Arc;
+
+use pumpkin_data::dimension::Dimension;
+use pumpkin_data::entity::EntityType;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::{compound::NbtCompound, snbt::parse_snbt, tag::NbtTag};
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
+
+use super::BlockEntity;
+use super::banner::BannerBlockEntity;
+use super::beacon::BeaconBlockEntity;
+use super::chest::ChestBlockEntity;
+use super::command_block::CommandBlockEntity;
+use super::enchanting_table::EnchantingTableBlockEntity;
+use super::skull::SkullBlockEntity;
+use crate::entity::decoration::armor_stand::ArmorStandEntity;
+use crate::entity::decoration::item_frame::ItemFrameEntity;
+use crate::entity::{Entity, EntityBase};
+use crate::test_support::TestServer;
+
+type Load = fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>;
+
+fn load<T: BlockEntity + 'static>(nbt: &NbtCompound, pos: BlockPos) -> Arc<dyn BlockEntity> {
+    Arc::new(T::from_nbt(nbt, pos))
+}
+
+/// Each block entity with a name, and the field that saves it.
+const HOLDERS: [(&str, &str, Load); 6] = [
+    ("chest", "CustomName", load::<ChestBlockEntity>),
+    ("beacon", "CustomName", load::<BeaconBlockEntity>),
+    ("banner", "CustomName", load::<BannerBlockEntity>),
+    ("skull", "custom_name", load::<SkullBlockEntity>),
+    ("command block", "CustomName", load::<CommandBlockEntity>),
+    (
+        "enchanting table",
+        "CustomName",
+        load::<EnchantingTableBlockEntity>,
+    ),
+];
+
+/// A text nested past the text bounds, which vanilla reads up to the NBT depth limit.
+fn deep_text() -> NbtTag {
+    let leaf = || {
+        let mut leaf = NbtCompound::new();
+        leaf.put_string("text", "x".to_string());
+        leaf
+    };
+    (1..200).fold(NbtTag::Compound(leaf()), |inner, _| {
+        let mut outer = leaf();
+        outer.put_list("extra", vec![inner]);
+        NbtTag::Compound(outer)
+    })
+}
+
+/// Names that a player can keep on an item and a holder.
+fn unreadable_texts() -> [NbtTag; 2] {
+    [deep_text(), parse_snbt("{zzz:1}").unwrap()]
+}
+
+fn holder_nbt(field: &str, name: &NbtTag) -> NbtCompound {
+    let mut nbt = NbtCompound::new();
+    nbt.put(field, name.clone());
+    nbt
+}
+
+fn saved_name(holder: &dyn BlockEntity, field: &str) -> Option<NbtTag> {
+    let mut nbt = NbtCompound::new();
+    holder.write_nbt(&mut nbt);
+    nbt.get(field).cloned()
+}
+
+/// The item after a save and a load.
+fn reload(stack: &ItemStack) -> ItemStack {
+    ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap()
+}
+
+fn item_name_tag(stack: &ItemStack) -> Option<NbtTag> {
+    let nbt = stack.to_nbt()?;
+    nbt.get_compound("components")?
+        .get("minecraft:custom_name")
+        .cloned()
+}
+
+#[test]
+fn a_block_entity_saves_an_unreadable_name_unchanged() {
+    let pos = BlockPos::new(1, 64, 2);
+    for name in unreadable_texts().into_iter().chain([NbtTag::Int(5)]) {
+        for (holder, field, load) in HOLDERS {
+            let entity = load(&holder_nbt(field, &name), pos);
+            assert_eq!(
+                saved_name(entity.as_ref(), field),
+                Some(name.clone()),
+                "{holder}"
+            );
+        }
+    }
+}
+
+/// Vanilla `collectImplicitComponents` and `applyImplicitComponents`: a broken block gives its
+/// name to the item, and the placed item gives it back.
+#[test]
+fn an_unreadable_name_goes_through_the_item_of_a_block() {
+    let pos = BlockPos::new(1, 64, 2);
+    for name in unreadable_texts() {
+        for (holder, field, load) in HOLDERS {
+            let entity = load(&holder_nbt(field, &name), pos);
+            let mut stack = ItemStack::new(1, &Item::STONE);
+            entity.collect_loot_components(&mut stack, None);
+            assert_eq!(item_name_tag(&stack), Some(name.clone()), "{holder}");
+            let placed = load(&NbtCompound::new(), pos);
+            placed.apply_item_components(&reload(&stack));
+            assert_eq!(
+                saved_name(placed.as_ref(), field),
+                Some(name.clone()),
+                "{holder}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_name_goes_between_an_item_and_an_entity() {
+    let server = TestServer::new();
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let entity = |kind| Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), kind);
+    for name in unreadable_texts() {
+        let components = holder_nbt("minecraft:custom_name", &name);
+        let mut item = NbtCompound::new();
+        item.put_string("id", "minecraft:armor_stand".to_string());
+        item.put_int("count", 1);
+        item.put_compound("components", components);
+        let item = ItemStack::read_item_stack(&item).unwrap();
+
+        let stand = ArmorStandEntity::new(entity(&EntityType::ARMOR_STAND));
+        crate::item::items::spawn_egg::apply_entity_variant(&item, &stand, None);
+        let mut saved = NbtCompound::new();
+        stand.get_entity().write_nbt(&mut saved);
+        assert_eq!(saved.get("CustomName"), Some(&name));
+
+        let frame = ItemFrameEntity::new(entity(&EntityType::ITEM_FRAME));
+        frame.get_entity().read_nbt_non_mut(&saved);
+        let dropped = frame.get_frame_item_stack_with_data();
+        assert_eq!(item_name_tag(&reload(&dropped)), Some(name));
+    }
+}

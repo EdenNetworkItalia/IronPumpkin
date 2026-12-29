@@ -1,11 +1,12 @@
 use super::BlockEntity;
+use crate::saved_name::SavedName;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Mutex;
 
 pub struct EnchantingTableBlockEntity {
     pub position: BlockPos,
-    pub custom_name: Mutex<Option<String>>,
+    pub custom_name: Mutex<Option<SavedName>>,
 }
 
 impl BlockEntity for EnchantingTableBlockEntity {
@@ -21,7 +22,9 @@ impl BlockEntity for EnchantingTableBlockEntity {
     where
         Self: Sized,
     {
-        let custom_name = nbt.get_string("CustomName").map(ToString::to_string);
+        let custom_name = nbt
+            .get("CustomName")
+            .map(|tag| SavedName::read("enchanting table", tag));
         Self {
             position,
             custom_name: Mutex::new(custom_name),
@@ -32,7 +35,7 @@ impl BlockEntity for EnchantingTableBlockEntity {
         if let Ok(name) = self.custom_name.lock()
             && let Some(name) = name.as_ref()
         {
-            nbt.put_string("CustomName", name.clone());
+            nbt.put("CustomName", name.write());
         }
     }
 
@@ -40,7 +43,11 @@ impl BlockEntity for EnchantingTableBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let custom_name = self.custom_name.try_lock().ok().and_then(|g| g.clone());
+        let custom_name = self
+            .custom_name
+            .try_lock()
+            .ok()
+            .and_then(|name| name.as_ref().map(|name| name.name.clone().get_text()));
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("EnchantTable", self.position)
                 .movable(false)
@@ -58,30 +65,25 @@ impl BlockEntity for EnchantingTableBlockEntity {
         if let Ok(name) = self.custom_name.lock()
             && let Some(name) = name.as_ref()
         {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: pumpkin_util::text::TextComponent::text(name.clone()),
-            });
+            name.clone().put_on(stack);
         }
     }
 
     fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
-        if let Some(custom_name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
+        if let Some(name) = SavedName::of_item(stack) {
             *self
                 .custom_name
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(custom_name.name.clone().get_text());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name);
         }
     }
 
     fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
         self.custom_name
             .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .map(pumpkin_util::text::TextComponent::text)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|name| name.name.clone())
     }
 }
 

@@ -1,7 +1,7 @@
+use crate::saved_name::SavedName;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::Mutex;
 
 use super::BlockEntity;
@@ -85,21 +85,32 @@ impl CopperGolemStatueBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    fn components_nbt(&self) -> Option<NbtCompound> {
+    pub(crate) fn set_saved_name(&self, name: Option<SavedName>) {
+        self.set_custom_name(name.as_ref().map(|name| name.name.clone()));
+        *self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            name.and_then(|name| name.saved_tag().cloned());
+    }
+
+    pub(crate) fn saved_name(&self) -> Option<SavedName> {
         let kept = self
             .kept_custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let name = kept.or_else(|| {
-            self.custom_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .map(|name| name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
-        })?;
+        let name = self
+            .custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        Some(SavedName::with_saved(name, kept))
+    }
+
+    fn components_nbt(&self) -> Option<NbtCompound> {
         let mut components = NbtCompound::new();
-        components.put(CUSTOM_NAME_COMPONENT, name);
+        components.put(CUSTOM_NAME_COMPONENT, self.saved_name()?.write());
         Some(components)
     }
 }

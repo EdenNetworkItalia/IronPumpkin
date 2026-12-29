@@ -370,6 +370,24 @@ impl ItemStack {
         put_patch_entry(self.item, &mut self.patch, id, Some(component));
     }
 
+    /// The saved form of the component `id`, when it did not load in full.
+    #[must_use]
+    pub fn saved_component(&self, id: DataComponent) -> Option<Cow<'_, NbtTag>> {
+        let (_, value) = self.patch.iter().find(|(entry, _)| *entry == id)?;
+        value.as_deref()?.saved_form()
+    }
+
+    /// Sets the component `id` from its saved form. The stack keeps the form when it does not load
+    /// in full.
+    pub fn set_saved_component(&mut self, id: DataComponent, saved: &NbtTag) {
+        if let Some(value) = read_saved_component(self.item.registry_key, id, saved) {
+            self.set_data_component_dyn(id, value);
+        } else {
+            self.reset_data_component(id);
+            self.keep_unread(id.to_name(), saved);
+        }
+    }
+
     /// Sets a value that the game computed from the value that the stack has, as
     /// `EnchantmentHelper.updateEnchantments` does. The saved entries that did not load stay.
     pub fn change_data_component<T: DataComponentImpl + 'static>(&mut self, component: T) {
@@ -1125,16 +1143,7 @@ impl ItemStack {
         if let Some(tag) = components {
             for (name, data) in &tag.child_tags {
                 let read = |id: DataComponent| {
-                    let (value, lost_a_part, entries) =
-                        partial::in_component(item.registry_key, id.to_name(), || {
-                            read_data(id, data)
-                        });
-                    let value = value?;
-                    let value = if lost_a_part {
-                        PartlyRead::new(value, data.clone(), entries).to_dyn()
-                    } else {
-                        value
-                    };
+                    let value = read_saved_component(item.registry_key, id, data)?;
                     Some((id, Some(value)))
                 };
                 if is_custom_component_name(name) {
@@ -1279,6 +1288,24 @@ fn is_redundant(item: &Item, id: DataComponent, value: Option<&dyn DataComponent
         (None, None) => true,
         _ => false,
     }
+}
+
+/// Reads the saved component `id` of `holder`, which names it in the log. A value that does not
+/// load in full keeps its saved form, see [`DataComponentImpl::saved_form`].
+#[must_use]
+pub fn read_saved_component(
+    holder: &'static str,
+    id: DataComponent,
+    saved: &NbtTag,
+) -> Option<Box<dyn DataComponentImpl>> {
+    let (value, lost_a_part, entries) =
+        partial::in_component(holder, id.to_name(), || read_data(id, saved));
+    let value = value?;
+    Some(if lost_a_part {
+        PartlyRead::new(value, saved.clone(), entries).to_dyn()
+    } else {
+        value
+    })
 }
 
 /// Puts one entry into a patch of `item`, as vanilla `PatchedDataComponentMap.applyPatch`: it

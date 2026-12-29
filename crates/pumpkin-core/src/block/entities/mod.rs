@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use std::{
     any::Any,
     sync::{Arc, PoisonError, RwLock},
@@ -25,6 +26,8 @@ pub mod chest_like_block_entity;
 pub mod chiseled_bookshelf;
 pub mod command_block;
 pub mod comparator;
+#[cfg(test)]
+mod custom_name_ironpumpkin_tests;
 pub mod daylight_detector;
 pub mod dropper;
 pub mod end_portal;
@@ -378,7 +381,7 @@ fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
 #[derive(Default)]
 pub struct ContainerMetadata {
-    pub custom_name: std::sync::Mutex<Option<pumpkin_util::text::TextComponent>>,
+    pub custom_name: std::sync::Mutex<Option<SavedName>>,
     pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
     pub unread_slots: UnreadSlots,
 }
@@ -389,8 +392,7 @@ impl ContainerMetadata {
         let custom_name = nbt
             .get("CustomName")
             .or_else(|| nbt.get("custom_name"))
-            .and_then(pumpkin_data::data_component_impl::CustomNameImpl::read_data)
-            .map(|c| c.name);
+            .map(|tag| SavedName::read("container", tag));
         let lock = nbt
             .get("lock")
             .or_else(|| nbt.get("Lock"))
@@ -404,7 +406,7 @@ impl ContainerMetadata {
 
     /// Writes the fields. Call it after the items: it adds the entries without a slot to them.
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
-        use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
+        use pumpkin_data::data_component_impl::DataComponentImpl;
         self.unread_slots.write_into(nbt, "Items");
         if let Some(name) = self
             .custom_name
@@ -412,7 +414,7 @@ impl ContainerMetadata {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
         {
-            nbt.put("CustomName", CustomNameImpl { name }.write_data());
+            nbt.put("CustomName", name.write());
         }
         if let Some(lock) = self
             .lock
@@ -425,13 +427,11 @@ impl ContainerMetadata {
     }
 
     pub fn apply_item_components(&self, stack: &ItemStack) {
-        if let Some(name) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-        {
+        if let Some(name) = SavedName::of_item(stack) {
             *self
                 .custom_name
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name.name.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name);
         }
         if let Some(lock) = stack.get_data_component::<LockImpl>().cloned() {
             *self
@@ -448,7 +448,7 @@ impl ContainerMetadata {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
         {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl { name });
+            name.put_on(stack);
         }
     }
 
@@ -474,6 +474,10 @@ impl ContainerMetadata {
 
     #[must_use]
     pub fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
+        self.saved_name().map(|name| name.name)
+    }
+
+    pub(crate) fn saved_name(&self) -> Option<SavedName> {
         self.custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
