@@ -11,7 +11,10 @@ use std::{
     fs,
     marker::PhantomData,
     path::Path,
-    sync::{Arc, Barrier, Mutex},
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,7 +27,7 @@ use pumpkin_core::{
         },
     },
     command::CommandSender,
-    entity::{item::ItemEntity, player::Player},
+    entity::{EntityBase, item::ItemEntity, player::Player, r#type::from_type},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload, world::loot_generate::LootGenerateEvent,
     },
@@ -33,7 +36,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
     block_properties::{ChestLikeProperties, ChestType, HorizontalFacing},
-    data_component_impl::{ContainerImpl, ContainerLootImpl},
+    data_component_impl::{ContainerImpl, ContainerLootImpl, EquipmentSlot},
+    entity::EntityType,
     item::Item,
     item_stack::ItemStack,
 };
@@ -997,4 +1001,86 @@ fn the_empty_table_ends_with_no_loot() {
 
     assert_eq!(total(inventory(&entity).as_ref()), 0);
     assert!(!entity.has_loot_table());
+}
+
+/// A copper golem that stands east of `pos`, on a stone floor around it.
+fn golem_beside(pos: BlockPos) -> Arc<dyn EntityBase> {
+    load_chunk(pos);
+    let world = support::world();
+    for x in -3..=6 {
+        for z in -3..=3 {
+            world.set_block_state(
+                &pos.add(x, -1, z),
+                Block::STONE.default_state.id,
+                BlockFlags::empty(),
+            );
+        }
+    }
+    let golem = from_type(
+        &EntityType::COPPER_GOLEM,
+        pos.to_f64() + Vector3::new(1.5, 0.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(golem.clone());
+    golem
+}
+
+/// Ticks the golem until it holds an item, and returns that stack.
+fn tick_until_it_carries(golem: &Arc<dyn EntityBase>) -> ItemStack {
+    let server = support::server();
+    let held = (0..3_000).find_map(|_| {
+        golem.tick(golem.as_ref(), server);
+        let held = golem
+            .get_living_entity()
+            .unwrap()
+            .entity_equipment
+            .lock()
+            .unwrap()
+            .get(&EquipmentSlot::MAIN_HAND);
+        (!held.is_empty()).then_some(held)
+    });
+    golem.get_entity().remove();
+    assert!(held.is_some(), "the golem took nothing");
+    held.unwrap()
+}
+
+/// `TransportItemsBetweenContainers` reads its target inside the brain tick: the roll, with its
+/// event, comes first and outside the brain lock.
+#[test]
+fn a_copper_golem_takes_the_loot_of_a_packed_copper_chest_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(12_000, 150, 0);
+    let expected = one_roll("chest", &Block::COPPER_CHEST, pos.add(0, 0, 200));
+    let golem = golem_beside(pos);
+    let chest = place("chest", &Block::COPPER_CHEST, pos, TABLE);
+    let rolls = Arc::new(AtomicUsize::new(0));
+    let counted = rolls.clone();
+    on_loot(TABLE, move |_| {
+        counted.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let carried = tick_until_it_carries(&golem);
+
+    assert!(!chest.has_loot_table());
+    assert_eq!(rolls.load(Ordering::Relaxed), 1);
+    let left = total(inventory(&chest).as_ref());
+    assert_eq!(u32::from(carried.item_count) + left, expected);
+}
+
+/// A table that no data pack has stays packed. The golem reads the chest as it is, and goes on to
+/// the next one.
+#[test]
+fn a_copper_golem_goes_on_from_a_chest_with_an_unknown_table() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(12_200, 150, 0);
+    let golem = golem_beside(pos);
+    let packed = place("chest", &Block::COPPER_CHEST, pos, UNKNOWN);
+    let next = place_empty("chest", &Block::COPPER_CHEST, pos.add(4, 0, 0));
+    inventory(&next).set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+    let carried = tick_until_it_carries(&golem);
+
+    assert_eq!(carried.item.id, Item::DIAMOND.id);
+    assert_eq!(save(packed.as_ref()).get_string("LootTable"), Some(UNKNOWN));
 }
