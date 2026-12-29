@@ -1,11 +1,11 @@
-use crate::saved_name::SavedName;
+use crate::saved_name::{SavedName, read_saved_text};
 use std::sync::{
     Mutex as StdMutex,
     atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
 };
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
 
@@ -20,6 +20,8 @@ pub struct CommandBlockEntity {
     pub command: StdMutex<String>,
     custom_name: StdMutex<Option<SavedName>>,
     pub last_output: StdMutex<Option<TextComponent>>,
+    /// A saved `LastOutput` that did not load in full, written back until the next output.
+    kept_last_output: StdMutex<Option<NbtTag>>,
     pub update_last_execution: AtomicBool,
     pub last_execution: AtomicI64,
     pub track_output: AtomicBool,
@@ -41,6 +43,7 @@ impl CommandBlockEntity {
             command: StdMutex::new(String::new()),
             custom_name: StdMutex::new(None),
             last_output: StdMutex::new(None),
+            kept_last_output: StdMutex::new(None),
             update_last_execution: AtomicBool::new(true),
             last_execution: AtomicI64::new(Self::NO_LAST_EXECUTION),
             track_output: AtomicBool::new(track_output),
@@ -90,6 +93,10 @@ impl CommandBlockEntity {
 
     pub fn set_last_output(&self, output: Option<TextComponent>) {
         *self
+            .kept_last_output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
             .last_output
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
@@ -131,11 +138,16 @@ impl CommandBlockEntity {
             .get("CustomName")
             .map(|tag| SavedName::read("command block", tag));
         self.track_output.store(track, Ordering::Relaxed);
-        self.set_last_output(if track {
-            nbt.get("LastOutput").map(TextComponent::from_nbt)
-        } else {
-            None
-        });
+        let (last_output, kept) = nbt
+            .get("LastOutput")
+            .filter(|_| track)
+            .map(|tag| read_saved_text("command block output", tag))
+            .unzip();
+        self.set_last_output(last_output);
+        *self
+            .kept_last_output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept.flatten();
         self.update_last_execution.store(update, Ordering::Relaxed);
         self.last_execution.store(last_execution, Ordering::Relaxed);
         self.success_count.store(
@@ -186,11 +198,17 @@ impl BlockEntity for CommandBlockEntity {
         }
         let track = self.track_output.load(Ordering::Relaxed);
         nbt.put_bool("TrackOutput", track);
-        if track && let Some(output) = self.get_last_output() {
-            nbt.put(
-                "LastOutput",
-                output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
-            );
+        let kept = self
+            .kept_last_output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let output = kept.or_else(|| {
+            self.get_last_output()
+                .map(|output| output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
+        });
+        if track && let Some(output) = output {
+            nbt.put("LastOutput", output);
         }
         let update = self.update_last_execution.load(Ordering::Relaxed);
         nbt.put_bool("UpdateLastExecution", update);
@@ -356,5 +374,33 @@ mod tests {
         assert_eq!(nbt.get_bool("powered"), Some(false));
         assert_eq!(nbt.get_numeric_int("SuccessCount"), Some(1));
         assert_eq!(nbt.get_bool("isMovable"), Some(false));
+    }
+
+    /// Vanilla `BaseCommandBlock.performCommand` drops the last output before a run.
+    #[test]
+    fn an_unreadable_last_output_stays_until_the_next_output() {
+        let pos = BlockPos::new(1, 64, 1);
+        for bad in [
+            "{zzz:1}",
+            r#"{text:"x",click_event:{action:"open_file",path:"a"}}"#,
+        ] {
+            let bad = pumpkin_nbt::snbt::parse_snbt(bad).unwrap();
+            let mut data = NbtCompound::new();
+            data.put("LastOutput", bad.clone());
+            let entity = CommandBlockEntity::from_nbt(&data, pos);
+            let saved = || {
+                let mut saved = NbtCompound::new();
+                entity.write_nbt(&mut saved);
+                saved.get("LastOutput").cloned()
+            };
+            assert_eq!(saved(), Some(bad.clone()));
+            let shown = entity.get_last_output().unwrap();
+            let shown = shown.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4);
+            assert_ne!(shown, bad);
+            entity.set_last_output(Some(TextComponent::text("new")));
+            assert_eq!(saved(), Some(NbtTag::String("new".into())));
+            entity.set_last_output(None);
+            assert_eq!(saved(), None);
+        }
     }
 }

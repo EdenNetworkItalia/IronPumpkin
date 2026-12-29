@@ -151,20 +151,46 @@ fn an_edited_line_drops_its_kept_tag() {
     nbt.put_compound("front_text", sign_text(0, extra_chain(256)));
     let sign = SignBlockEntity::from_nbt(&nbt, position);
 
-    sign.front_text.set_client_messages(&[
-        Box::from(""),
-        Box::from(""),
-        Box::from(""),
-        Box::from(""),
-    ]);
+    sign.front_text
+        .set_client_messages(&["new".into(), "".into(), "".into(), "".into()]);
     let mut saved = NbtCompound::new();
     sign.write_nbt(&mut saved);
 
     let NbtTag::Compound(line) = saved_line(&saved, "front_text", 0) else {
         panic!("an edited line saves as a text compound");
     };
-    assert_eq!(line.get_string("text"), Some(""));
+    assert_eq!(line.get_string("text"), Some("new"));
     assert!(line.get("extra").is_none());
+}
+
+/// The editor sends every line when it closes. A line that comes back as the client got it is no
+/// edit, so the line that the server keeps stays. Vanilla has no line that it cannot show.
+#[test]
+fn an_unedited_line_keeps_its_kept_tag() {
+    let position = BlockPos::new(1, 64, 2);
+    let styled =
+        pumpkin_nbt::snbt::parse_snbt(r#"{text:"a",click_event:{action:"open_file",path:"a"}}"#)
+            .unwrap();
+    for (kept, shown) in [(extra_chain(256), ""), (styled, "a")] {
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("front_text", sign_text(0, kept.clone()));
+        let sign = SignBlockEntity::from_nbt(&nbt, position);
+        for other in ["b", "c"] {
+            sign.front_text.set_client_messages(&[
+                shown.into(),
+                other.into(),
+                "".into(),
+                "".into(),
+            ]);
+            let mut saved = NbtCompound::new();
+            sign.write_nbt(&mut saved);
+            assert_eq!(saved_line(&saved, "front_text", 0), kept);
+            let front = saved.get_compound("front_text").unwrap();
+            assert!(front.get_list("filtered_messages").is_none());
+            let line = saved_line(&saved, "front_text", 1);
+            assert_eq!(TextComponent::from_nbt(&line).get_text(), other);
+        }
+    }
 }
 
 /// Vanilla `ServerGamePacketListenerImpl.handlePickItemFromBlock` with data, and

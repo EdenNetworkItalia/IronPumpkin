@@ -119,3 +119,15 @@ pub fn read_legacy_text(holder: &'static str, tag: &NbtTag) -> (TextComponent, O
         },
     )
 }
+
+/// The tag that [`read_legacy_text`] reads back as `text`. A string that starts with `{` reads
+/// there as JSON, so such a text is a compound.
+#[must_use]
+pub fn write_legacy_text(text: &TextComponent) -> NbtTag {
+    match text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4) {
+        NbtTag::String(plain) if plain.starts_with('{') => {
+            NbtTag::Compound(text.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4))
+        }
+        form => form,
+    }
+}

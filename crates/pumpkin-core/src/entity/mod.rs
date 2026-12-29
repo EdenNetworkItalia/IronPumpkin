@@ -2,7 +2,7 @@ use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use crate::saved_name::read_legacy_text;
+use crate::saved_name::{read_legacy_text, write_legacy_text};
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -7954,19 +7954,7 @@ impl Entity {
         if kept.is_some() {
             return kept;
         }
-        let mut tag = custom_name
-            .as_ref()
-            .as_ref()?
-            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
-        // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
-        if let NbtTag::String(text) = &tag
-            && text.starts_with('{')
-        {
-            let mut literal = NbtCompound::new();
-            literal.put_string("text", text.to_string());
-            tag = NbtTag::Compound(literal);
-        }
-        Some(tag)
+        custom_name.as_ref().as_ref().map(write_legacy_text)
     }
 
     pub fn read_nbt_non_mut(&self, nbt: &NbtCompound) {

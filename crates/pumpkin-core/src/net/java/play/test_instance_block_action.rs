@@ -197,10 +197,7 @@ impl JavaClient {
                 error.to_nbt_tag_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION),
             );
         }
-        *controller
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(data);
+        controller.replace_data(data);
         world.update_block_entity(&entity);
 
         let test_id = packet.data.test.map(str::to_owned);

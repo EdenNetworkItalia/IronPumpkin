@@ -636,6 +636,14 @@ impl SignText {
     }
 
     pub(crate) fn update_messages(&self, messages: &[Box<str>; 4], filter: bool) {
+        // Before the line locks.
+        let kept_lines: [bool; Self::LINES] = {
+            let kept = self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::array::from_fn(|line| kept.iter().any(|list| list[line].is_some()))
+        };
         let mut raw = self
             .messages
             .lock()
@@ -645,26 +653,39 @@ impl SignText {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let old = if filter { &*filtered } else { &*raw };
-        // An editor that closes sends the lines that it shows. That is no change.
-        if self.raw_side().is_some()
-            && old
-                .iter()
-                .zip(messages)
-                .all(|(old, new)| display_line(old).get_text() == **new)
-        {
+        let is_shown = |line: usize| display_line(&old[line]).get_text() == *messages[line];
+        // An editor that closes sends the lines that it shows. That is no change of saved data
+        // that the server does not read.
+        if self.raw_side().is_some() && (0..Self::LINES).all(is_shown) {
             return;
         }
+        let unedited: [bool; Self::LINES] =
+            std::array::from_fn(|line| kept_lines[line] && is_shown(line));
         self.change_side();
         // The server currently uses a pass-through text filter.
-        *raw = std::array::from_fn(|i| literal_message(&messages[i], &old[i]));
-        filtered.clone_from(&raw);
+        let new: [Box<str>; Self::LINES] =
+            std::array::from_fn(|line| literal_message(&messages[line], &old[line]));
+        for (line, new) in new.into_iter().enumerate() {
+            if !unedited[line] {
+                filtered[line].clone_from(&new);
+                raw[line] = new;
+            }
+        }
         drop(filtered);
         drop(raw);
 
-        *self
+        for list in self
             .kept
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = KeptMessages::default();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            for (kept, unedited) in list.iter_mut().zip(unedited) {
+                if !unedited {
+                    *kept = None;
+                }
+            }
+        }
     }
 }
 
