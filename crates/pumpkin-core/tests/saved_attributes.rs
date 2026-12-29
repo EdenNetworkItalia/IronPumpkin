@@ -161,26 +161,24 @@ fn an_attribute_that_the_type_lacks_stays_unchanged() {
     }
 }
 
-/// A mod or a plugin can make an instance of a mod attribute that the type lacks.
+/// `NeoForge` gives a type a mod attribute only through `EntityAttributeModificationEvent`.
+/// `AttributeMap#getInstance` is null otherwise.
 #[test]
-fn a_saved_modifier_of_a_mod_attribute_moves_into_a_later_instance() {
+fn an_attribute_that_neoforge_does_not_give_takes_no_instance() {
     LazyLock::force(&SERVER);
-    let charge = Attributes::from_name("test:charge").unwrap();
-    let cow = record("minecraft:cow", &saved_entry("test:charge", 5.0));
+    for name in ["test:charge", "neoforge:creative_flight"] {
+        let attribute = Attributes::from_name(name).unwrap();
+        let plain = load(&record("minecraft:cow", ""));
+        add_modifier(living(&plain), attribute, "test:second");
+        living(&plain).set_attribute_base(attribute, 1.0);
+        assert_eq!(entry(&save(&plain), name), None, "{name}");
 
-    let changed = load(&cow);
-    add_modifier(living(&changed), charge, "test:second");
-    assert_eq!(living(&changed).get_attribute_value(charge), 7.0);
-    let saved = save(&changed);
-    assert_eq!(
-        modifier_ids(&saved, "test:charge"),
-        ["test:first", "test:second"]
-    );
-
-    let based = load(&cow);
-    living(&based).set_attribute_base(charge, 9.0);
-    assert_eq!(living(&based).get_attribute_value(charge), 10.0);
-    assert_eq!(modifier_ids(&save(&based), "test:charge"), ["test:first"]);
+        let cow = record("minecraft:cow", &saved_entry(name, 0.0));
+        let kept = load(&cow);
+        add_modifier(living(&kept), attribute, "test:second");
+        living(&kept).set_attribute_base(attribute, 1.0);
+        assert_eq!(entry(&save(&kept), name), entry(&cow, name), "{name}");
+    }
 }
 
 /// Vanilla `AttributeMap#getInstance` is null for it, so a base value has no instance to go to.

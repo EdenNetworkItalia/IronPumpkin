@@ -1098,12 +1098,11 @@ impl LivingEntity {
         }
     }
 
-    /// Whether the entity type does not have this vanilla attribute. Vanilla
-    /// `AttributeMap#getInstance` is null then, so it takes no modifier, and the client does not
-    /// receive it. The generated data does not list the attributes that `NeoForge` gives every
-    /// living entity.
+    /// Whether the entity type does not have this attribute. Vanilla `AttributeMap#getInstance` is
+    /// null then, so it takes no modifier, and the client does not receive it. A mod gives an
+    /// attribute to a type with `EntityAttributeModificationEvent`: the map has it from the start.
     pub(crate) fn lacks_attribute(&self, attribute: &Attributes) -> bool {
-        attribute.name.starts_with("minecraft:")
+        !self.neoforge_gives(attribute)
             && !self
                 .attributes
                 .read()
@@ -1904,27 +1903,10 @@ impl LivingEntity {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let inst = map.entry(attribute.id).or_insert_with(|| {
-            let base = self
-                .entity
-                .entity_type
-                .attributes
-                .iter()
-                .find(|a| a.0.id == attribute.id)
-                .map_or_else(
-                    || {
-                        tracing::debug!(
-                            "Entity type {} has no base value for attribute {}; falling back to default {}",
-                            self.entity.entity_type.resource_name,
-                            attribute.name,
-                            attribute.default_value,
-                        );
-                        attribute.default_value
-                    },
-                    |a| a.1,
-                );
-            self.new_attribute_instance(attribute, base)
-        });
+        // Only an attribute that `NeoForge` gives has no instance here.
+        let inst = map
+            .entry(attribute.id)
+            .or_insert_with(|| AttributeInstance::new(attribute.default_value));
 
         f(inst);
         inst.mark_dirty();
@@ -2099,8 +2081,7 @@ impl LivingEntity {
             inst.base_value = new_base;
             inst.mark_dirty();
         } else {
-            let mut ai = self.new_attribute_instance(attribute, new_base);
-            ai.base_value = new_base;
+            let ai = AttributeInstance::new(new_base);
             ai.mark_dirty();
             map.insert(attribute.id, ai);
         }

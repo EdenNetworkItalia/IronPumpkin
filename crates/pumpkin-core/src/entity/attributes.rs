@@ -190,7 +190,7 @@ impl AttributeInstance {
         packed
     }
 
-    pub(super) fn apply(&mut self, packed: &NbtCompound) {
+    fn apply(&mut self, packed: &NbtCompound) {
         self.base_value = packed.get_double("base").unwrap_or(0.0);
         for modifier in packed.get_list("modifiers").unwrap_or_default() {
             let Some(modifier) = modifier.extract_compound() else {
