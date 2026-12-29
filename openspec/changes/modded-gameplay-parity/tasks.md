@@ -224,7 +224,7 @@ The chain 6.2, 6.4, 6.18, 6.19, 6.21, 6.38 comes first. 6.46, 6.20 and 6.22 foll
 
 The chain 6.41, 6.9, 6.10, 6.11 comes first. 6.36 needs 6.41 and 6.23, so a free lane can take it early.
 
-- [ ] 6.41 Data pack tags
+- [x] 6.41 Data pack tags
   - Needs: nothing.
   - Files: `core/data/datapack/tag_loader.rs`, `data/loaded_tags.rs`, `data/dynamic.rs`, `data/tag.rs`, `tools/pumpkin-codegen/src/tag.rs`, `data/generated/tag.rs` (by codegen), `assets/neoforge/data/` (tag files), `crates/pumpkin-data/benches/`, `core/net/java/login/known_packs.rs`.
   - The upstream tag system (`tag_loader.rs`, `loaded_tags.rs`) with the fork parts already resolves the packs, the mod tags, the `remove` list and the tags packet per client kind. This task closes what is open.
