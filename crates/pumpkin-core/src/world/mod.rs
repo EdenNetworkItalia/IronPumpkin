@@ -6261,6 +6261,11 @@ impl World {
                     self, state_id, player,
                 )
             });
+        // A creative break drops a shulker box for its packed table, see `fire_block_break_event`.
+        let packed_box = cause
+            .filter(|player| player.is_creative())
+            .and_then(|_| self.get_block_entity(position))
+            .filter(|entity| entity.has_loot_table() && entity.drops_for_creative_player());
         let state = self.will_destroy(
             position,
             broken_block_state,
@@ -6268,6 +6273,10 @@ impl World {
             breaker,
             mining_tool.is_some(),
         )?;
+        // `ShulkerBoxBlock.playerWillDestroy` asks `isEmpty` after the unpack.
+        if packed_box.is_some_and(|entity| !entity.drops_for_creative_player()) {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
         let infested = broken_block.id.host_by_infested().is_some();
         let tool = mining_tool
             .cloned()

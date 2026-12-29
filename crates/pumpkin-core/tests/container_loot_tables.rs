@@ -971,3 +971,19 @@ fn the_old_menu_closes_before_the_next_container_unpacks() {
     assert!(!entity.has_loot_table());
     assert_eq!(*open.lock().unwrap(), [None]);
 }
+
+/// `ShulkerBoxBlock.playerWillDestroy` asks `isEmpty` after the unpack: a creative player gets no
+/// box from a roll that gives nothing.
+#[test]
+fn a_creative_break_drops_no_box_that_rolls_empty() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_600, 150, 0);
+    place("shulker_box", &Block::SHULKER_BOX, pos, TABLE);
+    on_loot(TABLE, |event| event.cancelled = true);
+    let player = player_at("Sculptor", pos);
+    player.gamemode.store(GameMode::Creative);
+
+    assert!(player.break_block(&support::world(), &pos));
+
+    assert!(dropped(pos).is_empty());
+}
