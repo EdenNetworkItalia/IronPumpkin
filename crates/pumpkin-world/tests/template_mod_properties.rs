@@ -13,8 +13,7 @@ use pumpkin_data::dynamic::{self, BlockDefinition, BlockPropertyDefinition};
 use pumpkin_data::{Block, BlockState, BlockStateId, Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 
-use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
+use pumpkin_util::random::legacy_rand::LegacyRand;
 use pumpkin_world::generation::structure::template::{
     BlockStateResolver, PaletteEntry, StructureProcessor, StructureTemplate,
     register_dynamic_processor_list,
