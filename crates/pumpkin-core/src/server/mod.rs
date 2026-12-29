@@ -1115,6 +1115,8 @@ impl Server {
             },
             dimension_definitions,
         );
+        // The first load comes before the worlds. A reload keeps its features.
+        pumpkin_world::generation::feature::mod_features::freeze();
     }
 
     /// Loads the packs enabled now and sends them out. One reload runs at a time: a call during
@@ -2776,6 +2778,26 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
     };
+
+    #[tokio::test]
+    async fn the_first_data_pack_load_freezes_the_mod_features()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::chunk::Biome;
+        use pumpkin_world::generation::feature::mod_features::{
+            ModFeatureError, set_biome_features,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        assert_eq!(
+            set_biome_features(&Biome::PLAINS, Vec::new()),
+            Err(ModFeatureError::Frozen)
+        );
+        for world in server.worlds.load().iter() {
+            world.shutdown().await?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn disconnect_releases_player_and_inventory() -> Result<(), Box<dyn std::error::Error>> {

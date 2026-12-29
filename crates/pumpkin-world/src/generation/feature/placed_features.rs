@@ -17,10 +17,26 @@ use crate::generation::proto_chunk::GenerationCache;
 use crate::world::WorldPortalExt;
 
 use super::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature};
+use super::mod_features;
 
-pub static PLACED_FEATURES: LazyLock<
-    HashMap<pumpkin_data::placed_feature::PlacedFeature, PlacedFeature>,
-> = LazyLock::new(build_placed_features);
+pub static PLACED_FEATURES: PlacedFeatures = PlacedFeatures(LazyLock::new(build_placed_features));
+
+/// The vanilla placed features and, through [`mod_features`], those of the mods.
+pub struct PlacedFeatures(
+    LazyLock<HashMap<pumpkin_data::placed_feature::PlacedFeature, PlacedFeature>>,
+);
+
+impl PlacedFeatures {
+    #[must_use]
+    pub fn get(&self, key: &pumpkin_data::placed_feature::PlacedFeature) -> Option<&PlacedFeature> {
+        match key {
+            pumpkin_data::placed_feature::PlacedFeature::Mod(index) => {
+                mod_features::placed_feature(*index)
+            }
+            _ => self.0.get(key),
+        }
+    }
+}
 
 pub enum PlacedFeatureWrapper {
     Direct(PlacedFeature),
@@ -584,7 +600,7 @@ impl ConditionalPlacementModifier for BiomePlacementModifier {
     ) -> bool {
         let biome = chunk.get_biome_for_terrain_gen(pos.0.x, pos.0.y, pos.0.z);
 
-        for step in biome.features {
+        for step in mod_features::biome_features(biome) {
             if step.contains(&this_feature) {
                 return true;
             }
