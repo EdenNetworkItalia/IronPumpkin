@@ -818,13 +818,19 @@ fn transformables_read_both_forms_and_their_remover_drops_one_transformer() {
     );
 }
 
-/// A static registry, and a registry whose entries the server knows by name only.
+/// A static registry, and a data pack registry.
 #[test]
 fn a_replaced_pack_tag_hides_the_builtin_values() {
     let world = tempfile::tempdir().unwrap();
     let root = world.path().join("datapacks/tags");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+    // A tag with a required entry that names no element does not load.
+    let trades = root.join("data/test/villager_trade");
+    std::fs::create_dir_all(&trades).unwrap();
+    let trade =
+        json!({ "wants": { "id": "minecraft:emerald" }, "gives": { "id": "minecraft:stick" } });
+    std::fs::write(trades.join("trade.json"), trade.to_string()).unwrap();
     let load = |registry: &str, tag: &str, value: &str, replace: bool| {
         let (namespace, path) = tag.split_once(':').unwrap();
         let file = root.join(format!("data/{namespace}/tags/{registry}/{path}.json"));

@@ -2376,6 +2376,14 @@ const fn first_custom_id(key: RegistryKey) -> u16 {
         RegistryKey::Item => Item::COUNT,
         #[cfg(feature = "entity_type")]
         RegistryKey::EntityType => EntityType::COUNT,
+        #[cfg(feature = "sound")]
+        RegistryKey::SoundEvent => crate::sound::Sound::slice().len() as u16,
+        #[cfg(feature = "effect")]
+        RegistryKey::MobEffect => crate::effect::StatusEffect::COUNT as u16,
+        #[cfg(feature = "attributes")]
+        RegistryKey::Attribute => crate::attributes::Attributes::COUNT as u16,
+        #[cfg(feature = "data_component")]
+        RegistryKey::DataComponentType => crate::data_component::DataComponent::COUNT,
         _ => u16::MAX,
     }
 }

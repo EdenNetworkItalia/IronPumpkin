@@ -8,15 +8,25 @@ use std::fs;
 use std::path::Path;
 
 use pumpkin_data::Block;
+use pumpkin_data::attributes::Attributes;
+use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
+use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::dynamic::{self, namespaced_name};
+use pumpkin_data::dynamic_registries;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::loaded_tags::ResolvedTag;
+use pumpkin_data::map_decoration::MapDecorationType;
+use pumpkin_data::particle::Particle;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::potion::Potion;
-use pumpkin_data::tag::{RegistryKey, get_latest_map};
+use pumpkin_data::sound::Sound;
+use pumpkin_data::statistic::CustomStatistic;
+use pumpkin_data::tag::{RegistryKey, built_in_elements, get_latest_map};
+use pumpkin_data::villager::{VillagerProfession, VillagerType};
 use pumpkin_util::identifier::{Identifier, IdentifierError};
 use serde::Deserialize;
 use tracing::error;
@@ -155,10 +165,8 @@ impl PackTags {
     /// Reads the tag files under a pack namespace's `tags` directory. Returns how many it read.
     pub fn load_dir(&mut self, namespace: &str, tags_dir: &Path, source: &str) -> usize {
         let mut loaded = 0;
-        // TODO: tags of registries without built-in tags (`mob_effect`, `jukebox_song`, ...) are
-        // read by name only; vanilla sends the tags of every networked and static registry.
         for registry in RegistryKey::ALL {
-            let dir = tags_dir.join(registry.identifier_string());
+            let dir = tags_dir.join(tag_dir(*registry));
             if dir.is_dir() {
                 let files = self.files.entry(*registry).or_default();
                 loaded += read_tag_dir(files, namespace, &dir, &dir, source);
@@ -178,7 +186,7 @@ impl PackTags {
         loaded
     }
 
-    /// Resolves the tags of the registries that [`Self::resolve`] leaves out, to entry names. The
+    /// Resolves the tags of the registries without a [`RegistryKey`], to entry names. The
     /// entries are not checked against the registry.
     #[must_use]
     pub fn resolve_by_name(&mut self) -> NamedTags {
@@ -191,16 +199,6 @@ impl PackTags {
         let mut tags = NamedTags::new();
         for (registry, files) in std::mem::take(&mut self.others) {
             tags.insert(registry, entry_names(&merge(HashMap::new(), files)));
-        }
-        for &registry in RegistryKey::ALL {
-            if !has_element_ids(registry)
-                && let Some(files) = self.files.remove(&registry)
-            {
-                tags.insert(
-                    registry.identifier_string().to_owned(),
-                    entry_names(&merge(built_in_builders(registry), files)),
-                );
-            }
         }
         tags
     }
@@ -227,9 +225,6 @@ impl PackTags {
     ) -> HashMap<RegistryKey, BTreeMap<String, ResolvedTag>> {
         let mut resolved = HashMap::new();
         for (registry, files) in self.files {
-            if !has_element_ids(registry) {
-                continue;
-            }
             let builders = merge(built_in_builders(registry), files);
             let tags = build(&builders, |id| element_id(registry, id, registries))
                 .into_iter()
@@ -241,26 +236,68 @@ impl PackTags {
     }
 }
 
-/// The registry directories under `tags_dir` that are not of a registry with built-in tags.
+/// The folder of the tags of `registry` under `tags` (vanilla `Registries.tagsDirPath`).
+const fn tag_dir(registry: RegistryKey) -> &'static str {
+    match registry {
+        RegistryKey::WorldgenConfiguredFeature => "worldgen/feature",
+        _ => registry.identifier_string(),
+    }
+}
+
+/// The data pack registries of vanilla without a [`RegistryKey`] and outside `worldgen`. Their
+/// ids can hold a `/`, so a folder under one of them is a part of a tag name.
+const VANILLA_NAME_ONLY: [&str; 11] = [
+    "advancement",
+    "context_float_provider",
+    "context_int_provider",
+    "enchantment_provider",
+    "item_modifier",
+    "loot_table",
+    "predicate",
+    "recipe",
+    "slot_source",
+    "trade_set",
+    "trial_spawner",
+];
+
+/// The folders under `tags_dir` of the registries without a [`RegistryKey`]: `<path>` and
+/// `worldgen/<path>` of vanilla, and `<namespace>/<path>` of a mod, as the `NeoForge` patch of
+/// `Registries.tagsDirPath` places it. A first folder with tag files of its own is a registry.
 fn other_registry_dirs(tags_dir: &Path) -> Vec<String> {
-    let dirs = |dir: &Path| -> Vec<String> {
+    let entries = |dir: &Path| {
         fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|entry| entry.path().is_dir())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect()
+            .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
     };
-    let worldgen = dirs(&tags_dir.join("worldgen"))
+    let dirs = |dir: &Path| {
+        entries(dir)
+            .filter(|(_, path)| path.is_dir())
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    let has_files = |dir: &Path| entries(dir).any(|(_, path)| !path.is_dir());
+    let mut registries: Vec<String> = dirs(&tags_dir.join("worldgen"))
         .into_iter()
-        .map(|name| format!("worldgen/{name}"));
-    dirs(tags_dir)
-        .into_iter()
-        .filter(|name| !matches!(name.as_str(), "worldgen" | "function" | "functions"))
-        .chain(worldgen)
-        .filter(|name| RegistryKey::from_string(name).is_none())
-        .collect()
+        .map(|name| format!("worldgen/{name}"))
+        .collect();
+    for name in dirs(tags_dir) {
+        // The folders under a `RegistryKey` folder are parts of its tag names.
+        if matches!(name.as_str(), "worldgen" | "function" | "functions")
+            || RegistryKey::from_string(&name).is_some()
+        {
+            continue;
+        }
+        let dir = tags_dir.join(&name);
+        if VANILLA_NAME_ONLY.contains(&name.as_str()) || has_files(&dir) {
+            registries.push(name);
+        } else {
+            registries.extend(dirs(&dir).into_iter().map(|sub| format!("{name}/{sub}")));
+        }
+    }
+    registries.retain(|name| RegistryKey::from_string(name).is_none());
+    registries
 }
 
 /// Reads the tag files under `dir`, in path order. Returns how many it read.
@@ -567,21 +604,8 @@ fn build_tag<T: Copy>(
     }
 }
 
-/// Whether the server knows the ids of `registry`'s elements, which tags are sent and checked
-/// by. Tags of the others stay built in.
-// TODO: resolve these by element name; Pumpkin reads structure tags by name already.
-const fn has_element_ids(registry: RegistryKey) -> bool {
-    !matches!(
-        registry,
-        RegistryKey::VillagerTrade
-            | RegistryKey::WorldgenConfiguredFeature
-            | RegistryKey::WorldgenFlatLevelGeneratorPreset
-            | RegistryKey::WorldgenStructure
-            | RegistryKey::WorldgenWorldPreset
-    )
-}
-
-/// The id of the element `id` (full) of `registry`.
+/// The id of the element `id` (full) of `registry`: the one that the registry sync and the
+/// packets use.
 fn element_id(registry: RegistryKey, id: &str, registries: &DynamicRegistryManager) -> Option<u16> {
     let vanilla = || id.strip_prefix("minecraft:");
     match registry {
@@ -589,25 +613,70 @@ fn element_id(registry: RegistryKey, id: &str, registries: &DynamicRegistryManag
         RegistryKey::Block => Block::from_name(id).map(|block| block.id.as_u16()),
         RegistryKey::Item => Item::from_registry_key(id).map(|item| item.id),
         RegistryKey::EntityType => EntityType::from_name(id).map(|entity| entity.id),
+        RegistryKey::Attribute => Attributes::from_name(id).map(|attribute| attribute.id.into()),
+        RegistryKey::DataComponentType => DataComponent::try_from_name(id)
+            .map(|component| component.to_id().into())
+            .or_else(|| dynamic_registries::data_component_type_by_name(id).map(|entry| entry.id)),
+        RegistryKey::MobEffect => {
+            StatusEffect::from_minecraft_name(id).map(|effect| effect.id.into())
+        }
+        RegistryKey::SoundEvent => vanilla()
+            .and_then(Sound::from_name)
+            .map(|sound| sound as u16)
+            .or_else(|| dynamic_registries::sound_event_by_name(id).map(|entry| entry.id)),
+        RegistryKey::BlockEntityType => {
+            let name = vanilla()?;
+            let index = BLOCK_ENTITY_TYPES.iter().position(|&entry| entry == name)?;
+            u16::try_from(index).ok()
+        }
+        RegistryKey::CustomStat => CustomStatistic::from_registry_key(vanilla()?)
+            .and_then(|stat| u16::try_from(stat as i32).ok()),
         RegistryKey::Fluid => Fluid::from_registry_key(vanilla()?).map(|fluid| fluid.id),
         RegistryKey::GameEvent => GameEvent::from_name(vanilla()?).map(|event| event as u16),
+        RegistryKey::MapDecorationType => MapDecorationType::from_name(vanilla()?)
+            .and_then(|decoration| u16::try_from(decoration.id).ok()),
+        RegistryKey::ParticleType => Particle::from_name(vanilla()?).map(|p| p.to_id()),
         RegistryKey::Potion => Potion::from_name(vanilla()?).map(|potion| u16::from(potion.id)),
         RegistryKey::PointOfInterestType => {
             PoiType::from_name(vanilla()?).map(|poi| u16::from(poi.id()))
         }
-        _ => {
-            let registry_id = format!("minecraft:{}", registry.identifier_string());
-            registries
-                .get_raw_id(&registry_id, id)
-                .and_then(|raw| u16::try_from(raw).ok())
+        RegistryKey::VillagerProfession => VillagerProfession::from_name(vanilla()?)
+            .and_then(|profession| u16::try_from(profession as i32).ok()),
+        RegistryKey::VillagerType => {
+            VillagerType::from_name(vanilla()?).and_then(|kind| u16::try_from(kind as i32).ok())
         }
+        _ => data_pack_element_id(registry, id, registries),
     }
+}
+
+/// The id of an element of a data pack registry. The generated entries of a registry that no
+/// client gets come first, then those of the packs.
+fn data_pack_element_id(
+    registry: RegistryKey,
+    id: &str,
+    registries: &DynamicRegistryManager,
+) -> Option<u16> {
+    let built_in = built_in_elements(registry);
+    if let Some(name) = id.strip_prefix("minecraft:")
+        && let Ok(index) = built_in.binary_search(&name)
+    {
+        return u16::try_from(index).ok();
+    }
+    let pack = |registry_id: &str| registries.get_raw_id(registry_id, id);
+    let raw = pack(&format!("minecraft:{}", registry.identifier_string())).or_else(|| {
+        // The packs can name the folder of configured features in both ways.
+        (registry == RegistryKey::WorldgenConfiguredFeature)
+            .then(|| pack("minecraft:worldgen/feature"))
+            .flatten()
+    })?;
+    u16::try_from(built_in.len() + usize::try_from(raw).ok()?).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pumpkin_data::BlockId;
+    use pumpkin_data::tag::{self, Taggable};
 
     fn entries(source: &str, entries: &[&str]) -> Vec<EntryWithSource> {
         entries
@@ -626,9 +695,6 @@ mod tests {
     fn resolving_the_built_in_tags_gives_the_generated_members() {
         let registries = DynamicRegistryManager::default();
         for &registry in RegistryKey::ALL {
-            if !has_element_ids(registry) {
-                continue;
-            }
             let builders: HashMap<String, Vec<EntryWithSource>> = get_latest_map(registry)
                 .values()
                 .map(|tag| {
@@ -1070,5 +1136,187 @@ mod tests {
         assert_eq!(tags["minecraft:load"], ["test:a", "test:c"]);
         assert_eq!(tags["test:inner"], ["test:c"]);
         assert!(!tags.contains_key("test:broken"));
+    }
+
+    /// Loads a world whose only data pack has the tag files `(path under data, json)`.
+    fn load_world(world: &Path, files: &[(&str, &str)]) {
+        let pack = world.join("datapacks/tags");
+        fs::create_dir_all(&pack).expect("create dir");
+        fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#)
+            .expect("write pack.mcmeta");
+        for (path, json) in files {
+            let path = pack.join("data").join(path);
+            fs::create_dir_all(path.parent().expect("tag file has a parent")).expect("create dir");
+            fs::write(path, json).expect("write tag file");
+        }
+        crate::data::datapack::DatapackManager::new().load_all(
+            world,
+            &["vanilla".to_owned(), "file/tags".to_owned()],
+            &crate::server::recipe::RecipeManager::default(),
+        );
+    }
+
+    #[test]
+    fn a_tag_check_follows_the_packs_of_each_load() {
+        let tag = &tag::Block::MINECRAFT_MINEABLE_PICKAXE;
+        let world = tempfile::tempdir().expect("tempdir");
+        load_world(
+            world.path(),
+            &[(
+                "minecraft/tags/block/mineable/pickaxe.json",
+                r#"{"values": ["minecraft:dirt"]}"#,
+            )],
+        );
+        assert!(Block::DIRT.has_tag(tag));
+        assert!(Block::STONE.has_tag(tag));
+
+        let without_the_pack = tempfile::tempdir().expect("tempdir");
+        load_world(without_the_pack.path(), &[]);
+        assert!(!Block::DIRT.has_tag(tag));
+        assert!(Block::STONE.has_tag(tag));
+    }
+
+    /// Structures and configured features are checked by the names of their tags. The folder of
+    /// the configured features is `worldgen/feature` (vanilla `Registries.FEATURE`).
+    #[test]
+    fn a_pack_changes_the_tags_of_the_registries_without_a_client_id() {
+        let world = tempfile::tempdir().expect("tempdir");
+        load_world(
+            world.path(),
+            &[
+                (
+                    "minecraft/tags/worldgen/structure/dolphin_located.json",
+                    r#"{"values": ["minecraft:igloo"]}"#,
+                ),
+                (
+                    "minecraft/tags/worldgen/feature/can_spawn_from_bone_meal.json",
+                    r#"{"values": ["minecraft:oak"]}"#,
+                ),
+            ],
+        );
+        for (registry, name, member) in [
+            (
+                RegistryKey::WorldgenStructure,
+                "minecraft:dolphin_located",
+                "igloo",
+            ),
+            (
+                RegistryKey::WorldgenConfiguredFeature,
+                "minecraft:can_spawn_from_bone_meal",
+                "oak",
+            ),
+        ] {
+            let values = tag::get_tag_values(registry, name).expect("a built-in tag");
+            assert!(values.contains(member), "{name}: {member}");
+        }
+    }
+
+    #[test]
+    fn every_registry_with_a_tag_key_gives_its_elements_their_ids() {
+        let registries = DynamicRegistryManager::default();
+        for (registry, element, id) in [
+            (
+                RegistryKey::MobEffect,
+                "speed",
+                u16::from(StatusEffect::SPEED.id),
+            ),
+            (
+                RegistryKey::SoundEvent,
+                "ambient.cave",
+                Sound::AmbientCave as u16,
+            ),
+            (
+                RegistryKey::Attribute,
+                "max_health",
+                u16::from(Attributes::MAX_HEALTH.id),
+            ),
+            (
+                RegistryKey::ParticleType,
+                "bubble",
+                Particle::Bubble.to_id(),
+            ),
+            (
+                RegistryKey::DataComponentType,
+                "damage",
+                u16::from(DataComponent::Damage.to_id()),
+            ),
+            (RegistryKey::BlockEntityType, "chest", 1),
+            (
+                RegistryKey::CustomStat,
+                "jump",
+                CustomStatistic::Jump as u16,
+            ),
+            (
+                RegistryKey::MapDecorationType,
+                "frame",
+                MapDecorationType::FRAME.id as u16,
+            ),
+            (RegistryKey::VillagerProfession, "armorer", 1),
+            (RegistryKey::VillagerType, "jungle", 1),
+            (RegistryKey::WolfVariant, "pale", 3),
+            (
+                RegistryKey::WorldgenStructure,
+                "abandoned_camp_bamboo_jungle",
+                0,
+            ),
+            (RegistryKey::WorldgenWorldPreset, "amplified", 0),
+        ] {
+            let id_of = element_id(registry, &format!("minecraft:{element}"), &registries);
+            assert_eq!(id_of, Some(id), "{registry:?} {element}");
+            assert_eq!(
+                element_id(registry, "test:missing", &registries),
+                None,
+                "{registry:?}"
+            );
+        }
+        for &registry in RegistryKey::ALL {
+            let built_in = built_in_elements(registry);
+            assert!(built_in.is_sorted(), "{registry:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_element_fails_a_tag_of_a_registry_without_built_in_tags() {
+        let tags = resolve_pack(
+            RegistryKey::MobEffect,
+            &[
+                ("test:good", r#"{"values": ["minecraft:speed"]}"#),
+                (
+                    "test:bad",
+                    r#"{"values": ["minecraft:speed", "test:missing"]}"#,
+                ),
+            ],
+        );
+        assert_eq!(tags["test:good"].ids, [u16::from(StatusEffect::SPEED.id)]);
+        assert!(!tags.contains_key("test:bad"));
+    }
+
+    /// The `NeoForge` patch of `Registries.tagsDirPath` puts the tags of the registry
+    /// `examplemod:widgets` under `tags/examplemod/widgets/`.
+    #[test]
+    fn the_tags_of_a_mod_registry_are_read_from_its_namespace_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json = r#"{"values": ["test:cog"]}"#;
+        pack_file(dir.path(), "examplemod/widgets", "round", json);
+        pack_file(dir.path(), "examplemod/widgets", "metal/iron", json);
+        pack_file(
+            dir.path(),
+            "examplemod/widgets",
+            "all",
+            r##"{"values": ["#test:round", "#test:metal/iron"]}"##,
+        );
+        pack_file(dir.path(), "recipe_type", "cooking", json);
+        pack_file(dir.path(), "trade_set", "farmer/level_1", json);
+        pack_file(dir.path(), "block/mineable", "axe", r#"{"values": []}"#);
+        let mut packs = PackTags::default();
+        assert_eq!(packs.load_dir("test", dir.path(), "test"), 6);
+        let tags = packs.resolve_by_name();
+        let widgets = &tags["examplemod/widgets"];
+        for tag in ["test:round", "test:metal/iron", "test:all"] {
+            assert_eq!(widgets[tag], ["test:cog"], "{tag}");
+        }
+        assert!(tags["recipe_type"].contains_key("test:cooking"));
+        assert!(tags["trade_set"].contains_key("test:farmer/level_1"));
+        assert_eq!(tags.len(), 3, "{:?}", tags.keys());
     }
 }
