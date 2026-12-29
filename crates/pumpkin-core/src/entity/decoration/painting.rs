@@ -1,6 +1,7 @@
 use core::f32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
@@ -119,6 +120,21 @@ impl PaintingEntity {
     fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
         let variant = self.variant();
         super::hanging_block(position, self.facing(), variant.width(), variant.height())
+    }
+
+    /// Vanilla `BlockAttachedEntity.readAdditionalSaveData`: a `block_pos` that is 16 blocks or
+    /// more from the position is not of this painting.
+    fn hang_in(&self, block: BlockPos) {
+        let at = self.entity.block_pos.load();
+        if block.0.to_f64().squared_distance_to_vec(&at.0.to_f64()) >= 256.0 {
+            tracing::warn!("Block-attached entity at invalid position: {block}");
+            return;
+        }
+        let variant = self.variant();
+        let position =
+            super::hanging_position(block, self.facing(), variant.width(), variant.height());
+        self.entity.set_pos(position);
+        self.entity.last_sent_pos.store(position);
     }
 
     /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
@@ -240,6 +256,9 @@ impl EntityBase for PaintingEntity {
         let index = self.entity.data.load(Ordering::Relaxed) as u8;
         let direction = BlockDirection::from_index(index).unwrap_or(BlockDirection::South);
         nbt.put_byte("facing", facing_to_horizontal(direction) as i8);
+        // `BlockAttachedEntity.addAdditionalSaveData`.
+        let block = self.hanging_block(self.entity.pos.load());
+        nbt.put("block_pos", block_pos_to_tag(block));
         let variant_id = self.variant_id.load(Ordering::Relaxed);
         let variant_str =
             self.entity
@@ -265,6 +284,10 @@ impl EntityBase for PaintingEntity {
         {
             self.variant_id.store(raw_id, Ordering::Relaxed);
             self.sync_variant();
+        }
+        // `block_pos` places the painting, over `Pos`. A save without it keeps `Pos`.
+        if let Some(block) = nbt.get("block_pos").and_then(block_pos_from_tag) {
+            self.hang_in(block);
         }
     }
 
@@ -366,6 +389,11 @@ impl EntityBase for PaintingEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::decoration::hanging_position;
+    use crate::test_support::TestServer;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_nbt::tag::NbtTag;
 
     #[test]
     fn horizontal_and_3d_facings_round_trip() {
@@ -448,5 +476,45 @@ mod tests {
         );
         assert_eq!(PaintingVariant::from_name("invalid"), None);
         assert_eq!(PaintingVariant::Kebab.asset_id(), "minecraft:kebab");
+    }
+
+    /// Vanilla `BlockAttachedEntity` saves `block_pos` and takes it over `Pos` when it is
+    /// closer than 16 blocks. `HangingEntity` then places the painting by it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn block_pos_places_the_painting_and_survives_a_save() {
+        let server = TestServer::new();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let block = BlockPos::new(3, 64, -8);
+        // An even size puts the painting between two blocks.
+        let variant = *PaintingVariant::all()
+            .iter()
+            .find(|variant| variant.width() == 2 && variant.height() == 2)
+            .unwrap();
+        let facing = BlockDirection::West;
+        let expected = hanging_position(block, facing, 2, 2);
+        let load = |position: Vector3<f64>, block_pos: [i32; 3]| {
+            let painting =
+                PaintingEntity::new(Entity::new(world.clone(), position, &EntityType::PAINTING));
+            let mut nbt = NbtCompound::new();
+            nbt.put_byte("facing", facing_to_horizontal(facing) as i8);
+            nbt.put_string("variant", variant.asset_id().to_string());
+            nbt.put("block_pos", NbtTag::IntArray(block_pos.to_vec()));
+            painting.read_custom_nbt(&nbt);
+            let mut saved = NbtCompound::new();
+            painting.write_custom_nbt(&mut saved);
+            (painting.entity.pos.load(), saved.get("block_pos").cloned())
+        };
+        let saved_block = Some(NbtTag::IntArray(vec![3, 64, -8]));
+
+        assert_eq!(load(expected, [3, 64, -8]), (expected, saved_block.clone()));
+        // `Pos` says another block: `block_pos` wins.
+        let elsewhere = expected + Vector3::new(2.0, 0.0, 0.0);
+        assert_eq!(load(elsewhere, [3, 64, -8]), (expected, saved_block));
+        // Too far to be of this painting: `Pos` stays, and the save gives its block.
+        let far = expected + Vector3::new(40.0, 0.0, 0.0);
+        assert_eq!(
+            load(far, [3, 64, -8]),
+            (far, Some(NbtTag::IntArray(vec![43, 64, -8])))
+        );
     }
 }
