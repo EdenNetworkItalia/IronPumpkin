@@ -328,8 +328,8 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
-    ScreenHandlerListener, SharedScreenHandler,
+    ClickType, InventoryPlayer, MenuScope, ScreenHandler, ScreenHandlerBehaviour,
+    ScreenHandlerFactory, ScreenHandlerListener, SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
@@ -2477,7 +2477,48 @@ impl Player {
     /// `minecraft:set_player_inventory` is missing on 1.21.0/1.21.1 and is not
     /// applied to the local hotbar on later 1.21.x clients. Screen-handler slot
     /// updates are the vanilla path and (should) work on every supported version.
+    /// Rolls the pending loot of the containers that `menu` shows, with the menu unlocked. No roll
+    /// starts under its lock, so this comes before a menu is synced or clicked.
+    pub(crate) fn unpack_menu_loot(menu: &SharedScreenHandler) {
+        let inventories = {
+            let Ok(menu) = menu.try_lock() else {
+                return;
+            };
+            if menu.as_any().is::<PlayerScreenHandler>() {
+                return;
+            }
+            let mut inventories: Vec<Arc<dyn Inventory>> = Vec::new();
+            for slot in &menu.get_behaviour().slots {
+                let inventory = slot.get_inventory();
+                if !inventories
+                    .iter()
+                    .any(|other| std::ptr::addr_eq(Arc::as_ptr(other), Arc::as_ptr(&inventory)))
+                {
+                    inventories.push(inventory);
+                }
+            }
+            inventories
+        };
+        for inventory in inventories {
+            // The first read rolls a pending table. The halves of a double chest roll apart.
+            if let Some(last) = inventory.size().checked_sub(1) {
+                inventory.get_stack(0);
+                inventory.get_stack(last);
+            }
+        }
+    }
+
+    fn unpack_current_menu_loot(&self) {
+        // The roll runs a plugin event: the guard of this match ends with it.
+        let current = match self.current_screen_handler.try_lock() {
+            Ok(current) => current.clone(),
+            Err(_) => return,
+        };
+        Self::unpack_menu_loot(&current);
+    }
+
     pub fn sync_inventory_to_client(&self) {
+        self.unpack_current_menu_loot();
         if let Ok(mut handler) = self.player_screen_handler.try_lock() {
             handler.send_content_updates();
         }
@@ -4126,6 +4167,10 @@ impl Player {
             let is_invalid = current_screen_handler
                 .try_lock()
                 .is_ok_and(|screen_handler| !screen_handler.can_use(self));
+
+            if !is_invalid {
+                Self::unpack_menu_loot(&current_screen_handler);
+            }
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
@@ -8876,6 +8921,7 @@ impl Player {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _menu = MenuScope::enter();
             let wt = handler.window_type();
             let viewer = handler
                 .as_any_mut()
@@ -9089,6 +9135,8 @@ impl Player {
             &self.inventory,
             self,
         ) {
+            // A menu of a mod has no block position, so its containers roll here.
+            Self::unpack_menu_loot(&screen_handler);
             let (sync_id, window_type) = {
                 let screen_handler_temp = screen_handler
                     .lock()
@@ -9289,6 +9337,7 @@ impl Player {
         if !self.close_previous_screen() {
             return;
         }
+        Self::unpack_menu_loot(&screen_handler);
 
         let screen_handler_temp = screen_handler
             .lock()
@@ -9324,6 +9373,7 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         self.update_last_action_time();
+        self.unpack_current_menu_loot();
 
         let (
             sync_id,
@@ -9342,6 +9392,7 @@ impl Player {
             let screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _menu = MenuScope::enter();
 
             let b = screen_handler.get_behaviour();
             let sync_id = b.sync_id;

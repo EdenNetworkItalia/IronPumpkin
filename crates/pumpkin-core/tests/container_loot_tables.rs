@@ -8,8 +8,10 @@
 mod support;
 
 use std::{
+    fs,
     marker::PhantomData,
-    sync::{Arc, Barrier},
+    path::Path,
+    sync::{Arc, Barrier, Mutex},
     time::{Duration, Instant},
 };
 
@@ -788,4 +790,58 @@ fn a_decorated_pot_keeps_a_table_of_an_absent_data_pack() {
     // The pot goes, and the item that was put in drops once.
     support::world().destroy_block(&pos, false, None);
     assert_eq!(count_of(&dropped(pos)), 3);
+}
+
+/// A table of a data pack that comes back.
+const RETURNING: &str = "returning_pack:chests/vault";
+
+/// Loads a data pack that has [`RETURNING`], as `/reload` does after the pack is back.
+fn bring_the_pack_back() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("container_loot_tables");
+    fs::create_dir_all(&scratch).unwrap();
+    let folder = tempfile::tempdir_in(scratch).unwrap();
+    let pack = folder.path().join("datapacks/returning");
+    let tables = pack.join("data/returning_pack/loot_table/chests");
+    fs::create_dir_all(&tables).unwrap();
+    fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+    fs::write(
+        tables.join("vault.json"),
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}]}"#,
+    )
+    .unwrap();
+    let server = support::server();
+    server.datapack_manager.load_all(
+        folder.path(),
+        &["file/returning".to_string()],
+        &server.recipe_manager,
+    );
+}
+
+/// The next update of an open menu rolls a table that came back, and no handler runs under the
+/// lock of the menu. A lookup that missed before the reload must not be remembered after it.
+#[test]
+fn a_table_that_returns_under_an_open_menu_rolls_with_the_menu_unlocked() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(11_000, 150, 0);
+    let entity = place("barrel", &Block::BARREL, pos, RETURNING);
+    let player = player_at("Looker", pos);
+    use_block(&player, pos);
+    assert_eq!(player.open_container_pos.load(), Some(pos));
+    assert!(entity.has_loot_table());
+    let unlocked: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let (seen, viewer) = (unlocked.clone(), player.clone());
+    on_loot(RETURNING, move |_| {
+        let menu = viewer.current_screen_handler.lock().unwrap().clone();
+        let is_free = menu.try_lock().is_ok();
+        seen.lock().unwrap().push(is_free);
+    });
+    bring_the_pack_back();
+
+    let menu = player.current_screen_handler.lock().unwrap().clone();
+    menu.lock().unwrap().send_content_updates();
+    assert!(entity.has_loot_table(), "rolled under the menu lock");
+
+    player.sync_inventory_to_client();
+    assert!(!entity.has_loot_table(), "the update did not unpack");
+    assert_eq!(*unlocked.lock().unwrap(), [true]);
 }

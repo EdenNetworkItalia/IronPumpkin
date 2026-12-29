@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 
 use pumpkin_data::data_component_impl::ContainerLootImpl;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::screen_handler::MenuScope;
 use pumpkin_inventory::sync_write_items_to_nbt;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -261,6 +262,11 @@ impl ContainerLoot {
         // A handler or a loot modifier that reads the container which rolls finds it packed. A
         // removal cannot wait for that roll: its block is gone.
         if !removal && ROLLING.with_borrow(|containers| containers.contains(&container)) {
+            return false;
+        }
+        // The roll fires plugin events. Under a menu lock the container stays packed:
+        // `Player::unpack_menu_loot` rolls it before the menu is locked.
+        if !removal && MenuScope::is_entered() {
             return false;
         }
         // A hopper or a screen can hold an entity that left its chunk, which is in the save.

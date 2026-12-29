@@ -10,6 +10,7 @@ use pumpkin_data::data_component_impl::{
     BlockEntityDataImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
 use pumpkin_data::item_stack::{ItemStack, client_item_name};
+use pumpkin_inventory::screen_handler::MenuScope;
 use pumpkin_inventory::{Clearable, Closed, Inventory, UnreadSlots};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -317,6 +318,10 @@ impl DecoratedPotBlockEntity {
     }
 
     fn roll_table(&self, world: &Arc<World>, removal: bool) -> bool {
+        // As `ContainerLoot::unpack`.
+        if !removal && MenuScope::is_entered() {
+            return false;
+        }
         let Some(key) = self.loot_table_key() else {
             return false;
         };

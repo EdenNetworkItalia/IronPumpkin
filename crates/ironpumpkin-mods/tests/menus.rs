@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ironpumpkin_mods::{
@@ -30,7 +30,10 @@ use ironpumpkin_mods::{
     pumpkin_core::{
         entity::player::Player,
         net::java::neoforge::NegotiatedState,
-        plugin::api::events::{Payload, inventory::inventory_open::InventoryOpenEvent},
+        plugin::api::events::{
+            Payload, inventory::inventory_open::InventoryOpenEvent,
+            world::loot_generate::LootGenerateEvent,
+        },
         server::Server,
     },
     pumpkin_data::{
@@ -41,12 +44,15 @@ use ironpumpkin_mods::{
         math::{position::BlockPos, vector3::Vector3},
         text::TextComponent,
     },
+    pumpkin_world::world::BlockFlags,
     transfer::{
         EnergyHandler, ItemResource, ItemStacksResourceHandler, ResourceHandler,
         SimpleEnergyHandler, Transaction, TransactionContext,
     },
 };
-use pumpkin_inventory::{Clearable, Inventory, SimpleInventory, ViewerCountTracker};
+use pumpkin_inventory::{
+    Clearable, Inventory, SimpleInventory, ViewerCountTracker, screen_handler::MenuScope,
+};
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::{
@@ -1482,4 +1488,56 @@ fn a_refused_close_returns_the_cleared_stacks_once() {
         };
         assert_eq!(entries(&logic.log), expected, "{name}");
     }
+}
+
+/// A menu of a mod has no block position, so nothing unpacked its container before the first sync,
+/// which runs under the lock of the new menu.
+#[test]
+fn a_menu_over_a_packed_barrel_rolls_before_the_menu_is_locked() {
+    let _serial = support::serial();
+    let player = support::player("LootViewer");
+    let world = support::world();
+    let pos = BlockPos::new(70 * 16, 150, 0);
+    let chunk = pos.chunk_position();
+    let mut loading = world.level.chunk_loading.lock().unwrap();
+    loading.add_force_ticket(chunk);
+    loading.send_change();
+    drop(loading);
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    world.set_block_state(&pos, Block::BARREL.default_state.id, BlockFlags::empty());
+    let barrel = world.get_block_entity(&pos).unwrap();
+    barrel
+        .container_loot()
+        .unwrap()
+        .set("minecraft:chests/jungle_temple_dispenser".to_string(), 42);
+    let under_menu: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let seen = under_menu.clone();
+    support::server()
+        .plugin_manager
+        .register::<LootGenerateEvent, _>(
+            Arc::new(Blocking(
+                move |_: &mut LootGenerateEvent| {
+                    seen.lock().unwrap().push(MenuScope::is_entered());
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+        );
+    let inventory = barrel.clone().get_inventory().unwrap();
+    let definition = MenuDefinition::vanilla(
+        WindowType::Generic9x3,
+        title(),
+        SlotSource::Container(inventory),
+    )
+    .unwrap();
+
+    open_menu(&player, definition, Arc::new(VanillaMenuLogic)).unwrap();
+
+    assert!(!barrel.has_loot_table());
+    assert_eq!(*under_menu.lock().unwrap(), [false]);
 }
