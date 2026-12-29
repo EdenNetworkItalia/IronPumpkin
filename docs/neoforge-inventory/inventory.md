@@ -35,20 +35,20 @@ The status of each row comes from hand-written mapping tables next to the genera
 
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
-| Events, server and common | 283 | 236 | 26 | 1 | 20 |
+| Events, server and common | 283 | 236 | 25 | 1 | 21 |
 | Events, client | 174 | 0 | 0 | 174 | 0 |
-| Registries | 147 | 36 | 99 | 0 | 12 |
+| Registries | 147 | 36 | 61 | 0 | 50 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
 | Attachments | 26 | 23 | 0 | 0 | 3 |
 | Data maps | 26 | 25 | 1 | 0 | 0 |
 | Config | 37 | 30 | 0 | 1 | 6 |
 | Networking | 88 | 59 | 4 | 0 | 25 |
 | Lifecycle and metadata | 82 | 42 | 0 | 10 | 30 |
-| Loot and conditions | 25 | 5 | 18 | 0 | 2 |
-| Extension interfaces | 478 | 11 | 315 | 33 | 119 |
+| Loot and conditions | 25 | 5 | 16 | 0 | 4 |
+| Extension interfaces | 478 | 11 | 278 | 33 | 156 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
-| Other server-side packages | 88 | 23 | 24 | 0 | 41 |
-| Total | 1498 | 523 | 487 | 228 | 260 |
+| Other server-side packages | 88 | 23 | 23 | 0 | 42 |
+| Total | 1498 | 523 | 408 | 228 | 339 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -277,11 +277,11 @@ Event classes found: 456 (78 on the mod bus, 378 on the game bus). Server or com
 | TradeWithVillagerEvent | game | both | no | - | supported | `TradeWithVillagerEvent` | recorded in `complete_trade` of the villager and the wandering trader, fired after the slot click released the trade screen-handler lock (`player_events::Deferral`); WIT v0.2, test `a_plugin_reads_a_trade_and_the_client_information` (`crates/pumpkin-wasm-host-v0_2/tests`); test `one_event_per_fire_site_trade_with_villager_event` (a villager and a wandering trader) |
 | UseItemOnBlockEvent | game | both | yes | setCancellationResult(InteractionResult) | supported | `UseItemOnBlockEvent` | fired in `net/java/play/use_item_on.rs` after `RightClickBlock`, once for each phase that runs (`ItemBeforeBlock`, `Block`, `ItemAfterBlock`), as the NeoForge patches of `ItemStack.onItemUseFirst`, `BlockStateBase.useItemOn` and `ItemStack.useOn` (`interact_events::use_item_on_block`); fields `hand`, `item` (a copy at the start of the phase), `pos`, `face`, `hit_vector` and `phase`; a cancel skips the phase and gives `cancellation_result` (`TryWithEmptyHand` by default): in the item before block phase any result but `Pass` ends the use; in the block phase the result takes the place of the block result, and `TryWithEmptyHand` goes on to the use without the item; in the item after block phase the item use and the block placement do not run; Pumpkin items have no use before the block, so that phase only fires the event; the arm swings for `Success` and `SuccessServer` as for `RightClickBlock`, except for a block phase result, which swings only for `SuccessServer`, as every Pumpkin block use does; WIT v0.2 (`neoforge-events.wit`), `cancellation_result` written back, test `a_plugin_cancels_use_item_on_block_and_sets_its_result` (`crates/pumpkin-wasm-host-v0_2/tests`); no Bedrock code fires it; tests `right_click_block_and_use_item_on_block_fire_each_phase`, `use_block_and_use_item_denials_follow_common_hooks` and `cancel_use_item_on_block_event_ends_its_phase`; parity trace slice 2 |
 
-#### `event.level` (41: 32 supported, 8 planned, 1 not supported)
+#### `event.level` (41: 32 supported, 7 planned, 2 not supported)
 
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
-| AlterGroundEvent | game | both | no | - | planned | engine extension point (M5) | M5 engine extension: tree decorator internals of world generation; Pumpkin exposes no decorator hooks |
+| AlterGroundEvent | game | both | no | - | not supported | - | no mod of the reference modpack uses it |
 | BlockDropsEvent | game | server | yes | - | supported | `BlockDropItemEvent` | fired in `block/mod.rs`; WIT v0.2 |
 | BlockEvent (abstract) | game | both | no | - | planned | shared fields of 17 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 16 supported, 1 planned |
 | BlockEvent.BlockToolModificationEvent | game | both | yes | - | supported | `BlockEventBlockToolModificationEvent` (`pumpkin_core::plugin::level`) | fired by `level_events::tool_modification` at the sites of NeoForge 26.3: `Ignition::ignite_block` (flint and steel, fire charge; ability `firestarter_light`), `Ignition::ignite_dispensed` (a dispenser of flint and steel, after the fire placement and before a TNT primes, as `FlintAndSteelDispenseItemBehavior`) and the shears use on a growing plant (`shears_trim`); NeoForge 26.3 fires nothing for axes, hoes and shovels, which use the data-driven block transformers; `final_state` settable (`None` is no change; the unchanged state keeps the vanilla change); a cancel is no change, so a fire starter places fire next to the block; WIT v0.2 (`neoforge-events.wit`), `final_state` written back, tests `a_plugin_sets_the_final_state_of_a_tool_modification`, `a_plugin_cancels_a_tool_modification` (`crates/pumpkin-wasm-host-v0_2/tests`); a dispenser of shears fires it with `shears_harvest` first (`DispenserBlock::shear_harvest_block`, `CommonHooks.tryDispenseShearsHarvestBlock`), for the block in front, with the state of the dispenser as NeoForge passes `source.state()`; a final state replaces the block in front, fires the shear game event and counts as a success, and without a handler or with a cancel the beehive and the entity uses go on; gap: no `getContext`, only the player, the tool and the position; tests `dispensed_shears_fire_the_tool_event_with_shears_harvest`, `shears_on_a_growing_plant_fire_the_tool_event_with_shears_trim`, `one_event_per_fire_site_block_tool_modification_event`, `cancel_block_tool_modification_event`, `change_a_settable_field_block_tool_modification_event`, `dispensed_flint_and_steel_fires_the_tool_event_after_the_fire` |
@@ -664,7 +664,7 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `attribute` | yes | both | supported | `ModInit::register_attribute`, `RegisterAttribute::register_attribute` with `entity_attributes::AttributeBuilder`; values through `ironpumpkin_mods::entity_attributes` | ids after the vanilla attributes and the three `NeoForgeMod` attributes, in the `frozen_registry` sync; vanilla clients never get a mod attribute; tests `a_mod_attribute_on_a_mod_entity_has_its_base_value_and_accepts_modifiers`, `neoforge_attributes_take_the_ids_of_a_neoforge_server` |
 | `data_component_type` | yes | both | supported | `ModInit::register_data_component_type`, `RegisterDataComponentType::register_data_component_type`; values through `ironpumpkin_mods::data_components` | item stacks store mod components next to the generated vanilla ones, in the `frozen_registry` sync; vanilla clients never receive them; the server writes a value in the NBT form of its codec, so the Java half must keep the default stream codec of the type (`ByteBufCodecs.fromCodecWithRegistries`): a type with its own `networkSynchronized` stream codec needs `DataComponentTypeBuilder::stream_codec` with the bytes of that codec, or it disconnects the client; tests `data_component_stream_codec`, `a_mod_component_on_an_item_survives_a_save_and_reaches_a_synced_client`, `persistent_mod_components_survive_a_save_and_load` |
 | `particle_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `game_event` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `game_event` | yes | both | not supported | - | no mod of the reference modpack uses it |
 | `sound_event` | yes | both | supported | `ModInit::register_sound_event`, `RegisterSoundEvent::register_sound_event`; played with `sound_events::play_sound` | the sound packet carries the sound inline by name, so clients need no registry entry and the registry is not in the `frozen_registry` sync; the id of a mod sound event from `registry::id_of` is known to no client; test `a_played_mod_sound_reaches_the_players_near_the_position` |
 | `fluid` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `mob_effect` | yes | both | supported | `ModInit::register_mob_effect`, `RegisterMobEffect::register_mob_effect` with `mob_effects::MobEffectBuilder` and a `MobEffect` behaviour; applied through `ironpumpkin_mods::mob_effects` | ids after the vanilla effects, in the `frozen_registry` sync; vanilla clients never get the effect packets of a mod effect; test `a_mod_effect_applied_to_a_player_ticks_and_expires` |
@@ -675,34 +675,34 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `potion` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `block_entity_type` | yes | both | planned | block entities (phase 6) | M5 engine extension: no registration API for a new block entity type; `BlockEntityTypeAddBlocksEvent` adds mod blocks to the vanilla types, and the block entity reader is a fixed table |
 | `custom_stat` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `chunk_status` | no | both | planned | engine extension point (M5) | M5 engine extension: world generation stages are internal to pumpkin-world |
+| `chunk_status` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `rule_test_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `rule_block_entity_modifier` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `pos_rule_test` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `rule_block_entity_modifier` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `pos_rule_test` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `menu` | yes | both | planned | menus and `advanced_open_screen` (phase 6) | M5 engine extension: no registration API for a mod menu type; `ironpumpkin_mods::menus` opens the vanilla menu types |
 | `recipe_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin crafts with a fixed set of recipe types; custom types need code in the recipe loader |
 | `recipe_serializer` | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin crafts with a fixed set of recipe types; custom types need code in the recipe loader |
-| `position_source_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `position_source_type` | yes | both | not supported | - | no mod of the reference modpack uses it |
 | `command_argument_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin command arguments are a fixed set in pumpkin-command; clients need the type to parse the tree |
-| `command_suggestion_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: custom suggestion providers; the command tree carries their ids |
-| `stat_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `villager_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `command_suggestion_type` | yes | both | not supported | - | no task: both suggestion providers of the one mod that registers one (Custom Machinery) list server data, and the server already sends such a provider as `minecraft:ask_server` |
+| `stat_type` | yes | both | not supported | - | no mod of the reference modpack uses it |
+| `villager_type` | yes | both | not supported | - | no mod of the reference modpack uses it |
 | `villager_profession` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `point_of_interest_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `memory_module_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `sensor_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `activity` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `activity` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `loot_pool_entry_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
 | `loot_function_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
 | `loot_condition_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
 | `context_float_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `context_int_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `loot_nbt_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
-| `loot_score_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: loot functions, conditions and entry types are a fixed set in `loot_table_loader.rs` |
-| `float_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `loot_nbt_provider_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `loot_score_provider_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `float_provider_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `int_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `height_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `block_predicate_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `block_predicate_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `worldgen/carver_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/feature_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/structure_placement` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
@@ -712,50 +712,50 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `worldgen/block_state_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/foliage_placer_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/trunk_placer_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
-| `worldgen/root_placer_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
+| `worldgen/root_placer_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `worldgen/tree_decorator_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
-| `worldgen/feature_size_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
+| `worldgen/feature_size_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `worldgen/biome_source` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/chunk_generator` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
-| `worldgen/material_condition_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
-| `worldgen/material_rule_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
+| `worldgen/material_condition_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `worldgen/material_rule_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `worldgen/density_function_type` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/structure_processor` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
 | `worldgen/structure_pool_element` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
-| `worldgen/pool_alias_binding` | no | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin world generation is Rust code; plugins can hook generation phases (`handle-generate-phase`) but not add worldgen types |
+| `worldgen/pool_alias_binding` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `creative_mode_tab` | no | both | not supported | `ModInit::register_creative_mode_tab` accepts the entry, logs one line and ignores it | creative tabs are client UI; the server never reads them; test `a_creative_mode_tab_is_accepted_and_ignored` |
 | `trigger_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `number_format_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `number_format_type` | yes | both | not supported | - | no mod of the reference modpack uses it |
 | `game_rule` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `entity_sub_predicate_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `data_component_predicate_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `map_decoration_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `enchantment_effect_component_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
-| `enchantment_level_based_value_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
+| `enchantment_level_based_value_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `enchantment_entity_effect_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
-| `enchantment_location_based_effect_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
-| `enchantment_value_effect_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
-| `enchantment_provider_type` | no | both | planned | engine extension point (M5) | M5 engine extension: enchantment effect types are a fixed set in Pumpkin |
-| `consume_effect_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `recipe_display` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `slot_display` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `recipe_book_category` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `ticket_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `incoming_rpc_methods` | no | both | planned | management JSON-RPC server (`net/management/rpc.rs`) | M5 engine extension: the management server dispatches a fixed set of methods; no hook adds one |
-| `outgoing_rpc_methods` | no | both | planned | management JSON-RPC server (`net/management/rpc.rs`) | M5 engine extension: the management server sends a fixed set of notifications; no hook adds one |
+| `enchantment_location_based_effect_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `enchantment_value_effect_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `enchantment_provider_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `consume_effect_type` | yes | both | not supported | - | no mod of the reference modpack uses it |
+| `recipe_display` | yes | both | not supported | - | no mod of the reference modpack uses it |
+| `slot_display` | yes | both | not supported | - | no mod of the reference modpack uses it |
+| `recipe_book_category` | yes | both | not supported | - | no mod of the reference modpack uses it |
+| `ticket_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `incoming_rpc_methods` | no | both | not supported | management JSON-RPC server (`net/management/rpc.rs`) | no mod of the reference modpack uses it |
+| `outgoing_rpc_methods` | no | both | not supported | management JSON-RPC server (`net/management/rpc.rs`) | no mod of the reference modpack uses it |
 | `test_environment_definition_type` | no | both | not supported | - | game test framework |
 | `test_instance_type` | no | both | not supported | - | game test framework |
-| `spawn_condition_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `spawn_condition_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `dialog_type` | no | both | not supported | - | dialog codec types are fixed; plugins show dialogs through `java-dialogs.wit` |
 | `dialog_action_type` | no | both | not supported | - | dialog codec types are fixed; plugins show dialogs through `java-dialogs.wit` |
-| `input_control_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `input_control_type` | no | both | not supported | - | no mod of the reference modpack uses it |
 | `dialog_body_type` | no | both | not supported | - | dialog codec types are fixed; plugins show dialogs through `java-dialogs.wit` |
-| `permission_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `permission_check_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `environment_attribute` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `attribute_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `slot_source_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `context_key_set` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `permission_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `permission_check_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `environment_attribute` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `attribute_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `slot_source_type` | no | both | not supported | - | no mod of the reference modpack uses it |
+| `context_key_set` | yes | both | not supported | - | not measurable: no mod registers into it in 21.1 |
 | `dispense_behavior_type` | no | both | planned | engine extension point (M5) | M5 engine extension: custom behaviour types of the `dispense_behavior` data |
 | `test_function` | no | both | not supported | - | game test framework |
 
@@ -1178,14 +1178,14 @@ FML lifecycle events (`FMLConstructModEvent`, `FMLCommonSetupEvent`, `FMLDedicat
 | `ICondition` | common.conditions | interface, 9 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `ICondition.IContext` | common.conditions | interface, 4 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `ModLoadedCondition` | common.conditions | record, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
-| `NeoForgeConditions` | common.conditions | class, 19 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
+| `NeoForgeConditions` | common.conditions | class, 19 public methods | both | not supported | - | no mod of the reference modpack uses it |
 | `NeverCondition` | common.conditions | class, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `NotCondition` | common.conditions | record, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `OrCondition` | common.conditions | record, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `RegisteredCondition` | common.conditions | record, 2 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `TagEmptyCondition` | common.conditions | record, 2 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
 | `WithConditions` | common.conditions | record, 1 public method | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
-| `WithConditions.Builder` | common.conditions | class, 4 public methods | both | planned | engine extension point (M5) | M5 engine extension: the datapack loader does not read `neoforge:conditions`; data with conditions loads as if they were absent |
+| `WithConditions.Builder` | common.conditions | class, 4 public methods | both | not supported | - | no mod of the reference modpack uses it |
 | `GlobalLootModifierProvider` | common.data | class | both | not supported | - | data generation of loot modifiers |
 
 `LootTableLoadEvent`, `EnchantedBlockLootEvent` and `EnchantedEntityLootEvent` are in the event tables; the two enchanted loot events fire from the enchantment level reads of the loot context (`tool_enchantment_level`, `attacker_enchantment_level`). Pumpkin fires `LootGenerateEvent` (fired, in WIT v0.2) after a loot table rolls.
@@ -1395,11 +1395,11 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IAttributeExtension#getMergedStyle` | abstract method | both | not supported | - | formats attribute values for tooltips; display only |
 | `IAttributeExtension#isNullOrAddition` | static method | both | not supported | - | formats attribute values for tooltips; display only |
 
-#### `IBaseRailBlockExtension` (target `BaseRailBlock`; 4 rows: 4 planned)
+#### `IBaseRailBlockExtension` (target `BaseRailBlock`; 4 rows: 3 planned, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IBaseRailBlockExtension#isFlexibleRail` | abstract method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBaseRailBlockExtension#isFlexibleRail` | abstract method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBaseRailBlockExtension#canMakeSlopes` | default method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBaseRailBlockExtension#getRailShape` | abstract method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getRailDirection`) |
 | `IBaseRailBlockExtension#isValidRailShape` | default method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1418,7 +1418,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockEntityExtension#invalidateCapabilities` | default method | both | supported | `ironpumpkin_mods::capabilities::invalidate_capabilities` | a block entity that goes or arrives invalidates the caches of its position; a plain block calls the function itself |
 | `IBlockEntityExtension#applyStructureRotation` | default method | both | planned | `BlockEntity` trait (pumpkin-core `block/entities/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IBlockExtension` (target `Block`; 60 rows: 51 planned, 8 client-only, 1 not supported)
+#### `IBlockExtension` (target `Block`; 60 rows: 45 planned, 8 client-only, 7 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1426,14 +1426,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#hasDynamicLightEmission` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the server calls it in vanilla (`ChunkAccess.java:321`, to find light sources); the Pumpkin light engine reads the state luminance at `pumpkin-world/src/lighting/engine.rs:537` and has no hook |
 | `IBlockExtension#getLightEmission` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-world/src/lighting/engine.rs:537` and no hook that a mod can override |
 | `IBlockExtension#isEmissiveRendering` | default method | client | client-only | - | used by the client only |
-| `IBlockExtension#ignitedByLava` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBlockExtension#ignitedByLava` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockExtension#isLadder` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/living.rs:2511` and no hook that a mod can override |
 | `IBlockExtension#makesOpenTrapdoorAboveClimbable` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#isBurning` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBlockExtension#isBurning` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockExtension#canHarvestBlock` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/mod.rs:622` and no hook that a mod can override |
 | `IBlockExtension#onDestroyedByPlayer` | default method | both | planned | `BlockBehaviour::broken` | M5 engine extension: `BlockBehaviour::broken` runs after the engine removed the block; NeoForge calls the method in place of the removal |
-| `IBlockExtension#onDestroyedByPushReaction` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#getRespawnPosition` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBlockExtension#onDestroyedByPushReaction` | default method | both | not supported | - | no mod of the reference modpack uses it |
+| `IBlockExtension#getRespawnPosition` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockExtension#getExplosionResistance` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `world/explosion.rs:68` and no hook that a mod can override |
 | `IBlockExtension#getCloneItemStack` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `net/java/play/pick_item.rs` and no hook that a mod can override |
 | `IBlockExtension#addLandingEffects` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1453,7 +1453,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#getStateAtViewpoint` | default method | client | client-only | - | only the client calls it (`Camera.java`), to pick the fog of the camera block |
 | `IBlockExtension#getBlockPathType` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#getAdjacentBlockPathType` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#isSlimeBlock` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override |
+| `IBlockExtension#isSlimeBlock` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockExtension#isStickyBlock` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override |
 | `IBlockExtension#canStickTo` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:85` and no hook that a mod can override |
 | `IBlockExtension#isFlammable` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override |
@@ -1475,7 +1475,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#getMapColor` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `world/map.rs:116` and no hook that a mod can override |
 | `IBlockExtension#getAppearance` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockExtension#getPistonPushReaction` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#isEmpty` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBlockExtension#isEmpty` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockExtension#getBubbleColumnDirection` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#shouldHideAdjacentFluidFace` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockExtension#getBounceRestitution` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1490,12 +1490,12 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockGetterExtension#getAuxLightManager` | default method, 2 overloads | both | planned | `World` light engine | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockGetterExtension#getModelData` | default method | client | client-only | - | model data is a client rendering feature |
 
-#### `IBlockStateExtension` (target `BlockState`; 59 rows: 50 planned, 8 client-only, 1 not supported)
+#### `IBlockStateExtension` (target `BlockState`; 59 rows: 41 planned, 8 client-only, 10 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IBlockStateExtension#getFriction` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getFriction`, which has no hook; the engine code is at `entity/living.rs:2229` |
-| `IBlockStateExtension#hasDynamicLightEmission` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: the server calls it in vanilla (`ChunkAccess.java:321`, to find light sources); the Pumpkin light engine reads the state luminance at `pumpkin-world/src/lighting/engine.rs:537` and has no hook |
+| `IBlockStateExtension#hasDynamicLightEmission` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#getLightEmission` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getLightEmission`, which has no hook; the engine code is at `pumpkin-world/src/lighting/engine.rs:537` |
 | `IBlockStateExtension#isEmissiveRendering` | default method | client | client-only | - | used by the client only |
 | `IBlockStateExtension#ignitedByLava` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
@@ -1503,7 +1503,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#canHarvestBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canHarvestBlock`, which has no hook; the engine code is at `block/mod.rs:622` |
 | `IBlockStateExtension#onDestroyedByPlayer` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#onDestroyedByPlayer`, which has no hook that replaces the removal |
 | `IBlockStateExtension#onDestroyedByPushReaction` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getRespawnPosition` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#getRespawnPosition` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#getExplosionResistance` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getExplosionResistance`, which has no hook; the engine code is at `world/explosion.rs:68` |
 | `IBlockStateExtension#getCloneItemStack` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getCloneItemStack`, which has no hook; the engine code is at `net/java/play/pick_item.rs` |
 | `IBlockStateExtension#addLandingEffects` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
@@ -1511,7 +1511,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#playFallSound` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#playStepSound` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#canSustainPlant` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#onTreeGrow` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#onTreeGrow` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#isFertile` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#getExpDrop` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#rotate` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#rotate`, which has no hook with a level and a position |
@@ -1523,7 +1523,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#getSounds` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`) |
 | `IBlockStateExtension#getBeaconColorMultiplier` | default method | both | not supported | - | sets the colour of the beacon beam; display only |
 | `IBlockStateExtension#getStateAtViewpoint` | default method | client | client-only | - | only the client calls it (`Camera.java`), to pick the fog of the camera block |
-| `IBlockStateExtension#isSlimeBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isSlimeBlock`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:81` |
+| `IBlockStateExtension#isSlimeBlock` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#isStickyBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isStickyBlock`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:81` |
 | `IBlockStateExtension#canStickTo` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canStickTo`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:85` |
 | `IBlockStateExtension#isFlammable` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isFlammable`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` |
@@ -1532,22 +1532,22 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#onCaughtFire` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#isFireSource` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#canEntityDestroy` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canEntityDestroy`, which has no hook; the engine code is at `entity/boss/wither.rs:170` |
-| `IBlockStateExtension#isBurning` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#isBurning` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#getBlockPathType` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getAdjacentBlockPathType` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#getAdjacentBlockPathType` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#canDropFromExplosion` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#onBlockExploded` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#collisionExtendsVertically` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#shouldDisplayFluidOverlay` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockStateExtension#getToolModifiedState` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#isScaffolding` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isScaffolding`, which has no hook; the engine code is at `entity/living.rs:1893` |
+| `IBlockStateExtension#isScaffolding` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#hidesNeighborFace` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockStateExtension#supportsExternalFaceHiding` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
-| `IBlockStateExtension#onBlockStateChange` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#onBlockStateChange` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#canBeHydrated` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#getAppearance` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockStateExtension#isEmpty` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getBubbleColumnDirection` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#getBubbleColumnDirection` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IBlockStateExtension#shouldHideAdjacentFluidFace` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockStateExtension#getBounceRestitution` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#getRelocability` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
@@ -1626,7 +1626,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IDispensibleContainerItemExtension#emptyContents` | default method | both | planned | bucket `ItemBehaviour` (pumpkin-core `item/items/bucket.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IEntityExtension` (target `Entity`; 27 rows: 25 planned, 1 client-only, 1 not supported)
+#### `IEntityExtension` (target `Entity`; 27 rows: 21 planned, 1 client-only, 5 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1634,7 +1634,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IEntityExtension#getPersistentData` | abstract method | both | not supported | `Entity::attachments` | design difference: data attachments hold the persistent data of an entity |
 | `IEntityExtension#shouldRiderSit` | default method | client | client-only | - | only the client calls it (`HumanoidMobRenderer.java:62`), for the sitting pose |
 | `IEntityExtension#canRiderInteract` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#dismountsUnderFluid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canBeRiddenUnderFluidType`) |
+| `IEntityExtension#dismountsUnderFluid` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IEntityExtension#canTrample` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/farmland.rs:73` and no hook that a mod can override |
 | `IEntityExtension#getClassification` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#isAddedToLevel` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1649,13 +1649,13 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IEntityExtension#getMaxHeightFluid` | default method, 2 overloads | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`) |
 | `IEntityExtension#getMaxHeightFluidMatching` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`) |
 | `IEntityExtension#getFirstEyeInFluid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getFirstEyeInFluidType`) |
-| `IEntityExtension#getFluidMotionScale` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#getFluidMotionScale` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IEntityExtension#isPushedByFluid` | default method | both | planned | `EntityBase::is_pushed_by_fluids` | M5 engine extension: the hook takes no fluid type, because Pumpkin has no fluid types |
 | `IEntityExtension#isInShallowLiquid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isInFluidType`) |
 | `IEntityExtension#canFluidExtinguish` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#canHydrateInFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#canHydrateInFluidType` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IEntityExtension#sendPairingData` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#copyAttachmentsFrom` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#copyAttachmentsFrom` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IEntityExtension#getBlockBounciness` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/mod.rs:3430` and no hook that a mod can override |
 
 #### `IFallableExtension` (target `Fallable`; 1 row: 1 planned)
@@ -1664,43 +1664,43 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IFallableExtension#fallingTick` | default method | both | planned | falling block `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IFluidExtension` (target `Fluid`; 26 rows: 25 planned, 1 not supported)
+#### `IFluidExtension` (target `Fluid`; 26 rows: 24 planned, 2 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IFluidExtension#canPushEntity` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#canDrownIn` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#supportsBoating` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#move` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#setItemMovement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getLightEmission` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getRarity` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#isVaporizedOnPlacement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#onVaporize` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getDripInfo` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#move` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 2 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#setItemMovement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 2 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getLightEmission` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 1 mod uses it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getRarity` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 1 mod uses it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#isVaporizedOnPlacement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 5 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#onVaporize` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 4 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getDripInfo` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 1 mod uses it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
 | `IFluidExtension#handleCauldronDrip` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getBlockPathType` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#getAdjacentBlockPathType` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#getBlockPathType` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site; 1 mod uses it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getAdjacentBlockPathType` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IFluidExtension#canHydrate` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IFluidExtension#canExtinguish` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IFluidExtension#isReducedMiningSpeed` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getBucket` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getBucket` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 4 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
 | `IFluidExtension#getStateForPlacement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#appendHoverText` | default method | both | not supported | - | tooltip text for display |
-| `IFluidExtension#getSound` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getDescription` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
-| `IFluidExtension#getDescriptionId` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getSound` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 2 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getDescription` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 4 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
+| `IFluidExtension#getDescriptionId` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site; 4 mods use it in 21.1 (design.md of modded-gameplay-parity, "Fluid methods in scope") |
 | `IFluidExtension#onPlace` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#getFluidTypeFromLevel` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#getFluidStackFromItemStack` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#getExtendedProperties` | abstract method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 
-#### `IFluidStateExtension` (target `FluidState`; 6 rows: 6 planned)
+#### `IFluidStateExtension` (target `FluidState`; 6 rows: 5 planned, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IFluidStateExtension#getBlockPathType` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IFluidStateExtension#getAdjacentBlockPathType` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IFluidStateExtension#getAdjacentBlockPathType` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IFluidStateExtension#canHydrate` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#canExtinguish` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#onPlace` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
@@ -1740,7 +1740,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IHolderSetExtension#serializationType` | default method | both | not supported | `registry::tag_entries` | Java-only: a holder set is a tag name, and `tag_entries` answers its members |
 | `IHolderSetExtension#isImmediatelyResolvable` | default method | both | not supported | `registry::tag_entries` | Java-only: a holder set is a tag name, and `tag_entries` answers its members |
 
-#### `IItemExtension` (target `Item`; 46 rows: 41 planned, 4 client-only, 1 not supported)
+#### `IItemExtension` (target `Item`; 46 rows: 38 planned, 4 client-only, 4 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1756,7 +1756,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemExtension#onLeftClickEntity` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#clientInventoryTick` | default method | client | client-only | - | used by the client only |
 | `IItemExtension#getCraftingRemainder` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:358` and no hook that a mod can override |
-| `IItemExtension#getEntityLifespan` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/item.rs:92` and no hook that a mod can override |
+| `IItemExtension#getEntityLifespan` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemExtension#hasCustomEntity` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#createEntity` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#onEntityItemUpdate` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1777,7 +1777,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemExtension#shouldCauseBlockBreakReset` | default method | client | client-only | - | only the client calls it, to reset the block breaking progress |
 | `IItemExtension#canContinueUsing` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#getCreatorModId` | default method | both | not supported | - | names the mod of an item for tooltips; display only |
-| `IItemExtension#onAnimalArmorTick` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IItemExtension#onAnimalArmorTick` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemExtension#damageItem` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#onDestroyed` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#isGazeDisguise` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/mob/enderman.rs:371` and no hook that a mod can override |
@@ -1785,7 +1785,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemExtension#isDamageable` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#getSweepHitBox` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/player.rs:1848` and no hook that a mod can override |
 | `IItemExtension#isNotReplaceableByPickAction` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IItemExtension#canGrindstoneRepair` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IItemExtension#canGrindstoneRepair` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemExtension#canBeHurtBy` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:450` and no hook that a mod can override |
 | `IItemExtension#applyEnchantments` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#canFitInsideContainerItems` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1797,7 +1797,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IItemPropertiesExtensions#component` | default method | both | not supported | `ItemBuilder` component calls | Java-only: a `Supplier` overload of the builder `component` |
 
-#### `IItemStackExtension` (target `ItemStack`; 29 rows: 1 supported, 26 planned, 2 client-only)
+#### `IItemStackExtension` (target `ItemStack`; 29 rows: 1 supported, 19 planned, 2 client-only, 7 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1806,14 +1806,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemStackExtension#isPrimaryItemFor` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#supportsEnchantment` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#getAllEnchantments` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IItemStackExtension#onEntitySwing` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#onEntitySwing` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemStackExtension#onStopUsing` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#onStopUsing`, which has no hook for every stop |
-| `IItemStackExtension#getEntityLifespan` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getEntityLifespan`, which has no hook; the engine code is at `entity/item.rs:92` |
-| `IItemStackExtension#onEntityItemUpdate` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#getEntityLifespan` | default method | both | not supported | - | no mod of the reference modpack uses it |
+| `IItemStackExtension#onEntityItemUpdate` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemStackExtension#getXpRepairRatio` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getXpRepairRatio`, which has no hook; the engine code is at `entity/player.rs:6759` |
-| `IItemStackExtension#onAnimalArmorTick` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#onAnimalArmorTick` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemStackExtension#canEquip` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#canEquip`, which has no hook; the engine code is at `pumpkin-data/src/data_component_impl/combat.rs:670` |
-| `IItemStackExtension#onDroppedByPlayer` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#onDroppedByPlayer` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemStackExtension#getHighlightTip` | default method | client | client-only | - | only the client calls it, for the item name above the hotbar |
 | `IItemStackExtension#doesSneakBypassUse` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#isCombineRepairable` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
@@ -1821,8 +1821,8 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemStackExtension#makesPiglinsNeutral` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#isGazeDisguise` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#isGazeDisguise`, which has no hook; the engine code is at `entity/mob/enderman.rs:371` |
 | `IItemStackExtension#canWalkOnPowderedSnow` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#canWalkOnPowderedSnow`, which has no hook; the engine code is at `block/blocks/powder_snow.rs:26` |
-| `IItemStackExtension#getSweepHitBox` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getSweepHitBox`, which has no hook; the engine code is at `entity/player.rs:1848` |
-| `IItemStackExtension#onDestroyed` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#getSweepHitBox` | default method | both | not supported | - | no mod of the reference modpack uses it |
+| `IItemStackExtension#onDestroyed` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `IItemStackExtension#isNotReplaceableByPickAction` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#canGrindstoneRepair` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#getCapability` | default method, 2 overloads | both | supported | `ironpumpkin_mods::capabilities::ItemCapability::get_capability` | an empty stack has no capability; `get_capability_from` answers for an `ItemAccess` |
@@ -1850,14 +1850,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ILevelReaderExtension#holderOrThrow` | default method | both | not supported | `registry::contains`, `registry::id_of` | Java-only: returns a holder object; the mod asks the registry by name |
 | `ILevelReaderExtension#holder` | default method | both | not supported | `registry::contains`, `registry::id_of` | Java-only: returns a holder object; the mod asks the registry by name |
 
-#### `ILivingEntityExtension` (target `LivingEntity`; 6 rows: 5 planned, 1 not supported)
+#### `ILivingEntityExtension` (target `LivingEntity`; 6 rows: 3 planned, 3 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `ILivingEntityExtension#self` | default method | both | not supported | - | Java-only: returns the receiver of the interface |
-| `ILivingEntityExtension#goDownInLiquid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `sinkInFluid`) |
+| `ILivingEntityExtension#goDownInLiquid` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `ILivingEntityExtension#canBreatheUnderFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canDrownInFluidType`) |
-| `ILivingEntityExtension#moveInFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `ILivingEntityExtension#moveInFluid` | default method | both | not supported | - | no mod of the reference modpack uses it |
 | `ILivingEntityExtension#jumpInLiquid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `jumpInFluid`) |
 | `ILivingEntityExtension#onDamageTaken` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
@@ -1912,13 +1912,13 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IPlayerExtension#mayFly` | default method | both | supported | `Player::may_fly` (pumpkin-core `entity/player/ironpumpkin.rs`, public through `ironpumpkin_mods::entity`) | true for the allow-flying ability or the `neoforge:creative_flight` attribute; the engine calls it in `request_flying` and `stop_flying_unless_may_fly` |
 | `IPlayerExtension#isFakePlayer` | default method | both | not supported | - | design difference: Pumpkin has no fake player type, so a player is never a fake player |
 
-#### `IPlayerListExtension` (target `PlayerList`; 3 rows: 2 planned, 1 not supported)
+#### `IPlayerListExtension` (target `PlayerList`; 3 rows: 3 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IPlayerListExtension#self` | default method | both | not supported | - | Java-only: returns the receiver of the interface |
-| `IPlayerListExtension#broadcastAll` | default method, 2 overloads | both | planned | `ironpumpkin_mods::network` payload send helpers | M5 engine extension: the payload send helpers of the mod API are not complete |
-| `IPlayerListExtension#broadcast` | default method, 2 overloads | both | planned | `ironpumpkin_mods::network` payload send helpers | M5 engine extension: the payload send helpers of the mod API are not complete |
+| `IPlayerListExtension#broadcastAll` | default method, 2 overloads | both | not supported | - | no mod of the reference modpack uses it |
+| `IPlayerListExtension#broadcast` | default method, 2 overloads | both | not supported | - | no mod of the reference modpack uses it |
 
 #### `IRecipeOutputExtension` (target `RecipeOutput`; 3 rows: 3 not supported)
 
@@ -1948,11 +1948,11 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IServerConfigurationPacketListenerExtension#finishCurrentTask` | abstract method | both | supported | `ironpumpkin_mods::network::PayloadContext::finish_current_task` | a request for a task that is not current disconnects the client |
 
-#### `IServerGamePacketListenerExtension` (target `ServerGamePacketListener`; 1 row: 1 planned)
+#### `IServerGamePacketListenerExtension` (target `ServerGamePacketListener`; 1 row: 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IServerGamePacketListenerExtension#sendBundled` | default method, 2 overloads | both | planned | `ironpumpkin_mods::network` payload send helpers | M5 engine extension: the payload send helpers of the mod API are not complete |
+| `IServerGamePacketListenerExtension#sendBundled` | default method, 2 overloads | both | not supported | - | no mod of the reference modpack uses it |
 
 #### `ITagAppenderExtension` (target `TagAppender`; 5 rows: 5 not supported)
 
@@ -2212,7 +2212,7 @@ The root `common` package mixes families, so its types have one row each in the 
 | `CreativeModeTabRegistry` | class, 5 public methods | both | not supported | - | creative tabs are client UI |
 | `DataMapHooks` | class, 6 public methods | both | not supported | - | internal hook class called from patches |
 | `FarmlandWaterManager` | class, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: water sources for farmland outside the vanilla range; no Pumpkin hook |
-| `IMinecartCollisionHandler` | interface, 4 public methods | both | planned | engine extension point (M5) | M5 engine extension: custom minecart collision; no Pumpkin hook |
+| `IMinecartCollisionHandler` | interface, 4 public methods | both | not supported | - | no mod of the reference modpack uses it |
 | `IOUtilities` | class, 4 public methods | both | not supported | - | Java file helpers |
 | `IOUtilities.WriteCallback` | interface, 1 public method | both | not supported | - | Java file helpers |
 | `IShearable` | interface, 3 public methods | both | planned | shears and the `Shearable` trait of the mobs | M5 engine extension: NeoForge calls `isShearable` and `onSheared` of any block or entity from the shears item; Pumpkin shears vanilla mobs through the `Shearable` trait of each mob, and a mod block has no hook |
