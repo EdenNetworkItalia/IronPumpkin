@@ -62,6 +62,30 @@ static FRAGILE: OnceLock<AttachmentType<i32>> = OnceLock::new();
 static SOUL: OnceLock<AttachmentType<i32>> = OnceLock::new();
 /// Serialized, copy on death, with a copy handler that panics.
 static CURSED: OnceLock<AttachmentType<i32>> = OnceLock::new();
+/// Its clone waits at [`GATE`], so a read of the value holds its lock for as long as a test needs.
+static GATED: OnceLock<AttachmentType<Gated>> = OnceLock::new();
+/// The next clone of a [`Gated`] reports on the first channel and waits for the second.
+static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+
+struct Gated;
+
+/// A call that changes the value of [`Gated`] in the chunk.
+type Change = fn(&World, Vector2<i32>);
+
+impl Clone for Gated {
+    fn clone(&self) -> Self {
+        let gate = GATE.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        Self
+    }
+}
+
+fn gated() -> AttachmentType<Gated> {
+    *GATED.get().unwrap()
+}
 
 fn a() -> AttachmentType<i32> {
     *A.get().unwrap()
@@ -145,6 +169,12 @@ impl NativeMod for ReviewMod {
                 .unwrap(),
             )
             .unwrap();
+        GATED
+            .set(
+                cx.register_attachment_type("review:gated", AttachmentTypeBuilder::new(|| Gated))
+                    .unwrap(),
+            )
+            .unwrap_or_else(|_| panic!("one registration"));
         SOUL.set(
             cx.register_attachment_type(
                 "review:soul",
@@ -273,6 +303,86 @@ fn a_sync_predicate_reads_the_holder() {
     support::RUNTIME.block_on(world.remove_player(&player, false));
 }
 
+/// A save takes the unsaved mark before it copies the chunk, so the mark follows the change:
+/// also the change of a `with_data` that panics.
+#[test]
+fn a_save_during_a_change_leaves_the_chunk_unsaved() {
+    let world = started();
+    let pos = Vector2::new(4, 4);
+    load_chunk(&world, pos);
+    let raw = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
+    let holder = attachments::chunk(&world, pos).unwrap();
+    holder.set_data(soul(), 1);
+    // The calls that leave the chunk saved after their change.
+    let mut unmarked = Vec::new();
+
+    holder.with_data(soul(), |value| {
+        raw.mark_dirty(false);
+        *value += 1;
+    });
+    if !raw.is_dirty() {
+        unmarked.push("with_data");
+    }
+
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        holder.with_data(soul(), |value| {
+            raw.mark_dirty(false);
+            *value += 1;
+            panic!("a mod closure panics");
+        });
+    }));
+    assert!(panicked.is_err());
+    if !raw.is_dirty() {
+        unmarked.push("with_data that panics");
+    }
+
+    // `set_data` and `remove_data` wait for a reader of the value. The save runs meanwhile.
+    holder.set_data(gated(), Gated);
+    let changes: [(&str, Change); 2] = [
+        ("set_data", |world, pos| {
+            attachments::chunk(world, pos)
+                .unwrap()
+                .set_data(gated(), Gated);
+        }),
+        ("remove_data", |world, pos| {
+            attachments::chunk(world, pos).unwrap().remove_data(gated());
+        }),
+    ];
+    for (name, change) in changes {
+        let (entered, has_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        *GATE.lock().unwrap() = Some((entered, released));
+        let reader = {
+            let world = world.clone();
+            std::thread::spawn(move || {
+                attachments::chunk(&world, pos)
+                    .unwrap()
+                    .get_existing_data(gated());
+            })
+        };
+        has_entered.recv_timeout(HANG).unwrap();
+        raw.mark_dirty(false);
+        let writer = {
+            let world = world.clone();
+            std::thread::spawn(move || change(&world, pos))
+        };
+        // Time for the writer to reach the lock of the value: a mark that it set before is
+        // there by now.
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while !raw.is_dirty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        raw.mark_dirty(false);
+        release.send(()).unwrap();
+        reader.join().unwrap();
+        writer.join().unwrap();
+        if !raw.is_dirty() {
+            unmarked.push(name);
+        }
+    }
+    assert!(unmarked.is_empty(), "{unmarked:?}");
+}
+
 /// `NeoForge` catches a failing serializer read and loads the other attachments.
 #[test]
 fn a_panicking_serializer_read_skips_only_its_attachment() {
@@ -351,11 +461,7 @@ fn a_zombie_that_becomes_a_drowned_keeps_its_copy_on_death_types() {
     assert!(!drowned.has_data(a()), "no serializer");
 }
 
-/// `NeoForge` mods mark a chunk unsaved after an in-place change; `with_data` marks it.
-#[test]
-fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
-    let world = started();
-    let pos = Vector2::new(3, 3);
+fn load_chunk(world: &World, pos: Vector2<i32>) {
     {
         let mut loading = world.level.chunk_loading.lock().unwrap();
         loading.add_force_ticket(pos);
@@ -366,6 +472,14 @@ fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// `NeoForge` mods mark a chunk unsaved after an in-place change; `with_data` marks it.
+#[test]
+fn an_in_place_chunk_change_marks_the_chunk_unsaved() {
+    let world = started();
+    let pos = Vector2::new(3, 3);
+    load_chunk(&world, pos);
     let raw = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
     let holder = attachments::chunk(&world, pos).unwrap();
     holder.set_data(soul(), 1);
