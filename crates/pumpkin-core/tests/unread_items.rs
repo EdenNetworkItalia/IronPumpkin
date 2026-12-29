@@ -281,6 +281,43 @@ fn a_player_keeps_unknown_items_and_slots() {
     assert_same_entries("ender chest", saved.get_list("EnderItems"), &entries);
 }
 
+/// An `equipment` entry that gives no stack, or has a slot name that this server does not know,
+/// stays in the save. A new item in the same slot does not replace it.
+#[test]
+fn a_player_keeps_unreadable_equipment() {
+    let _serial = start();
+    let player = support::player("unread_wearer");
+    // No id and no component: no stack.
+    let unreadable = parse("{count:3}");
+    let tail = parse(&format!("{{{BACKPACK}}}"));
+    let mut equipment = NbtCompound::new();
+    equipment.put_compound("head", unreadable.clone());
+    equipment.put_compound("tail", tail.clone());
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("equipment", equipment);
+    let saved = || {
+        let mut saved = NbtCompound::new();
+        player.inventory().write_nbt(&mut saved);
+        saved.get_compound("equipment").unwrap().clone()
+    };
+
+    player.inventory().read_nbt_non_mut(&nbt);
+    assert_eq!(saved().get_compound("head"), Some(&unreadable));
+    assert_eq!(saved().get_compound("tail"), Some(&tail));
+
+    player
+        .inventory()
+        .set_stack(39, ItemStack::new(1, &Item::IRON_HELMET));
+    let mut with_helmet = NbtCompound::new();
+    with_helmet.put_compound("equipment", saved());
+    player.inventory().read_nbt_non_mut(&with_helmet);
+    let kept = saved();
+    let helmet = ItemStack::read_item_stack(kept.get_compound("head").unwrap()).unwrap();
+    assert_eq!(helmet.item.id, Item::IRON_HELMET.id);
+    assert_eq!(kept.get_compound("ironpumpkin:head"), Some(&unreadable));
+    assert_eq!(kept.get_compound("tail"), Some(&tail));
+}
+
 /// The contents of a shulker box go into the item and back, with the slots past its end.
 #[test]
 fn a_shulker_box_keeps_its_items_as_an_item() {
