@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use pumpkin_data::data_component_impl::SignTextFrontImpl;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_data::{Block, BlockDirection};
@@ -389,4 +391,39 @@ fn a_sign_side_that_does_not_read_goes_from_the_item_to_the_sign() {
     let mut saved = NbtCompound::new();
     sign.write_nbt(&mut saved);
     assert_eq!(saved.get("front_text"), Some(&side));
+}
+
+/// A picked sign has the kept line in its block entity data. An empty line that a command or a
+/// player sets on its item is not that line.
+#[test]
+fn an_empty_line_set_on_purpose_replaces_a_kept_line() {
+    let position = BlockPos::new(1, 64, 2);
+    let deep = extra_chain(256);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("front_text", sign_text(0, deep.clone()));
+    let sign = SignBlockEntity::from_nbt(&nbt, position);
+    let mut item = ItemStack::new(1, &Item::OAK_SIGN);
+    sign.collect_item_components(&mut item);
+    let item = ItemStack::read_item_stack(&item.to_nbt().unwrap()).unwrap();
+    assert_eq!(saved_line(&place_sign(&sign, &item), "front_text", 0), deep);
+
+    let mut emptied = item.clone();
+    let mut side = SignTextFrontImpl::DEFAULT;
+    side.color = DyeColor::Red;
+    emptied.set_data_component(side);
+    assert_ne!(
+        saved_line(&place_sign(&sign, &emptied), "front_text", 0),
+        deep
+    );
+
+    // A sign without the block entity data has no line to restore.
+    let fresh = SignBlockEntity::from_nbt(&NbtCompound::new(), position);
+    fresh.apply_item_components(&item);
+    let mut saved = NbtCompound::new();
+    fresh.write_nbt(&mut saved);
+    let line = saved_line(&saved, "front_text", 0);
+    assert_eq!(
+        TextComponent::try_from_nbt(&line),
+        Some(TextComponent::empty())
+    );
 }

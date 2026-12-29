@@ -156,6 +156,23 @@ fn take_unreadable_lines(
     kept
 }
 
+/// The line of an item for a kept line that shows no text. A line that a command or a player
+/// sets empty has no mark, so it replaces the kept one.
+fn kept_mark() -> Box<str> {
+    let mut mark = TextComponent::empty();
+    mark.0.style.insertion = Some("ironpumpkin:kept_line".to_owned());
+    component_to_json(&mark)
+}
+
+/// The line that an item holds for the kept line `kept`.
+fn item_line(kept: &KeptMessage) -> Box<str> {
+    if kept.json == component_to_json(&TextComponent::empty()) {
+        kept_mark()
+    } else {
+        kept.json.clone()
+    }
+}
+
 /// Gives each kept line the text that `saved_lines` compares.
 fn show_kept_lines(lines: &mut [Box<str>; 4], kept: &[Option<KeptMessage>; 4]) {
     for (line, kept) in lines.iter_mut().zip(kept) {
@@ -460,9 +477,26 @@ impl SignText {
                 .any(Option::is_some)
     }
 
-    /// [`Self::set_message`] for a line of an item. An empty line there does not replace a kept
-    /// one: a picked sign has the saved tag in its block entity data, and an empty line in its
-    /// component.
+    /// The lines that an item holds, see [`kept_mark`].
+    fn item_messages(&self, should_filter: bool) -> [Box<str>; 4] {
+        let mut lines = self.get_messages(should_filter);
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(should_filter)]
+        .clone();
+        for (line, kept) in lines.iter_mut().zip(kept) {
+            if let Some(kept) = kept
+                && kept.json == *line
+            {
+                *line = item_line(&kept);
+            }
+        }
+        lines
+    }
+
+    /// [`Self::set_message`] for a line of an item. The line of a kept line does not replace it: a
+    /// picked sign has the saved tag in its block entity data.
     fn set_item_message(&self, index: usize, message: Box<str>, filtered: Option<Box<str>>) {
         let kept = self
             .kept
@@ -471,22 +505,26 @@ impl SignText {
             .clone();
         let filtered = filtered.unwrap_or_else(|| message.clone());
         let lines = [message, filtered];
-        self.set_message(index, lines[0].clone(), Some(lines[1].clone()));
-        let sides = [&self.messages, &self.filtered_messages];
-        for (side, (line, kept)) in sides.iter().zip(lines.iter().zip(&kept)) {
-            if line.is_empty()
-                && let Some(saved) = &kept[index]
-            {
-                side.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = saved.json.clone();
-            }
-        }
+        let restored: [bool; 2] = std::array::from_fn(|side| {
+            kept[side][index]
+                .as_ref()
+                .is_some_and(|kept| item_line(kept) == lines[side])
+        });
+        // Without the saved tag, a mark is an empty line.
+        let mark = kept_mark();
+        let shown: [Box<str>; 2] = std::array::from_fn(|side| match &kept[side][index] {
+            Some(kept) if restored[side] => kept.json.clone(),
+            _ if lines[side] == mark => "".into(),
+            _ => lines[side].clone(),
+        });
+        let [message, filtered] = shown;
+        self.set_message(index, message, Some(filtered));
         let mut now = self
             .kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for ((now, kept), line) in now.iter_mut().zip(kept).zip(&lines) {
-            if line.is_empty() {
+        for (side, (now, kept)) in now.iter_mut().zip(kept).enumerate() {
+            if restored[side] {
                 now[index].clone_from(&kept[index]);
             }
         }
@@ -784,8 +822,8 @@ pub(crate) fn collect_sign_item_components(
         })
     };
 
-    let front_msgs = front_text.get_messages(false);
-    let front_filtered = front_text.get_messages(true);
+    let front_msgs = front_text.item_messages(false);
+    let front_filtered = front_text.item_messages(true);
     if front_text.raw_side().is_none() {
         stack.set_data_component(SignTextFrontImpl {
             filtered_messages: (front_filtered != front_msgs).then(|| to_cow_lines(front_filtered)),
@@ -795,8 +833,8 @@ pub(crate) fn collect_sign_item_components(
         });
     }
 
-    let back_msgs = back_text.get_messages(false);
-    let back_filtered = back_text.get_messages(true);
+    let back_msgs = back_text.item_messages(false);
+    let back_filtered = back_text.item_messages(true);
     if back_text.raw_side().is_none() {
         stack.set_data_component(SignTextBackImpl {
             filtered_messages: (back_filtered != back_msgs).then(|| to_cow_lines(back_filtered)),
