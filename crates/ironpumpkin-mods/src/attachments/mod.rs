@@ -212,7 +212,8 @@ where
 /// `NeoForge`: `AttachmentSyncHandler`. The `read` method of `NeoForge` runs on the client and
 /// has no server counterpart.
 pub trait AttachmentSyncHandler<T>: Send + Sync + 'static {
-    /// Whether `to` gets the value of `holder` when it changes. Default: every player.
+    /// Whether `to` gets the value of `holder`, when it changes and when `to` starts to see the
+    /// holder. Default: every player.
     fn send_to_player(&self, _holder: &AttachmentHolder<'_>, _to: &Player) -> bool {
         true
     }

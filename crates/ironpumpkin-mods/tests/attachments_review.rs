@@ -30,25 +30,35 @@ use ironpumpkin_mods::{
         entity::{
             Entity, EntityBase,
             mob::conversion::{ConversionParams, convert_to},
+            player::Player,
             r#type::from_type,
         },
         net::java::neoforge::{ConnectionType, NegotiatedState},
         plugin::{
             BoxFuture, EventHandler, EventPriority, Payload,
-            api::events::network::ConnectionProtocol,
+            api::events::network::ConnectionProtocol, attachments as hooks,
+            network_events::send_to_player,
             player::player_spawn_location::PlayerSpawnLocationEvent, startup::STARTUP_HOOK,
         },
         server::Server,
         world::World,
     },
-    pumpkin_data::{dimension::Dimension, entity::EntityType},
+    pumpkin_data::{dimension::Dimension, entity::EntityType, packet::CURRENT_MC_VERSION},
     pumpkin_util::math::{vector2::Vector2, vector3::Vector3},
     pumpkin_world::chunk::io::Dirtiable,
     register_mod,
 };
 use pumpkin_config::world::LevelConfig;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::java::neoforge::{NetworkChannel, NetworkPayloadSetup};
+use pumpkin_protocol::{
+    java::{
+        client::play::CCustomPayload,
+        neoforge::{NetworkChannel, NetworkPayloadSetup},
+        packet_decoder::TCPNetworkDecoder,
+    },
+    packet::MultiVersionJavaPacket,
+    ser::NetworkReadExt,
+};
 use pumpkin_util::identifier::Identifier;
 use pumpkin_world::{dimension::into_level, world_info::LevelData};
 
@@ -301,6 +311,57 @@ fn a_sync_predicate_reads_the_holder() {
     });
     assert!(done, "the sync predicate runs with no lock held");
     support::RUNTIME.block_on(world.remove_player(&player, false));
+}
+
+/// `AttachmentSync.syncInitialAttachments` asks `sendToPlayer` of each type for the new viewer.
+#[test]
+fn the_first_sync_asks_the_sync_handler() {
+    let world = started();
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("ReviewFirstSync", neoforge_client());
+    let entity = player.get_entity();
+    // The handler of `owner_gated` refuses every player while the holder has no `b`.
+    entity.set_data(owner_gated(), 7);
+    hooks::sync_player(&player);
+    let refused = sync_payloads_so_far(&player);
+    entity.set_data(b(), 1);
+    hooks::sync_player(&player);
+    let accepted = sync_payloads_so_far(&player);
+
+    support::RUNTIME.block_on(async {
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        assert_eq!(payloads_until(&mut decoder, refused).await, 0);
+        assert_eq!(payloads_until(&mut decoder, accepted).await, 1);
+    });
+    support::RUNTIME.block_on(world.remove_player(&player, false));
+}
+
+/// Sends a marker after the sync payloads sent so far.
+fn sync_payloads_so_far(player: &Player) -> &'static str {
+    send_to_player(player, "minecraft:brand", b"marker").unwrap();
+    "minecraft:brand"
+}
+
+/// The attachment sync payloads before the next marker.
+async fn payloads_until(
+    decoder: &mut TCPNetworkDecoder<tokio::io::BufReader<tokio::net::TcpStream>>,
+    marker: &str,
+) -> usize {
+    let mut found = 0;
+    loop {
+        let packet = tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        if packet.id != CCustomPayload::to_id(CURRENT_MC_VERSION) {
+            continue;
+        }
+        let channel = (&packet.payload[..]).get_str().unwrap().to_string();
+        if channel == marker {
+            return found;
+        }
+        found += usize::from(channel == SYNC_ATTACHMENTS_CHANNEL);
+    }
 }
 
 /// A save takes the unsaved mark before it copies the chunk, so the mark follows the change:

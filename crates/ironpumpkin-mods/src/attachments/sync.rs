@@ -1,6 +1,6 @@
 //! `neoforge:sync_attachments`: the payload and its recipients (`AttachmentSync`).
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use pumpkin_core::{
     entity::{Entity, player::Player},
@@ -145,23 +145,6 @@ pub(super) fn sync_update(
     }
 }
 
-/// `AttachmentSync.syncInitialAttachments`: every synced attachment of `map` for `to`, `None`
-/// when `to` lacks the channel or `map` has no synced type. As on `NeoForge`, the sync handler
-/// is not asked whether `to` gets the value, and a type whose handler writes nothing is left
-/// out of the list.
-pub(super) fn initial_payload(
-    holder: &AttachmentHolder<'_>,
-    slot: &Attachments,
-    types: &super::types::Types,
-    to: &Player,
-) -> Option<Vec<u8>> {
-    if !has_channel(to) {
-        return None;
-    }
-    let (synced_ids, data) = initial_data(&slot.cells(), types)?;
-    Some(encode_payload(Target::of(holder), &synced_ids, &data))
-}
-
 /// The synced type ids and the data of an initial payload of `cells`, `None` without a synced
 /// type. A type whose write fails is left out.
 pub(super) fn initial_data(
@@ -200,8 +183,10 @@ pub(super) fn initial_data(
     Some((synced_ids, data))
 }
 
-/// Gives `queue` the initial payload of `slot` for `to`, under the order lock of the holder and
-/// with no lock of a value held.
+/// `AttachmentSync.syncInitialAttachments`: gives `queue` every synced attachment of `slot` that
+/// the sync handler of its type lets `to` get, `None` without one or when `to` lacks the channel.
+/// A type whose handler writes nothing is left out of the list. `queue` runs under the order lock
+/// of the holder. No lock of a value is held while a handler runs.
 pub(super) fn with_initial(
     holder: &AttachmentHolder<'_>,
     slot: &Attachments,
@@ -212,8 +197,25 @@ pub(super) fn with_initial(
     if !has_channel(to) {
         return queue(None);
     }
-    let _order = cell::order(slot);
-    queue(initial_payload(holder, slot, types, to).as_deref());
+    let mut answers = HashMap::new();
+    loop {
+        for (index, _) in slot.cells() {
+            answers.entry(index).or_insert_with(|| {
+                types.get(index).is_some_and(|entry| {
+                    entry.synced_id().is_some() && entry.send_to_player(holder, to)
+                })
+            });
+        }
+        let _order = cell::order(slot);
+        let mut cells = slot.cells();
+        // A type that joined while the handlers ran has no answer yet.
+        if cells.iter().all(|(index, _)| answers.contains_key(index)) {
+            cells.retain(|(index, _)| answers.get(index) == Some(&true));
+            let payload = initial_data(&cells, types)
+                .map(|(ids, data)| encode_payload(Target::of(holder), &ids, &data));
+            return queue(payload.as_deref());
+        }
+    }
 }
 
 /// `ChunkMap#getPlayersWatching` and the entity itself when it is a player.
