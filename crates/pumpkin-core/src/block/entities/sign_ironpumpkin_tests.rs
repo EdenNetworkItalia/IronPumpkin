@@ -2,7 +2,7 @@ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 
-use super::SignBlockEntity;
+use super::{SignBlockEntity, SignText};
 use crate::block::entities::BlockEntity;
 
 /// A text of `levels` components, each in the `extra` of the one above, as vanilla saves it.
@@ -46,6 +46,27 @@ fn plain_text(message: &str) -> String {
 /// the NBT depth limit (`ComponentSerialization.CODEC` has no bound of its own; the review
 /// harness decoded 64, 65, 128, 129 and 256 `extra` levels). A line the server holds as JSON
 /// saves its text; a deeper one shows empty text and saves its tag unchanged.
+/// The empty line that replaces an unreadable one must not make the two lists equal.
+#[test]
+fn an_unreadable_line_of_only_one_list_stays() {
+    let deep = extra_chain(200);
+    for (key, other) in [
+        ("messages", "filtered_messages"),
+        ("filtered_messages", "messages"),
+    ] {
+        let mut text = sign_text(0, NbtTag::String("back".into()));
+        let lines = text.get_list("messages").unwrap().to_vec();
+        let mut with_deep = lines.clone();
+        with_deep[2] = deep.clone();
+        text.put_list(key, with_deep);
+        text.put_list(other, lines);
+        let saved = NbtTag::from(SignText::from_nbt_tag(&NbtTag::Compound(text), false));
+        let saved = saved.extract_compound().unwrap();
+        assert_eq!(saved.get_list(key).unwrap()[2], deep, "{key}");
+        assert_ne!(saved.get_list(other).unwrap()[2], deep, "{key}");
+    }
+}
+
 #[test]
 fn sign_message_survives_a_load_and_save() {
     let position = BlockPos::new(1, 64, 2);

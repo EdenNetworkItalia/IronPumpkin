@@ -249,16 +249,22 @@ impl SignText {
                 }
             }
         }
-        show_kept_lines(&mut messages, &kept_messages);
-        // Resolving trusted signs uses SignText.Mutable, which starts both arrays from raw text.
+        // The empty line that replaces a kept one can make the two lists equal.
+        let lists_differ = tag.extract_compound().is_some_and(|nbt| {
+            nbt.get_list("filtered_messages").is_some_and(|filtered| {
+                filtered.len() == Self::LINES && Some(filtered) != nbt.get_list("messages")
+            })
+        });
         let filtered = data
             .filtered_messages
+            .map(|lines| lines.map(owned))
+            .or_else(|| lists_differ.then(|| messages.clone()))
             .filter(|_| !allow_op_features)
-            .map(|lines| {
-                let mut lines = lines.map(owned);
+            .map(|mut lines| {
                 show_kept_lines(&mut lines, &kept_filtered);
                 lines
             });
+        show_kept_lines(&mut messages, &kept_messages);
         let kept_filtered = if filtered.is_some() {
             kept_filtered
         } else {
