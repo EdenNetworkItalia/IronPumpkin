@@ -167,6 +167,13 @@ The added loot is rolled without modifiers. The modifiers after this one see it,
 
 Every roll of a table by its id runs the modifiers: block drops, entity drops, chests and other containers, fishing, archaeology, bartering, gifts, vaults and trial spawners, and `/loot`. A table that another table nests runs no modifiers, as `getRandomItemsRaw` does in NeoForge. When no data pack has a modifier file, a roll does no extra work.
 
+A container unpacks its loot table at the first access of a slot, as in vanilla, with these differences:
+
+- No roll starts while a menu or the brain of a mob is locked. A mod that reads a slot there sees the container empty until the roll. A menu that a player opens rolls the containers of its slots before.
+- A table that no data pack has stays in the save. The container reads as empty, and rolls when the pack is back.
+- The read of a slot leaves a crafter packed, as in vanilla. A break unpacks it, so the loot drops.
+- A roll that a Wasm plugin starts, for example with a read of a slot, fires `LootGenerateEvent` for native plugins only.
+
 ## Context parameters
 
 `context.params()` is a `LootContextParameters`: one field per `LootContextParams` key. A field that the roll does not set is `None`.
