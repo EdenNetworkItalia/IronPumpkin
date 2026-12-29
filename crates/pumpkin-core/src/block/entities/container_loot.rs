@@ -285,9 +285,9 @@ impl ContainerLoot {
         if !removal && ROLLING.with_borrow(|containers| containers.contains(&container)) {
             return;
         }
-        // The roll fires plugin events. Under a menu lock the container stays packed:
-        // `Player::unpack_menu_loot` rolls it before the menu is locked.
-        if !removal && MenuScope::is_entered() {
+        // The roll fires plugin events. Under a menu lock or the brain lock of a mob the container
+        // stays packed: `Player::unpack_menu_loot` and a brain effect roll it outside.
+        if !removal && (MenuScope::is_entered() || crate::entity::mob::holds_brain_lock()) {
             return;
         }
         // A hopper or a screen can hold an entity that left its chunk, which is in the save.

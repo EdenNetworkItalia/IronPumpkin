@@ -14,9 +14,9 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 use rustc_hash::FxHashSet;
 
 use crate::block::blocks::chests;
-use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::trapped_chest::TrappedChestBlockEntity;
+use crate::block::entities::{BlockEntity, LootAccess};
 use crate::entity::mob::Mob;
 use crate::world::World;
 
@@ -137,6 +137,8 @@ pub struct TransportItemsBetweenContainers {
     state: TransportItemState,
     interaction_state: Option<ContainerInteractionState>,
     ticks_since_reaching_target: i32,
+    /// Set while the golem waits a tick for the loot that it asked for.
+    asked_for_loot: bool,
 }
 
 impl TransportItemsBetweenContainers {
@@ -166,6 +168,7 @@ impl TransportItemsBetweenContainers {
             state: TransportItemState::Travelling,
             interaction_state: None,
             ticks_since_reaching_target: 0,
+            asked_for_loot: false,
         }
     }
 
@@ -247,6 +250,9 @@ impl TransportItemsBetweenContainers {
                 self.stop_targeting_current_target(tick);
                 return;
             };
+            if self.defers_loot(tick) {
+                return;
+            }
             self.interaction_state = Some(Self::choose_interaction_state(tick.mob, &container));
             self.state = TransportItemState::Interacting;
         } else {
@@ -266,6 +272,12 @@ impl TransportItemsBetweenContainers {
         });
         if !still_close {
             self.on_start_travelling(tick);
+            return;
+        }
+
+        // The tick that reads the container comes after the roll of its loot.
+        if self.ticks_since_reaching_target + 1 >= TARGET_INTERACTION_TIME && self.defers_loot(tick)
+        {
             return;
         }
 
@@ -308,11 +320,43 @@ impl TransportItemsBetweenContainers {
         }
     }
 
+    /// Asks for the pending loot of the target, both halves of a double chest, and returns
+    /// whether this tick must end. The roll fires plugin events, which do not run under the brain
+    /// lock, so it is an effect. The next call reads the container as it is then: a table that no
+    /// data pack has stays pending.
+    fn defers_loot(&mut self, tick: &mut BrainTick<'_>) -> bool {
+        if std::mem::take(&mut self.asked_for_loot) {
+            return false;
+        }
+        let Some(target) = self.target.as_ref() else {
+            return false;
+        };
+        let (block, state_id) = tick.world.get_block_and_state_id(&target.pos);
+        let props = ChestLikeProperties::from_state_id(state_id);
+        let other = chests::connected_half(tick.world, block, &target.pos, props)
+            .and_then(|pos| tick.world.get_block_entity(&pos));
+        let packed: Vec<_> = std::iter::once(target.block_entity.clone())
+            .chain(other)
+            .filter(|half| half.has_loot_table())
+            .collect();
+        if packed.is_empty() {
+            return false;
+        }
+        tick.defer(move |_| {
+            for half in packed {
+                half.unpack_loot(LootAccess::Slot);
+            }
+        });
+        self.asked_for_loot = true;
+        true
+    }
+
     fn on_start_travelling(&mut self, tick: &BrainTick<'_>) {
         (self.on_start_travelling)(tick.mob);
         self.state = TransportItemState::Travelling;
         self.interaction_state = None;
         self.ticks_since_reaching_target = 0;
+        self.asked_for_loot = false;
     }
 
     fn walk_towards_target(&self, tick: &mut BrainTick<'_>) {
