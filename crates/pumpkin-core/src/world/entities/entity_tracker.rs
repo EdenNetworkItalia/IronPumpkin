@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, TryLockResult};
@@ -281,9 +281,11 @@ fn unless_held<T>(lock: TryLockResult<T>) -> Option<T> {
     }
 }
 
-/// How long a pairing waits for the effects and the riders. Another pairing holds them for less. The
-/// caller can hold them itself, for example in the event of a mount.
-const BUSY_PAIRING: Duration = Duration::from_millis(10);
+/// How many milliseconds a pairing waits for the effects and the riders. Another pairing holds them
+/// for less. The caller can hold them itself, for example in the event of a mount. A test changes the
+/// value, because the number of tries in 10 ms depends on the timer of the system.
+#[doc(hidden)]
+pub static BUSY_PAIRING_MILLIS: AtomicU64 = AtomicU64::new(10);
 
 const HANDS: [EquipmentSlot; 2] = [EquipmentSlot::MAIN_HAND, EquipmentSlot::OFF_HAND];
 
@@ -1109,7 +1111,8 @@ impl TrackedEntity {
         let mut changes = 0;
         let mut worn = read_equipment(changes);
         loop {
-            let waits = start.elapsed() < BUSY_PAIRING;
+            let limit = Duration::from_millis(BUSY_PAIRING_MILLIS.load(Ordering::Relaxed));
+            let waits = start.elapsed() < limit;
             let mut pairing = JavaPairing::Stopped;
             crate::plugin::attachments::sync_entity(entity, &viewer.player, &mut |payload| {
                 let attachments = payload.and_then(|p| client.serialize_packet(&p).ok());

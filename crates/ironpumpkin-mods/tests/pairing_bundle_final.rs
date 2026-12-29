@@ -47,7 +47,7 @@ use ironpumpkin_mods::{
             startup::STARTUP_HOOK,
         },
         server::Server,
-        world::entity_tracker::TrackedEntity,
+        world::entity_tracker::{BUSY_PAIRING_MILLIS, TrackedEntity},
     },
     pumpkin_data::{
         attributes::Attributes,
@@ -352,19 +352,19 @@ fn change_behind_held_riders(name: &str, change_at: u32) -> (Option<u8>, u32) {
     *ON_SYNC.lock().unwrap() = Some(Arc::new(move |sync| {
         if sync == change_at - 1 {
             // Ends the wait of the pairing for the riders, so the next try is the last one.
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(12) {
-                std::hint::spin_loop();
-            }
+            BUSY_PAIRING_MILLIS.store(0, Ordering::SeqCst);
         } else if sync == change_at {
             set_head(&changed, 2);
             changed.living.detect_equipment_updates(changed.as_ref());
         }
     }));
 
+    // Longer than the tries take on any machine.
+    let wait = BUSY_PAIRING_MILLIS.swap(30_000, Ordering::SeqCst);
     let riders = golem.get_entity().passengers.lock().unwrap();
     tracked.add_pairing(&viewer);
     drop(riders);
+    BUSY_PAIRING_MILLIS.store(wait, Ordering::SeqCst);
     let syncs = SYNCS.load(Ordering::SeqCst);
     *ON_SYNC.lock().unwrap() = None;
     for _ in 0..3 {
@@ -389,12 +389,9 @@ fn an_equipment_change_in_an_early_try_reaches_the_viewer() {
 #[test]
 fn an_equipment_change_after_many_busy_tries_reaches_the_viewer() {
     let _serial = support::serial();
-    // A loaded machine can end the wait for the riders before the change.
-    let (count, syncs) = (0..50)
-        .map(|round| change_behind_held_riders(&format!("LateTry{round}"), 18))
-        .find(|(_, syncs)| *syncs >= 18)
-        .unwrap();
+    let (count, syncs) = change_behind_held_riders("LateTry", 18);
     println!("syncs: {syncs}");
+    assert!(syncs >= 18);
     assert_eq!(count, Some(2), "the client keeps the old stack");
 }
 
