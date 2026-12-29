@@ -1,9 +1,8 @@
 use super::BlockEntity;
+use crate::saved_name::SavedName;
 use crate::world::World;
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{
-    BannerPatternsImpl, CustomNameImpl, DataComponentImpl, read_data,
-};
+use pumpkin_data::data_component_impl::{BannerPatternsImpl, DataComponentImpl, read_data};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, BlockStateId, dye_color::DyeColor, tag};
 use pumpkin_nbt::compound::NbtCompound;
@@ -14,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct BannerData {
-    custom_name: Option<CustomNameImpl>,
+    custom_name: Option<SavedName>,
     patterns: BannerPatternsImpl,
     components: Vec<Box<dyn DataComponentImpl>>,
 }
@@ -60,7 +59,7 @@ impl BannerBlockEntity {
         }
         stack.set_data_component(data.patterns.clone());
         if let Some(name) = &data.custom_name {
-            stack.set_data_component(name.clone());
+            name.clone().put_on(stack);
         }
     }
 }
@@ -78,8 +77,7 @@ impl BlockEntity for BannerBlockEntity {
         let data = BannerData {
             custom_name: nbt
                 .get("CustomName")
-                .and_then(TextComponent::try_from_nbt)
-                .map(|name| CustomNameImpl { name }),
+                .map(|tag| SavedName::read("banner", tag)),
             patterns: nbt
                 .get("patterns")
                 .and_then(BannerPatternsImpl::read_data)
@@ -114,7 +112,7 @@ impl BlockEntity for BannerBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(name) = &data.custom_name {
-            nbt.put("CustomName", name.write_data());
+            nbt.put("CustomName", name.write());
         }
         if !data.patterns.layers.is_empty() {
             nbt.put("patterns", data.patterns.write_data());
@@ -201,7 +199,7 @@ impl BlockEntity for BannerBlockEntity {
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = BannerData {
-            custom_name: stack.get_data_component::<CustomNameImpl>().cloned(),
+            custom_name: SavedName::of_item(stack),
             patterns: stack
                 .get_data_component::<BannerPatternsImpl>()
                 .cloned()
@@ -341,6 +339,7 @@ pub fn build_banner_actor(
 mod tests {
     use super::*;
     use crate::entity::mob::raider::create_ominous_banner;
+    use pumpkin_data::data_component_impl::CustomNameImpl;
     use pumpkin_data::item::Item;
 
     #[test]

@@ -10,6 +10,7 @@ mod rideable;
 mod spawner;
 mod tnt;
 
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -471,10 +472,8 @@ impl AbstractMinecart {
         let world = entity.world.load();
         if world.level_info.load().game_rules.entity_drops {
             let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
-            if let Some(custom_name) = entity.custom_name.load().as_ref() {
-                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                    name: custom_name.clone(),
-                });
+            if let Some(name) = SavedName::of_entity(entity) {
+                name.put_on(&mut stack);
             }
             // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
             world.spawn_item_at(entity.pos.load(), stack);

@@ -1,4 +1,5 @@
 use crate::block::registry::BlockActionResult;
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 
 use crate::block::entities::mob_spawner::MobSpawnerBlockEntity;
@@ -14,8 +15,8 @@ use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
     AxolotlVariantImpl, CatCollarImpl, CatSoundVariantImpl, CatVariantImpl,
     ChickenSoundVariantImpl, ChickenVariantImpl, CowSoundVariantImpl, CowVariantImpl,
-    CustomNameImpl, EntityDataImpl, FoxVariantImpl, FrogVariantImpl, HorseVariantImpl,
-    LlamaVariantImpl, MooshroomVariantImpl, ParrotVariantImpl, PigSoundVariantImpl, PigVariantImpl,
+    EntityDataImpl, FoxVariantImpl, FrogVariantImpl, HorseVariantImpl, LlamaVariantImpl,
+    MooshroomVariantImpl, ParrotVariantImpl, PigSoundVariantImpl, PigVariantImpl,
     RabbitVariantImpl, SalmonSizeImpl, SheepColorImpl, ShulkerColorImpl, TropicalFishBaseColorImpl,
     TropicalFishPatternColorImpl, TropicalFishPatternImpl, VillagerVariantImpl, WolfCollarImpl,
     WolfSoundVariantImpl, WolfVariantImpl, ZombieNautilusVariantImpl,
@@ -142,8 +143,8 @@ pub(crate) fn apply_entity_variant(item: &ItemStack, mob: &dyn EntityBase, user:
 }
 
 fn apply_variant(item: &ItemStack, mob: &dyn EntityBase) {
-    if let Some(custom_name) = item.get_data_component::<CustomNameImpl>() {
-        mob.set_custom_name(custom_name.name.clone());
+    if let Some(name) = SavedName::of_item(item) {
+        name.set_on(mob);
     }
     macro_rules! apply_variant {
         ($($ty:ty),+ $(,)?) => {

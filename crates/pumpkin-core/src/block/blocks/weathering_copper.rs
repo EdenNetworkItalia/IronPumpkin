@@ -532,13 +532,7 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 let custom_name = statue.as_ref().and_then(|be| {
                     be.as_any()
                         .downcast_ref::<CopperGolemStatueBlockEntity>()
-                        .and_then(|statue| {
-                            statue
-                                .custom_name
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .clone()
-                        })
+                        .and_then(CopperGolemStatueBlockEntity::saved_name)
                 });
 
                 if !args.change_block(
@@ -566,7 +560,7 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 entity.head_yaw.store(yaw);
                 entity.body_yaw.store(yaw);
                 if let Some(name) = custom_name {
-                    entity.set_custom_name(name);
+                    name.set_on(golem.as_ref());
                 }
                 if let Some(copper_golem) = golem.cast_any().downcast_ref::<CopperGolemEntity>() {
                     copper_golem.play_spawn_sound();

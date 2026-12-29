@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -7,9 +8,7 @@ use crate::{
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId,
-    data_component_impl::{
-        BucketEntityDataImpl, CustomNameImpl, EquipmentSlot, SulfurCubeContentImpl,
-    },
+    data_component_impl::{BucketEntityDataImpl, EquipmentSlot, SulfurCubeContentImpl},
     entity::EntityType,
     fluid::Fluid,
     game_event::GameEvent,
@@ -173,10 +172,8 @@ fn fill_mob_bucket_stack(
     entity: &dyn EntityBase,
 ) {
     let mut bucket_stack = ItemStack::new(1, item);
-    if let Some(custom_name) = entity.get_entity().custom_name.load().as_ref() {
-        bucket_stack.set_data_component(CustomNameImpl {
-            name: custom_name.clone(),
-        });
+    if let Some(name) = SavedName::of_entity(entity.get_entity()) {
+        name.put_on(&mut bucket_stack);
     }
     if entity.get_entity().entity_type == &EntityType::SULFUR_CUBE
         && let Some(living) = entity.get_living_entity()
@@ -214,8 +211,8 @@ fn apply_mob_bucket_components(
     player: Option<&Player>,
 ) {
     crate::item::items::spawn_egg::apply_entity_variant(bucket_stack, mob, player);
-    if let Some(custom_name) = bucket_stack.get_data_component::<CustomNameImpl>() {
-        mob.get_entity().set_custom_name(custom_name.name.clone());
+    if let Some(name) = SavedName::of_item(bucket_stack) {
+        name.set_on(mob);
     }
     if let Some(bucketable) = mob.get_mob().and_then(|mob| mob.as_bucketable()) {
         if let Some(data) = bucket_stack.get_data_component::<BucketEntityDataImpl>()

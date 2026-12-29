@@ -162,7 +162,7 @@ impl BeaconBlockEntity {
             .metadata
             .custom_name
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = metadata.get_custom_name();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = metadata.saved_name();
         *self
             .metadata
             .lock

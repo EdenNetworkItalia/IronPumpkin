@@ -1282,9 +1282,7 @@ mod tests {
             };
             assert_eq!(hash(&rarity), vanilla::string("epic"));
             // The server sends the item name as a translatable text.
-            let name = ItemNameImpl {
-                name: Cow::Borrowed("item.minecraft.stick"),
-            };
+            let name = ItemNameImpl::translatable(Cow::Borrowed("item.minecraft.stick"));
             assert_eq!(
                 hash(&name),
                 vanilla::map(&[("translate", vanilla::string("item.minecraft.stick"))])

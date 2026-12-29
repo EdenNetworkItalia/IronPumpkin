@@ -1,3 +1,4 @@
+use crate::saved_name::SavedName;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI32, AtomicI64, Ordering},
@@ -323,7 +324,7 @@ impl CopperGolemEntity {
             .as_any()
             .downcast_ref::<CopperGolemStatueBlockEntity>()
         {
-            statue.set_custom_name(entity.custom_name.load().as_ref().clone());
+            statue.set_saved_name(SavedName::of_entity(entity));
             self.mob_entity.drop_preserved_equipment();
             if entity.is_leashed() {
                 if matches!(

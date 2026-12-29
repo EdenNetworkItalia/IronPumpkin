@@ -797,7 +797,7 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                         use pumpkin_util::text::TextComponent;
 
                         if target_item_name {
-                            set_component(&mut stack, ItemNameImpl { name });
+                            set_component(&mut stack, ItemNameImpl::translatable(name));
                         } else {
                             let component = if is_translate {
                                 TextComponent::translate(name.into_owned(), [])

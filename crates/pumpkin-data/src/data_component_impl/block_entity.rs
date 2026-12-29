@@ -608,6 +608,13 @@ fn read_sign_messages(list: &[NbtTag]) -> Option<[Cow<'static, str>; 4]> {
     let [a, b, c, d] = list else {
         return None;
     };
+    // `read_sign_line` reads such a line as empty, so the component keeps its saved form.
+    if list
+        .iter()
+        .any(|line| line.nesting_depth() > pumpkin_util::text::MAX_TEXT_NBT_DEPTH)
+    {
+        left_out(|| "a sign line past the text bounds".to_owned());
+    }
     Some([
         read_sign_line(a)?,
         read_sign_line(b)?,
@@ -667,10 +674,10 @@ impl SignTextFrontImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let messages = read_sign_messages(compound.get_list("messages")?)?;
-        let filtered_messages = compound
-            .get_list("filtered_messages")
-            .and_then(|list| read_sign_messages(list))
-            .filter(|lines| *lines != messages);
+        let filtered_messages = field(compound, "filtered_messages", |tag| {
+            read_sign_messages(tag.extract_list()?)
+        })
+        .filter(|lines| *lines != messages);
         let color = match compound.get("color") {
             Some(tag) => crate::dye_color::DyeColor::by_name(tag.extract_string()?)?,
             None => crate::dye_color::DyeColor::Black,

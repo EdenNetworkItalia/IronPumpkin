@@ -1,4 +1,5 @@
 use crate::entity::living::prevents_equipment_drop;
+use crate::saved_name::SavedName;
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
@@ -8,7 +9,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     Block,
     damage::DamageType,
-    data_component_impl::{CustomNameImpl, EquipmentSlot, EquipmentType},
+    data_component_impl::{EquipmentSlot, EquipmentType},
     entity::{EntityStatus, EntityType},
     item::Item,
     sound::{Sound, SoundCategory},
@@ -210,8 +211,8 @@ impl ArmorStandEntity {
     fn break_and_drop_items(&self) {
         let entity = self.get_entity();
         let mut armor_stand_item = ItemStack::new(1, &Item::ARMOR_STAND);
-        if let Some(name) = entity.custom_name.load().as_ref() {
-            armor_stand_item.set_data_component(CustomNameImpl { name: name.clone() });
+        if let Some(name) = SavedName::of_entity(entity) {
+            name.put_on(&mut armor_stand_item);
         }
         entity
             .world

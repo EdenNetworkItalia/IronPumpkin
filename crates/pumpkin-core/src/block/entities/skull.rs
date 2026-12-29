@@ -1,8 +1,7 @@
 use super::BlockEntity;
+use crate::saved_name::SavedName;
 use crate::world::World;
-use pumpkin_data::data_component_impl::{
-    CustomNameImpl, DataComponentImpl, NoteBlockSoundImpl, ProfileImpl,
-};
+use pumpkin_data::data_component_impl::{DataComponentImpl, NoteBlockSoundImpl, ProfileImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
@@ -14,7 +13,7 @@ use std::sync::{Arc, Mutex};
 struct SkullData {
     profile: Option<ProfileImpl>,
     note_block_sound: Option<NoteBlockSoundImpl>,
-    custom_name: Option<CustomNameImpl>,
+    custom_name: Option<SavedName>,
 }
 
 pub struct SkullBlockEntity {
@@ -62,8 +61,7 @@ impl BlockEntity for SkullBlockEntity {
             custom_name: nbt
                 .get("custom_name")
                 .or_else(|| nbt.get("CustomName"))
-                .and_then(TextComponent::try_from_nbt)
-                .map(|name| CustomNameImpl { name }),
+                .map(|tag| SavedName::read("skull", tag)),
         };
         Self {
             position,
@@ -83,7 +81,7 @@ impl BlockEntity for SkullBlockEntity {
             nbt.put("note_block_sound", sound.write_data());
         }
         if let Some(name) = &data.custom_name {
-            nbt.put("custom_name", name.write_data());
+            nbt.put("custom_name", name.write());
         }
     }
 
@@ -114,7 +112,7 @@ impl BlockEntity for SkullBlockEntity {
             stack.set_data_component(sound.clone());
         }
         if let Some(name) = &data.custom_name {
-            stack.set_data_component(name.clone());
+            name.clone().put_on(stack);
         }
     }
 
@@ -125,8 +123,13 @@ impl BlockEntity for SkullBlockEntity {
     fn collect_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
         if stack.item == &Item::PLAYER_HEAD {
             self.collect_item_components(stack);
-        } else if let Some(name) = self.get_custom_name() {
-            stack.set_data_component(CustomNameImpl { name });
+        } else if let Some(name) = &self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .custom_name
+        {
+            name.clone().put_on(stack);
         }
     }
 
@@ -143,7 +146,7 @@ impl BlockEntity for SkullBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = SkullData {
             profile: stack.get_data_component::<ProfileImpl>().cloned(),
             note_block_sound: stack.get_data_component::<NoteBlockSoundImpl>().cloned(),
-            custom_name: stack.get_data_component::<CustomNameImpl>().cloned(),
+            custom_name: SavedName::of_item(stack),
         };
     }
 
@@ -213,6 +216,7 @@ mod tests {
     use super::*;
     use crate::entity::{EntityBase, ai::test_support};
     use crate::test_support::TestServer;
+    use pumpkin_data::data_component_impl::CustomNameImpl;
     use pumpkin_data::{Block, dimension::Dimension};
     use pumpkin_protocol::java::server::play::SPickItemFromBlock;
     use pumpkin_util::{GameMode, PermissionLvl, math::vector3::Vector3};

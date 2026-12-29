@@ -1,9 +1,10 @@
+use crate::saved_name::SavedName;
 use std::sync::{
     Mutex as StdMutex,
     atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
 };
 
-use pumpkin_data::{data_component_impl::CustomNameImpl, item_stack::ItemStack};
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
@@ -17,7 +18,7 @@ pub struct CommandBlockEntity {
     pub auto: AtomicBool,
     pub dirty: AtomicBool,
     pub command: StdMutex<String>,
-    custom_name: StdMutex<Option<TextComponent>>,
+    custom_name: StdMutex<Option<SavedName>>,
     pub last_output: StdMutex<Option<TextComponent>>,
     pub update_last_execution: AtomicBool,
     pub last_execution: AtomicI64,
@@ -80,6 +81,13 @@ impl CommandBlockEntity {
         self.dirty.store(true, Ordering::Relaxed);
     }
 
+    fn saved_name(&self) -> Option<SavedName> {
+        self.custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn set_last_output(&self, output: Option<TextComponent>) {
         *self
             .last_output
@@ -119,8 +127,9 @@ impl CommandBlockEntity {
         *self
             .custom_name
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nbt.get("CustomName").map(TextComponent::from_nbt);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get("CustomName")
+            .map(|tag| SavedName::read("command block", tag));
         self.track_output.store(track, Ordering::Relaxed);
         self.set_last_output(if track {
             nbt.get("LastOutput").map(TextComponent::from_nbt)
@@ -172,11 +181,8 @@ impl BlockEntity for CommandBlockEntity {
             "SuccessCount",
             self.success_count.load(Ordering::Relaxed).cast_signed(),
         );
-        if let Some(name) = self.get_custom_name() {
-            nbt.put(
-                "CustomName",
-                name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
-            );
+        if let Some(name) = self.saved_name() {
+            nbt.put("CustomName", name.write());
         }
         let track = self.track_output.load(Ordering::Relaxed);
         nbt.put_bool("TrackOutput", track);
@@ -195,16 +201,11 @@ impl BlockEntity for CommandBlockEntity {
     }
 
     fn get_custom_name(&self) -> Option<TextComponent> {
-        self.custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.saved_name().map(|name| name.name)
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let name = stack
-            .get_data_component::<CustomNameImpl>()
-            .map(|component| component.name.clone());
+        let name = SavedName::of_item(stack);
         *self
             .custom_name
             .lock()
@@ -213,8 +214,8 @@ impl BlockEntity for CommandBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
-        if let Some(name) = self.get_custom_name() {
-            stack.set_data_component(CustomNameImpl { name });
+        if let Some(name) = self.saved_name() {
+            name.put_on(stack);
         }
     }
 

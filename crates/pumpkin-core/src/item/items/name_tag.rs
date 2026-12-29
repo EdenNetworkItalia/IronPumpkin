@@ -1,10 +1,10 @@
+use crate::saved_name::SavedName;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
-use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 
@@ -27,9 +27,9 @@ impl ItemBehaviour for NameTagItem {
         if let Some(living) = entity.get_living_entity()
             && raw_entity.entity_type.saveable
             && living.is_alive()
-            && let Some(name) = item.get_data_component::<CustomNameImpl>()
+            && let Some(name) = SavedName::of_item(item)
         {
-            entity.set_custom_name(name.name.clone());
+            name.set_on(entity.as_ref());
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity()
                     .persistence_required
