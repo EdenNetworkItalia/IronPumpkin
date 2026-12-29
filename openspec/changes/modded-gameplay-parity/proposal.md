@@ -33,7 +33,7 @@ M4 gives a ported NeoForge mod the NeoForge events and the NeoForge APIs over th
 - `neoforge-fluids`: mod fluids, their contact rules, buckets, cauldrons and entity interaction.
 - `neoforge-worldgen`: mod features, placement modifiers, biome modifiers, mod biomes and structures.
 - `neoforge-chunk-tickets`: chunk tickets per mod.
-- `neoforge-extension-hooks`: the inventory for the target version, and the hooks of the NeoForge extension interfaces that the engine calls.
+- `neoforge-extension-hooks`: the inventory for the target version, the hooks of the NeoForge extension interfaces that the engine calls, mod villager professions, and mod brain memories and sensors.
 
 ### Modified Capabilities
 - None in `openspec/specs/`. The M4 capabilities (`neoforge-registration`, `neoforge-menus`, `neoforge-capabilities`) are still in the change `neoforge-shaped-plugin-api`; this change adds new capabilities next to them and does not change their requirements.

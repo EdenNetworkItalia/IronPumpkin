@@ -116,12 +116,12 @@ Rejected alternative: data-driven tables in place of the generated enums. They t
 M2 maps every mod entry to a vanilla display entry for a connection in the `ContentIds::Display` mode (the enum `ContentIds` in `crates/pumpkin-data/src/dynamic.rs`). A connection is in the `Display` mode unless it completed the NeoForge registry sync of M3 (`handle_task_reply` in `crates/pumpkin-core/src/net/java/configuration_tasks.rs`). A NeoForge client completes that sync only when it has every mod whose entries are in the rows, as on NeoForge (`ClientPayloadHandler.java:103-108`). The Pumpkin client-required check (`admit_client_without_neoforge` in `crates/pumpkin-core/src/net/java/neoforge.rs`) disconnects a client without NeoForge when a client-required mod exists.
 
 Each registry spec of this change states one policy for a `Display` connection. The policies are:
-- map to a vanilla display entry. A particle maps to an option-less vanilla particle, so the client never decodes foreign option bytes. Fluids and potions map to a vanilla entry.
+- map to a vanilla display entry. A particle maps to an option-less vanilla particle, so the client never decodes foreign option bytes. Fluids, potions and villager professions map to a vanilla entry.
 - replace the data. A dispense behaviour of a mod type becomes `minecraft:drop_item` in the registry data. An enchantment loses its parts that name mod entries, as the decision "Data pack enchantments" says.
 - leave the data out. The chunk packet and the block entity data component leave out the data of a mod block entity type. The tags packet leaves out the mod ids of a tag. The statistics packet leaves out the mod custom stats. The command tree leaves out the nodes of a mod argument type, as the NeoForge `CommandTreeCleaner` does.
 - refuse the action with a defined error. Opening a mod menu type fails with the error of the menu spec.
 
-The encoders apply the policy. The code that builds a packet does not decide it. The encoders are: the registry data of the configuration phase, the particle, potion and map decoration packets, the chunk packet, the block entity data packet, the `block_entity_data` item component, the tags packet, the statistics packet, the command tree, the open screen packets and the game rule values packet.
+The encoders apply the policy. The code that builds a packet does not decide it. The encoders are: the registry data of the configuration phase, the particle, potion and map decoration packets, the villager data of the entity metadata, the chunk packet, the block entity data packet, the `block_entity_data` item component, the tags packet, the statistics packet, the command tree, the open screen packets and the game rule values packet.
 
 Rejected alternatives:
 - Refuse a vanilla client when a pack has mod content. M2 and M3 already serve vanilla clients with display entries, and many server-only mods need no client half.
@@ -148,7 +148,7 @@ The point of interest store holds each record with the name of its type (`PoiEnt
 
 The two enchantment registries build on the decision "Data pack enchantments": task 6.36 makes the effects of a data pack enchantment run, and task 6.37 adds the mod effect types. `height_provider_type` and `int_provider_type` decode inside placements, so their use site is the runtime JSON reader of the World generation decision.
 
-Under the scope rule, the group (c) registries outside world generation are `command_argument_type` (21 mods), `fluid` (16), `villager_profession` (6), `memory_module_type` (2) and `sensor_type` (2). `fluid` belongs to the Fluids decision. The others get one task each. The client parses the command tree, so NeoForge syncs `command_argument_type` (`NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`), and it gets a registry sync row. In 26.4.1 the contract of an entry is `SerializableArgument.Type`: a stream codec for the packet and a map codec for JSON. The registry `command_suggestion_type` gets no entries, as the scope table says.
+Under the scope rule, the group (c) registries outside world generation are `command_argument_type` (21 mods), `fluid` (16), `villager_profession` (7), `memory_module_type` (3) and `sensor_type` (2). `fluid` belongs to the Fluids decision. The sections "Villager professions" and "Brain memories and sensors" decide the last three. The client parses the command tree, so NeoForge syncs `command_argument_type` (`NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`), and it gets a registry sync row. In 26.4.1 the contract of an entry is `SerializableArgument.Type`: a stream codec for the packet and a map codec for JSON. The registry `command_suggestion_type` gets no entries, as the scope table says.
 
 The trait `ArgumentType` with `client_side_parser` is in `crates/pumpkin-command/src/argument_types/argument_type.rs`, and `pumpkin_core::command` re-exports it. `client_side_parser` returns the protocol enum `ArgumentType`. This enum gets the arm `Mod { id: u16, data: Box<[u8]> }`: the id comes from the id table, and the encoder of the mod fills `data`. The packet names a node by its index. For a `Display` connection, `send_c_commands_packet` leaves out each node of a mod argument type and each node below it. Then it numbers the remaining nodes again, and the children and the redirects use the new numbers. A node whose redirect target is left out loses the redirect, as in the NeoForge `CommandTreeCleaner`.
 
@@ -868,6 +868,178 @@ Rejected alternatives:
 - Default methods on the upstream behaviour traits: each hook adds a method to an upstream trait, and each call is a virtual call for every target.
 - A bitset with a separate declaration per mod: a missing declaration silently disables an override.
 
+### Villager professions
+
+#### Use in the modpack
+
+Seven mods register 11 professions. Six use a `DeferredRegister`, and Applied Energistics 2 uses `RegisterEvent`, so the registering count of `modpack-usage.md` is 6.
+
+| Mod | Professions | Job site | Work sound | Trades of 21.1 |
+|:--|--:|:--|:--|:--|
+| Immersive Engineering | 5 | five own types | vanilla 3, own 2 | `VillagerTradesEvent` |
+| Advanced Peripherals | 1 | own type, a ComputerCraft block | vanilla | `VillagerTradesEvent` |
+| Actually Additions | 1 | own type | own | `VillagerTradesEvent` |
+| Applied Energistics 2 | 1 | own type | vanilla | `VillagerTradesEvent`; MEGA Cells adds trades to it |
+| Ars Nouveau | 1 | own type | vanilla | `VillagerTradesEvent` |
+| Compact Machines | 1 | own type | vanilla | none |
+| Iron's Jewelry | 1 | own type | vanilla | `VillagerTradesEvent` |
+
+- Each profession has one job site type, and the held and the acquirable predicate are the same. Six of the seven mods add their type to the tag `minecraft:acquirable_job_site`. Compact Machines does not.
+- No profession requests an item. Only the profession of Advanced Peripherals names a secondary block.
+- Applied Energistics 2 has a value in the data map `neoforge:raid_hero_gifts` for its profession.
+- KubeJS and Moonlight offer a registration helper to other mods. The KubeJS helper takes a job site type or a tag, requested items, secondary blocks and a work sound.
+- Twelve mods listen to `VillagerTradesEvent`. Some of them, such as Farmer's Delight, add trades to a vanilla profession.
+
+#### Type and registration
+
+`VillagerProfession` is a generated enum without fields. `VillagerData` stores the number of the profession. The new type `VillagerProfessionId(u16)` in the new file `pumpkin-data/src/villager_profession_id.rs` replaces the enum in the callers. It has `From<VillagerProfession>`, `PartialEq<VillagerProfession>`, `vanilla() -> Option<VillagerProfession>`, and the accessors of the enum under the same names. `VillagerData::profession_enum()` keeps its name and returns the new type, so most call sites do not change. The generated enum stays.
+
+A mod registers a `VillagerProfessionBuilder` with `ModInit::register_villager_profession`. The builder is in `ironpumpkin-mods/src/id_entries.rs`, next to the potion builder, and it returns the same `IdTableError`. The entry gets the id of the id table: the vanilla count plus its position in name order. The fields are the ones of the vanilla record:
+- `new(name, display)`: the full name and the vanilla display profession.
+- `job_site(JobSite)`: `JobSite::Type(name)` or `JobSite::Tag(name)`, for both predicates. `acquirable_job_site(JobSite)` sets another value for the second one. Without a job site, a profession accepts none, as the nitwit does.
+- `requested_items(names)` and `secondary_sites(names)`: items and blocks by full name.
+- `work_sound(name)`: a vanilla or a mod sound event, or none.
+- `trade_set(level, name)`: the full name of a trade set for a level from 1 to 5.
+
+The translation key is `entity.<namespace>.villager.<path>`. The freeze resolves the names after the content tables and the point of interest types. A type, an item, a block or a sound without an entry fails the freeze with `IdTableError::MissingReference { registry, name, target }`. A tag and a trade set are data, so the server reads them at each use.
+
+Rejected alternatives:
+- A variant `Mod(u16)` in the generated enum. It breaks the casts to `i32`, the const functions and each `match`, and the generator then conflicts with upstream.
+- Job site predicates as closures of the mod. `validate_nearby_poi` calls the predicate while it holds the lock of the point of interest store, and no mod code runs under a lock. The mods of the modpack need one type each.
+
+#### Behaviour of a mod profession
+
+- `VillagerProfessionId::holds(PoiTypeId)` and `acquires(PoiTypeId)` replace the generated lists in the point of interest predicates. They read frozen data and the tag table only. The profession `none` acquires each type of the tag `minecraft:acquirable_job_site`, as vanilla does. Today it reads a generated list of 13 types, so a mod type never counts.
+- `assign_profession` asks the vanilla professions first and then the mod professions in name order. This is the registry order that vanilla uses.
+- The brain has the packages that vanilla gives to each profession other than the farmer. Only the farmer gets the composter, the harvest and the bone meal weights. A mod cannot change the packages, because the vanilla record has no field for them.
+- The requested items act in the pickup check and in the item exchange between villagers. The secondary blocks act in the sensor for secondary sites. A mod sound plays through `play_sound_event`.
+- A zombie villager without saved data gets a random profession of the whole registry, as vanilla does.
+- The hero gift comes from `neoforge:raid_hero_gifts`. The data map loader accepts a mod profession as a key. Without a value, the gift is the vanilla table `unemployed_gift`.
+- `VillagerCareerChangeEvent` carries the full name of a mod profession. The WIT enum `villager-profession` equals upstream, so a plugin reads the display profession. When a plugin writes back the profession that it read, the villager keeps its own one.
+
+#### Trades
+
+26.4.1 has no trade code and no trade event. A `trade_set` file names its trades directly or by a tag of the registry `villager_trade`. The vanilla sets use tags such as `#minecraft:farmer/level_1`. A mod ships `trade_set`, `villager_trade` and tag files in its data pack. To add a trade to a profession of vanilla or of another mod, it adds a member to the tag of the level. This route replaces `VillagerTradesEvent`, which stays `removed` in the inventory.
+
+`trade_loader.rs` does not serve this route yet:
+- It stores each file under its full id and also under its path without the namespace. So a set of another namespace replaces the vanilla set with the same path. The lookup now takes the full name only.
+- The generated vanilla trades have no names, so a pack that extends a vanilla trade tag has no effect or replaces the tag. The codegen now writes the name of each vanilla trade and the tag of each vanilla set. The loader resolves a tag through the tag table of task 6.41, and each member through the pack files first and the generated trades second.
+- A level whose set, tag and trades are the vanilla ones keeps the generated path.
+
+A member that names no trade is skipped with one log line. A level without a set gives no offers and logs one line per name after the pack load. The villager then shakes its head. `amount`, `max_uses` and `xp` stay plain numbers, and a provider object skips the file through `load_error.rs`.
+
+Rejected alternative: a function in the mod API that adds trades in code. It is a second source for data that 26.4.1 keeps in packs, and a `/reload` would not see it.
+
+#### A profession of an absent mod
+
+Vanilla replaces an unknown profession with `none`, and the server does the same today. The villager then loses its offers, takes another job, and the next save has no trace of the old one. This server keeps the data.
+
+`VillagerProfessionId::UNREAD` (`u16::MAX`) is a reserved id. `VillagerData::read_nbt` returns it for a profession name that has no entry. The struct `KeptVillagerData` in `entity/unread.rs`, next to `KeptBlockState`, holds the original tags of the profession, of an unknown villager type and of `Offers`. The save writes these tags back unchanged. The villager and the zombie villager each have one.
+
+While the profession is unread:
+- It is not `none`, so no job site gives another profession. It acquires no job site. `reset_profession` does not fire it, also with 0 experience.
+- The brain has no `ValidateNearbyPoi` for the job site. The villager keeps the memory `job_site` and its ticket. Without this rule, a novice loses its profession on the first tick after the mod returns.
+- `offers` is empty in memory, and the server generates none. So the villager shakes its head, and the trades, the experience and the level do not change. A trade would add experience and could skip the new trades of a level.
+- The gossip does not decay. New gossip still arrives.
+- A client sees the profession `none` with the saved level.
+- An infection and a cure carry the kept tags. `finish_conversion` passes the profession in the NBT that it hands to the villager.
+
+`forget` drops the kept tags only when a command, a plugin or an event sets another profession. The code that changes the type or the level uses the new functions `with_type` and `with_level`, which keep the profession. `set_villager_data` compares ids. The server logs the case once per name with `warn_kept`.
+
+The villager also keeps each saved offer that does not read, with its position in the list. Today the next save drops it. The offers of a known profession then work beside it.
+
+When such a villager dies, `release_poi` releases its job site, because an unread profession has no list to compare. Limit: `PoiStorage::release` refuses a record of an unknown type, so the ticket of a job site type of the absent mod stays taken. A new placement of the block frees it.
+
+Rejected alternatives:
+- A table that gives a run-time id to each unknown name. The names come from saves and from item data that a client can send, so the table grows without a limit.
+- Open trading with the saved offers. It changes the experience and the stock of a profession whose rules are absent.
+
+#### Policy for a `Display` connection
+
+The registry maps to a vanilla display entry. The encoder of the villager data (`VillagerData::write_metadata`) writes `VillagerProfessionId::network_id(ids)`, for the villager and the zombie villager. A `Real` connection gets the id of the mod entry, and the row `minecraft:villager_profession` lists the mod names. The unread profession is `none` for both. The title of the merchant screen is the translation key of the mod with the display profession as the fallback text. A Bedrock client gets the display profession.
+
+### Brain memories and sensors
+
+#### Use in the modpack
+
+| Mod | Memory types | Sensor types | Mobs |
+|:--|--:|--:|:--|
+| Occultism | 17 | 4 | its own spirit mob. The job of the spirit selects the sensors |
+| SmartBrainLib | 5 | 23 | a library: the mobs of other mods and a test skeleton |
+| Supplementaries | 1, through Moonlight | 0 | the vanilla villager |
+
+- No type has a codec, so no mod of the modpack saves a memory.
+- The values are positions, lists and sets of positions, item entities, projectiles, block states, a walk target, a facing, numbers and flags.
+- The mod sensors read memories and write mod and vanilla memories.
+- Moonlight adds the memory to the list of the villager, because NeoForge has no event for it.
+- `modpack-usage.md` counts 2 registering mods, because Supplementaries registers through the helper of Moonlight.
+
+#### Memory types
+
+`MemoryModuleId(u8)` stays. The vanilla ids are 0 to 115, and a mod type gets the next ids in name order at the freeze. The modpack needs 23 of the 140 free ids. The freeze fails with `BrainRegistryError::RangeExceeded` above that number. Neither registry is synced, and no id is on the wire. So the tables live in the new file `entity/ai/brain/mod_types.rs` of `pumpkin-core`, and the id table of task 6.2 has no part in them. The lookups `name_of`, `codec_of` and `from_name` fall through to the table, and `MemoryStore::register` sizes its slots with the total count.
+
+A mod registers a `MemoryTypeBuilder<T>` with a full name, for any `T: Any + Send + Sync`. `persistent(encode, decode)` adds the codec: `encode` returns an `NbtTag` or an error, and `decode` returns a `T` or an error. `empty_when(f)` says when a value counts as an empty collection, which vanilla erases. The const handle `ModMemoryType<T>` names the type.
+
+The engine stores one value type, `ModMemory`. It holds an `Arc<dyn Any + Send + Sync>` and the result of `empty_when`, which the setter computes before it takes the lock. A read returns an `Arc<T>`. `describe` returns the name of the type, so the debug dump calls no mod code.
+
+Rejected alternatives:
+- `MemoryValue` as the trait of the mod. The store calls `describe` and `is_empty_collection` under the brain lock.
+- Values as `NbtTag` only. A memory of the modpack holds an entity, which has no saved form.
+- Ids with 16 bits. They change an upstream file that grows with each version, for a range that no pack needs.
+
+#### Sensor types
+
+`SensorType` is a closed enum that is written by hand. It gets one arm, `Mod(ModSensorId)`. `name`, `scan_rate` and `create_sensor` read the frozen table for it. A mod registers a `SensorTypeBuilder` with a name, a factory for an `Arc<dyn ModSensor>`, a scan rate (20 ticks by default) and the memories that the sensor needs. The factory runs once per brain, as the vanilla `Supplier` does.
+
+`ModSensor` has one method, `sense(&self, context: &SensorContext) -> MemoryWrites`. The context has the mob, the world, the time and the readers `get(ModMemoryType<T>)`, `get_vanilla(MemoryModuleType<T>)` and `has(id)`. Each reader takes the brain lock, clones the value and releases the lock. `MemoryWrites` is a list of `set`, `set_with_expiry` and `erase`.
+
+The engine sensor behind the arm queues the call with `BrainTick::defer_with_update`. The call runs outside the brain lock. The update applies the writes in order under the lock, before the next sensor. So a later sensor sees them, as in vanilla. A write to `minecraft:attack_target` goes through `defer_target_change`, so the target event fires. When the mob leaves the world or gets a new brain during the call, the engine drops the writes.
+
+Rejected alternatives:
+- `Sensor` as the trait of the mod: `do_tick` runs under the brain lock.
+- A boxed sensor that leaves its entry for the call: a cancelled effect loses the sensor.
+- A mutex around the sensor: the callback then runs under a lock.
+
+#### How a mob gets them
+
+`ModInit::extend_brain(entity_type, BrainExtension { memories, sensors })` adds types to the brain of an entity type. The lists take vanilla and mod names. The freeze builds one table per entity type. `BrainProvider::make_brain` is the one function that builds the brain of each brain mob, and it appends the entries of the table after the vanilla ones. This serves both cases:
+- a vanilla mob, such as the villager of Supplementaries;
+- a mod mob, whose `make_brain` uses a `BrainProvider` with vanilla types and whose own types come from the table.
+
+A sensor that a mob needs only in one state, such as the job of a spirit, reads the state and returns no writes. The freeze rejects a vanilla entity type whose mob has no `BrainProvider` with `BrainRegistryError::NoBrain`, because its brain never ticks. The list of these types is a constant, and a test compares it with the brains of all vanilla mobs.
+
+The mod API has `brains::get_memory`, `set_memory` and `erase_memory` for code outside the brain, such as an event handler.
+
+Rejected alternative: an event per brain, as Moonlight has. It fires mod code while the server builds a brain, for a list that does not change after the start.
+
+Two parts stay outside these registries. The functions of a `BehaviorControl` run under the brain lock, so a mod behaviour moves its own code into `BrainTick::defer`. A mod activity needs the registry `activity`, which has its own row in the inventory.
+
+#### Lock rules
+
+No mod code runs under the brain lock:
+- `make_brain`: `with_brain` and `refresh_brain` call it under the lock today. They now build the brain outside. `with_brain` installs it only when the slot is still empty. `refresh_brain` packs under the lock, releases, builds, locks again and packs again. When both packs are equal, it installs the brain. When they differ, it builds again from the new pack. After three tries it calls `request_refresh_brain`, which runs after the next tick.
+- Save: `write_mob_nbt` takes the packed memories out of the lock and then calls `into_nbt`. A packed mod memory holds the `Arc`, and `into_nbt` calls the encoder. The snapshot of `warden/listener.rs` keeps the packed memories in place of the NBT.
+- Load: `PackedMemories::from_nbt` calls the decoder before the brain exists.
+- Refresh: the packed `Arc` goes into the new brain, and no codec runs. Only a persistent type survives, as in vanilla.
+- Drop: when the last reference of a mod value drops under the lock, the `Drop` of `ModMemory` moves the `Arc` to a list of the thread. `with_brain` empties the list after the release. `holds_brain_lock` tells the state, so `process_brain_memory_clear` sets it too, and `set_brain` drops the old brain after the release.
+
+The encoder runs in the save of the entity, as the encoder of a data attachment does.
+
+#### A memory of an absent mod
+
+`PackedMemories::from_nbt` skips an unknown name today, and the next save loses it. `PackedMemories` and `MemoryStore` get a second list, `unread`, with the name and the saved entry. Each entry that does not go into a slot moves there:
+- a name without a type;
+- a value that does not decode, of a mod type or a vanilla type;
+- a mod or vanilla type that this mob has no slot for, because the mod that extended the brain is absent.
+
+The list goes unchanged through the load, `refresh_brain`, `clear_memories` and each save. Its `ttl` does not count down. No sensor, behaviour or check sees it. A live value of the same name wins at the save. When the mod returns, the next load gives the value to its slot. The default `make_brain` of a mob without a provider carries the list too. The server logs each name once with `warn_kept`.
+
+An encoder that fails keeps the entry of the last load, when one exists, and logs one line.
+
+#### Policy for a `Display` connection
+
+Nothing goes on the wire for a memory type or a sensor type, on both kinds of connection. NeoForge does not sync these registries, so they have no sync row. The debug dump of a brain sends names as text. A type that only the server has never disconnects a client.
+
 ### The remaining rows
 
 These rows have no decision above: `ChunkDataEvent.Load` and `.Save`, `EntityEvent.Size`, `ModifyDefaultComponentsEvent`, `DefaultDataComponentsBoundEvent`, the three `RegisterCauldronInteractionEvent` rows (item interactions with a cauldron, not the fluid content of the Fluids decision), `neoforge:auxiliary_light_data`, `neoforge:entity_data_serializers`, `NeoForgeLootContextParams`, `common.advancements.critereon` and `common.command`. Each row gets a task after the scope rule, or becomes `not supported` with the reason in the inventory.
@@ -880,7 +1052,7 @@ Several tasks need the same large files. This table gives the functions that eac
 
 | File | Tasks |
 |:--|:--|
-| `crates/pumpkin-data/src/dynamic_ids.rs` | 6.2 creates it with every sync row, the order function and the slot of the attachment types. Each of these tasks adds the mod names of its registry to one row: 6.4, 6.5, 6.10, 6.11, 6.12, 6.13, 6.15, 6.18, 6.48, 6.49 |
+| `crates/pumpkin-data/src/dynamic_ids.rs` | 6.2 creates it with every sync row, the order function and the slot of the attachment types. Each of these tasks adds the mod names of its registry to one row: 6.4, 6.5, 6.10, 6.11, 6.12, 6.13, 6.15, 6.18, 6.34, 6.48, 6.49 |
 | `crates/pumpkin-data/src/dynamic.rs` | 6.41 (the tag functions), 6.4 (the content kind), then 6.18 (the content kind), 6.44 (`BlockDefinition` and the state loop) |
 | `crates/pumpkin-core/src/net/java/configuration_tasks.rs` | 6.2 only: it reads the row list of `dynamic_ids.rs` |
 | `crates/ironpumpkin-mods/src/registry.rs` | 6.4, then 6.18 (both the match arms of `ContentKind`), 6.13 (the freeze of the custom registries) |
@@ -905,7 +1077,7 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-core/src/item/items/bucket.rs` | 6.20 only |
 | `crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs` | 6.48 (a match on `IDSet`), 6.43 (`dispense` and `run_behaviors`), 6.38 (`dispense_boat`) |
 | the loaders in `crates/pumpkin-core/src/data/datapack/` | 6.41 (`tag_loader.rs`), 6.9 (one call in each loader), 6.14 (six loaders, the check of a `type`), 6.10 and 6.11 (`recipe_loader.rs`), 6.43 and 6.36 (one row each in `dynamic_registry_loader.rs`) |
-| `crates/pumpkin-core/src/data/datapack/mod.rs` | 6.41, 6.9, 6.43, 6.36, 6.45, 6.26, 6.28 and 6.32: each adds the call of its loader in `load_all_hooked_with_dimensions`. 6.52 also edits `resolve_dimensions` |
+| `crates/pumpkin-core/src/data/datapack/mod.rs` | 6.41, 6.9, 6.43, 6.36, 6.45, 6.26, 6.28 and 6.32: each adds the call of its loader in `load_all_hooked_with_dimensions`. 6.52 also edits `resolve_dimensions`, and 6.81 edits `get_villager_trade_set` and `get_wandering_trader_trade_set` |
 | `crates/pumpkin-core/src/data/datapack/worldgen_registry_loader.rs` | 6.32 creates it. 6.51, 6.52, 6.54, 6.55 and 6.58 add one function each and its call |
 | `crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs` | 6.43 (the dispense lists), 6.36 (the enchantments stay on a reload), 6.44 (the sound sets), 6.45 (the mod registries), 6.28 (the biome entries), 6.32 (the ids of the mod biomes) |
 | `crates/pumpkin-world/src/generation/structure/template/processor.rs` | 6.8 (the rule outputs), 6.41 (`BlockTagFilter`), 6.26 (`convert_raw_processor`), 6.57 (the arm `Mod`) |
@@ -923,7 +1095,19 @@ Several tasks need the same large files. This table gives the functions that eac
 | `crates/pumpkin-core/src/world/loot/modifiers.rs` | 6.3 (`LootModifierTypes`), 6.6 (the shears check of a condition), 6.14 (the `Custom` arms), 6.9 (the tests) |
 | `crates/pumpkin-core/src/entity/combat.rs` | 6.6 (the sword check of a sweep), 6.36 (the damage and the effects after an attack) |
 | `crates/pumpkin-core/src/entity/mob/equipment.rs` | 6.48 (the matches on `IDSet`), 6.36 (the enchantments of a spawned mob) |
-| `crates/pumpkin-core/src/entity/passive/villager/mod.rs` | 6.7 (`wants_to_pick_up`), 6.36 (`enchanted_book_offer_items` and `enchant_trade_item`) |
+| `crates/pumpkin-core/src/entity/passive/villager/mod.rs` | 6.7 (`wants_to_pick_up`), 6.36 (`enchanted_book_offer_items` and `enchant_trade_item`), 6.80 (`set_villager_data`, the type and level changes, `mob_read_nbt`, `mob_write_nbt`, `mob_interact`), 6.81 (the lookup in `add_trades`), 6.34 (`play_work_sound`, the requested items in `wants_to_pick_up`, `get_display_name`) |
+| `crates/pumpkin-data/src/villager_profession_id.rs` | 6.80 creates it, then 6.34 (the mod table) |
+| `crates/pumpkin-core/src/entity/passive/villager/data.rs` | 6.80 (`read_nbt`, `write_nbt`, `profession_enum`), then 6.34 (`write_metadata`) |
+| `crates/pumpkin-core/src/entity/passive/villager/ai.rs` | 6.80 (the parameter types and the job site check of an unread profession), then 6.49 (the point of interest types), then 6.34 (the job site predicates) |
+| `crates/pumpkin-core/src/entity/mob/zombie/zombie_villager.rs` | 6.80 (the kept data and `finish_conversion`), then 6.34 (the random profession) |
+| the job site behaviours and `release_poi.rs` in `crates/pumpkin-core/src/entity/ai/brain/behavior/` | 6.80, then 6.49, then 6.34, one after the other |
+| `crates/pumpkin-core/src/data/datapack/trade_loader.rs` | 6.9 (the call of the conditions), 6.81 (the keys and the resolution) |
+| `crates/pumpkin-core/src/entity/ai/brain/memory/mod.rs`, `crates/pumpkin-core/src/entity/ai/brain/mod.rs` | 6.82 (the unread entries), then 6.35 (the mod values and the table) |
+| `crates/pumpkin-core/src/entity/mob/mod.rs` | 6.82 (the default `make_brain`), then 6.35 (`with_brain`, `refresh_brain`, `set_brain`, `write_mob_nbt`) |
+| `crates/pumpkin-core/src/content/mod.rs` | 6.2 creates the freeze of the id table. 6.34 (the names of a profession) and 6.35 (the brain tables) add one call each |
+| `crates/pumpkin-core/src/entity/ai/brain/behavior/work/harvest_farmland.rs` | 6.7 (the plantables), 6.80 (the check for the farmer) |
+| `crates/ironpumpkin-mods/src/data_maps/` | 6.18 (`registries.rs`, the fluids), 6.32 (`consumers.rs`, the biomes), 6.34 (the professions in both files) |
+| `crates/ironpumpkin-mods/src/id_entries.rs` | 6.2 creates it, 6.49 (the point of interest types), 6.34 (the professions) |
 | `crates/pumpkin-core/src/block/blocks/campfire.rs` | 6.6 (`use_with_item`), 6.36 (`on_entity_collision`) |
 | `crates/pumpkin-core/src/plugin/level_events.rs` | 6.6 (`tool_modification`), 6.15 (`game_rule_changed`) |
 | `crates/pumpkin-core/src/world/environment/weather.rs` | 6.28 (the climate reads), 6.49 (`find_lightning_rod`) |
@@ -956,6 +1140,8 @@ The fourth lane takes the tasks outside the chains. A lane whose next task waits
 This change adds save data. It writes no new data into a world without mod content, so a vanilla world stays a vanilla world.
 - Mod block entities save under the full type name. A world that loses the mod keeps the NBT and writes it back.
 - Mod POI records and mod custom stats save under their names. A world that loses the mod keeps a POI record of an unknown type: the store keeps the name of each record, and a query skips a name that it does not know (`typed_record` in `crates/pumpkin-world/src/poi/mod.rs`). The stats file keeps unknown stat keys (`parse_statistics`).
+- A mod profession saves under its full name in `VillagerData`. The profession and the offers of an absent mod stay in the save of the villager and the zombie villager, unchanged and inactive, as the decision "Villager professions" says. A villager that an earlier version already saved with `none` does not get its profession back.
+- A mod memory with a codec saves under its full name in the `Brain` tag. The memory of an absent mod stays there unchanged.
 - Mod game rules save under `modid:rule` keys in the game rule data. Unknown keys stay.
 - Mod fluids save under the full fluid name in the scheduled fluid ticks. A world that loses the mod keeps those ticks: the chunk holds the saved form of a tick of an unknown fluid (`read_pump_v4_fluid_table` in `crates/pumpkin-world/src/chunk/format/mod.rs`) and writes it back, and the tick does not run. Vanilla drops it. The liquid block of an absent mod becomes an M2 placeholder with the liquid flag. It shows the display fluid, it does not flow, and it keeps its name and level in the save. `Fluid::of_block_state` answers water for it, so an entity in it is in water.
 - Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The tickets of an absent mod stay in the file, inactive, as the decision "Chunk tickets" says.
@@ -967,7 +1153,7 @@ This change adds save data. It writes no new data into a world without mod conte
 
 ## Issue planning
 
-Before a task starts, the orchestrator writes its issue. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants), the files the task creates or changes, and the acceptance criteria from the specs. The design and the research are its sources. An agent reports `question` on a contract that its issue does not fix. Tasks 6.30, 6.33, 6.34 and 6.35 get a design note in their issue first, because they have no decision here.
+Before a task starts, the orchestrator writes its issue. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants), the files the task creates or changes, and the acceptance criteria from the specs. The design and the research are its sources. An agent reports `question` on a contract that its issue does not fix. Tasks 6.30 and 6.33 get a design note in their issue first, because they have no decision here.
 
 ## Verification
 
@@ -995,6 +1181,8 @@ Before a task starts, the orchestrator writes its issue. The issue fixes the pub
 - [The demand comes from a scan of 21.1 jars, and 26.4.1 renames members.] -> `extension_moves.tsv` maps the old names. Task 6.42 fails when a row loses its demand through a rename.
 - [A mod dispense behaviour in the registry data disconnects a vanilla client.] -> The encoder replaces it for a `Display` connection. A test decodes the registry data of that connection against the 24 vanilla types.
 - [A ported mod outside the reference modpack meets a `not supported` row.] -> The row returns to `planned` when a ported mod needs it, and the scope rule implements it.
+- [A plugin that writes the data of a villager with a mod or an unread profession replaces the profession.] -> The plugin reads the display profession. A write of the same value keeps the profession, and a test checks it.
+- [A mod memory value that holds an entity keeps it alive after its removal.] -> The vanilla memories have the same shape. The registration documentation tells the mod to set a ttl or to store the UUID.
 
 - [A mod structure moves the index of a vanilla structure in its generation step, so the blocks inside that structure differ in new chunks.] -> This is the NeoForge order, as for the features. Positions, layouts and existing chunks do not change.
 - [A mod chunk generator, a mod carver or a mod density function is slow, and it runs in the generation hot path.] -> Only a dimension that names it pays the cost. The vanilla dimensions run the generated values.
