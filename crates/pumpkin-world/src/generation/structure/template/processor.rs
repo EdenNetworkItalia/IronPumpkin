@@ -832,12 +832,12 @@ fn resolve_output_state(raw: &RawOutputState) -> Option<&'static BlockState> {
     if raw.properties.is_empty() {
         Some(block.default_state)
     } else {
-        let props_vec: Vec<Property> = raw
+        let properties: Vec<(&str, &str)> = raw
             .properties
             .iter()
-            .filter_map(|(k, v)| Property::from_str_pair(k, v))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let state_id = block.from_properties(&props_vec).to_state_id(block);
+        let state_id = block.from_string_properties(&properties).to_state_id(block);
         Some(BlockState::from_id(state_id))
     }
 }
