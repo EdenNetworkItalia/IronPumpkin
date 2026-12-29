@@ -434,7 +434,8 @@ impl From<TagBuilder> for TagDefinition {
 /// `event.register(Registries.BLOCK, helper -> helper.register(..))`.
 ///
 /// The server fires `RegisterEvent` once per registry after the `init` of every mod and before
-/// `common_setup`: `minecraft:block`, then `minecraft:entity_type`, then `minecraft:item`. Each
+/// `common_setup`: attribute, data component type, sound event, mob effect, `minecraft:block`,
+/// `minecraft:entity_type` and `minecraft:item`, in this order. Each
 /// method registers only on the fire of its own registry, and does nothing and returns `Ok` on
 /// the other fires, as `RegisterEvent#register(ResourceKey, Identifier, Supplier)` does. So one
 /// handler can register blocks, items and entity types.

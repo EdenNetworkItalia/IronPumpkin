@@ -9,7 +9,7 @@
 //!
 //! Scenarios of the requirement and the tests that cover them:
 //!
-//! - [x] Every mutator is listed: the table "Mutators and their events" of `design.md`
+//! - [x] Every mutator is listed: the table "Mutators and their events" of `mutators.md`
 //! - [x] A projectile of a mod breaks a block: `a_projectile_of_a_mod_breaks_a_block`
 //! - [x] A plugin sees a mod spawn: `a_mod_spawns_damages_and_kills_an_entity`
 //! - [ ] A v0.2 world call from a Wasm plugin: task 2.18

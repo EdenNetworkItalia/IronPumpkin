@@ -170,8 +170,6 @@ Where NeoForge loads data into the block entity that is there, IronPumpkin can b
 
 A level file that does not read, or that has no `data` compound, is copied to `data_attachments_corrupted_<time>.dat` before the next save writes over it. The server reads the `_old` copy of the last save when there is one. Without any attachment type, the server does not open or write the file.
 
-The Pump chunk format is the exception: it saves no chunk attachments, kept or not.
-
 ## Copy on death
 
 Pumpkin keeps the same `Player` when it respawns, where NeoForge creates a new `ServerPlayer` and fires `PlayerEvent.Clone`. IronPumpkin applies the copy rules of that event to the player, and then fires `PlayerEventClone` (`original` is the same player). The copy runs before the handlers of the event, so a handler of any priority sees the player after the copy. NeoForge keeps `getOriginal()` readable for the whole event; here `original` is the new player, so a handler that reads a dropped type through `original` gets the default value. Read it from the snapshot of the event instead: `dropped_data(&event.original_state, ty)` returns the value that the death dropped, or `None` for a type that was copied or had no value. A Wasm plugin has no attachments, so it has no such read. The copy rules:
@@ -205,6 +203,7 @@ A serializer, a copy handler or a sync handler that panics loses only its own va
 
 ## Differences from NeoForge
 
+- The session attachment holder (`getSessionData`) is not supported: no mod of the reference modpack uses it.
 - No `RegisterEvent` fires for `neoforge:attachment_types`: register the types in `init`.
 - A name in the `minecraft` namespace fails with `AttachmentError::ReservedNamespace`. NeoForge accepts it.
 - A use of the type of the running `with_data` on the same holder panics.

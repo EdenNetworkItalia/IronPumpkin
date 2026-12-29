@@ -7,9 +7,13 @@
 //!
 //! - [x] Handler on a parent: `handler_on_a_parent` (with test events: no event of this slice has
 //!   a concrete parent)
-//! - [ ] Lifecycle method of two mods: task 2.2
-//! - [ ] Game event reaches every mod: task 2.2
-//! - [ ] Too deep a nesting in a Wasm plugin: task 2.18
+//! - [x] Lifecycle method of two mods: `lifecycle_runs_in_neoforge_order_on_each_mod_and_delivers_imc`
+//!   in `crates/ironpumpkin-mods`
+//! - [x] Game event reaches every mod: `a_mod_cancels_the_break_of_another_mods_block` in
+//!   `crates/ironpumpkin-mods/tests`
+//! - [x] Too deep a nesting in a Wasm plugin:
+//!   `a_wasm_handler_that_plays_a_sound_for_each_sound_stops_at_the_depth_limit` and
+//!   `two_plugins_that_answer_each_other_stop_at_the_depth_limit` in `crates/ironpumpkin-mods/tests/wasm_dispatch.rs`
 //! - [x] Fire from a native handler: `fire_from_a_native_handler`
 //! - [x] Receive canceled: `receive_canceled`
 //! - [x] Priority order: `priority_order`
@@ -19,7 +23,9 @@
 //!   `LivingHealEvent`; the anvil output is its settable field)
 //! - [x] Cancel a block break: `cancel_break_block_event` in `neoforge_level_events.rs`
 //! - [x] Deny a despawn: `deny_mob_despawn_event` in `neoforge_entity_events.rs`
-//! - [ ] Late call: task 2.2
+//! - [x] Late payload registration:
+//!   `registration_refuses_what_neoforge_refuses_and_closes_after_the_step` in
+//!   `neoforge_network.rs`
 //! - [ ] Player login: `World::spawn_java_player` needs a client that takes the spawn chunks;
 //!   the play state of the headless client (task 2.21) covers it
 //! - [x] Missing field added to a Pumpkin event: the `one_event_per_fire_site_*` tests check the
@@ -34,9 +40,13 @@
 //!   both in `neoforge_level_events.rs`; living events: write-back
 //!   `change_a_settable_field_living_damage_event_pre`, cancel `cancel_living_knock_back_event`,
 //!   both in `neoforge_living_events.rs`)
-//! - [ ] A Wasm plugin cancels the break of a native mod's block: task 2.18
-//! - [ ] A native handler cancels, a Wasm handler observes: task 2.18
-//! - [ ] A Wasm handler cancels, a native handler observes: task 2.18
+//! - [x] A Wasm plugin cancels the break of a native mod's block:
+//!   `block_break_event_of_break_block` in `crates/ironpumpkin-mods/tests/wasm_dispatch.rs`
+//!   (the block of the test is stone)
+//! - [x] A native handler cancels, a Wasm handler observes: `block_break_event_of_break_block`
+//!   in `crates/ironpumpkin-mods/tests/wasm_dispatch.rs`
+//! - [x] A Wasm handler cancels, a native handler observes: `entity_damage_event_of_damage` in
+//!   `crates/ironpumpkin-mods/tests/wasm_dispatch.rs`
 //! - [x] One event pipeline scenarios: `neoforge_event_pipeline.rs` (task 2.4)
 //!
 //! `server_without_listeners_builds_no_event` covers the scenario "Server without listeners" of
