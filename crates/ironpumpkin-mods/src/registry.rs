@@ -41,6 +41,7 @@ use pumpkin_data::{
     effect::StatusEffect,
     entity::EntityType,
     item::Item,
+    loaded_tags,
     sound::Sound,
     tag::RegistryKey,
 };
@@ -270,7 +271,7 @@ pub fn is_in_tag(kind: ContentKind, key: &str, tag: &str) -> bool {
     }
 }
 
-/// The names of the entries in the tag: the vanilla entries, then the mod entries in id order.
+/// The names of the entries in the tag as loaded, in tag order.
 /// `None` when the registry has no such tag.
 ///
 /// `NeoForge`: the `HolderSet.Named` that `Registry#get(TagKey)` returns.
@@ -285,14 +286,8 @@ pub fn tag_entries(kind: ContentKind, tag: &str) -> Option<Vec<Identifier>> {
         | ContentKind::Attribute
         | ContentKind::DataComponentType => return None,
     };
-    let (vanilla, custom) = dynamic::tag_ids(registry, tag)?;
-    Some(
-        vanilla
-            .iter()
-            .chain(custom)
-            .filter_map(|&id| key_of(kind, id))
-            .collect(),
-    )
+    let ids = loaded_tags::ids(registry, tag)?;
+    Some(ids.iter().filter_map(|&id| key_of(kind, id)).collect())
 }
 
 /// The id and the stored name of the entry with this name.

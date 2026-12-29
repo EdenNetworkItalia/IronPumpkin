@@ -11,6 +11,7 @@ use std::{
 };
 
 use pumpkin_codecs::{Decode, Encode, json_ops::JsonOps};
+use pumpkin_core::{data::datapack::DatapackManager, server::recipe::RecipeManager};
 use pumpkin_protocol::java::neoforge::{RegistryDataMapSyncPayload, decode_exact};
 use pumpkin_util::identifier::Identifier;
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use super::{
         TransformableRemover, VillagerCompostable,
     },
     loader::{self, Pack},
-    registries::Lookup,
+    registries::{self, Lookup},
     sync, *,
 };
 use crate::{LoadedMod, NativeMod};
@@ -817,22 +818,41 @@ fn transformables_read_both_forms_and_their_remover_drops_one_transformer() {
     );
 }
 
+/// A static registry, and a registry whose entries the server knows by name only.
 #[test]
 fn a_replaced_pack_tag_hides_the_builtin_values() {
-    let builtin = || vec!["minecraft:oak_planks".to_owned()];
-    let pack = Some(vec!["minecraft:birch_planks".to_owned()]);
-    assert_eq!(
-        registries::merge_tag_values(builtin, pack.clone(), false),
-        ["minecraft:oak_planks", "minecraft:birch_planks"]
-    );
-    assert_eq!(
-        registries::merge_tag_values(builtin, pack, true),
-        ["minecraft:birch_planks"]
-    );
-    assert_eq!(
-        registries::merge_tag_values(builtin, None, false),
-        ["minecraft:oak_planks"]
-    );
+    let world = tempfile::tempdir().unwrap();
+    let root = world.path().join("datapacks/tags");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+    let load = |registry: &str, tag: &str, value: &str, replace: bool| {
+        let (namespace, path) = tag.split_once(':').unwrap();
+        let file = root.join(format!("data/{namespace}/tags/{registry}/{path}.json"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let body = json!({ "replace": replace, "values": [value] });
+        std::fs::write(file, body.to_string()).unwrap();
+        let manager = DatapackManager::new();
+        let packs = ["file/tags".to_owned()];
+        manager.load_all(world.path(), &packs, &RecipeManager::default());
+        manager
+    };
+    let values = |manager: &DatapackManager, registry: &str, tag: &str| {
+        let registry = Identifier::parse(registry).unwrap();
+        registries::tag_values(manager, &registry, tag)
+    };
+
+    for (registry, tag, value) in [
+        ("item", "minecraft:swords", "minecraft:stick"),
+        ("villager_trade", "minecraft:farmer/level_1", "test:trade"),
+    ] {
+        let built_in = values(&DatapackManager::new(), registry, tag);
+        assert!(built_in.len() > 1, "{tag}");
+        let extended = values(&load(registry, tag, value, false), registry, tag);
+        assert_eq!(extended.len(), built_in.len() + 1, "{tag}");
+        let replaced = values(&load(registry, tag, value, true), registry, tag);
+        assert_eq!(replaced.len(), 1, "{tag}");
+        assert!(value.ends_with(&replaced[0]), "{tag}: {replaced:?}");
+    }
 }
 
 // ---- review 167 (wire slice): hand decoder written from `RegistryDataMapSyncPayload.decode` ----

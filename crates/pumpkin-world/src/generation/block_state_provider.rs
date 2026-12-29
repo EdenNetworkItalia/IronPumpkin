@@ -1,3 +1,4 @@
+use pumpkin_data::loaded_tags::HolderSet;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
 use pumpkin_util::{
     DoublePerlinNoiseParametersCodec,
@@ -234,21 +235,18 @@ impl RandomizedIntBlockStateProvider {
 
 /// Vanilla `RandomBlockProvider`: the default state of a random block of a block set.
 pub struct RandomBlockProvider {
-    pub blocks: &'static [u16],
+    pub blocks: HolderSet,
 }
 
 impl RandomBlockProvider {
     /// Returns `None` for an empty set, where vanilla `getState` keeps the block in the world.
     pub fn get(&self, random: &mut RandomGenerator) -> Option<&'static BlockState> {
-        if self.blocks.is_empty() {
+        let blocks = self.blocks.ids();
+        if blocks.is_empty() {
             return None;
         }
-        let index = random.next_bounded_i32(self.blocks.len() as i32) as usize;
-        Some(
-            BlockId::new_or_air(self.blocks[index])
-                .to_block()
-                .default_state,
-        )
+        let index = random.next_bounded_i32(blocks.len() as i32) as usize;
+        Some(BlockId::new_or_air(blocks[index]).to_block().default_state)
     }
 }
 

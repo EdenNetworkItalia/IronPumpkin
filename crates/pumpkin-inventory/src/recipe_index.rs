@@ -609,10 +609,7 @@ fn ingredient_error(ingredient: &OwnedRecipeIngredient) -> Option<LoadError> {
         OwnedRecipeIngredient::OneOf(ids) if ids.is_empty() => Some(LoadError::Unplaceable),
         OwnedRecipeIngredient::OneOf(ids) => ids.iter().find_map(|id| item_error(id)),
         OwnedRecipeIngredient::Tagged(tag) => {
-            let known = pumpkin_data::dynamic::tag_ids(pumpkin_data::tag::RegistryKey::Item, tag)
-                .is_some()
-                || pumpkin_data::dynamic::data_pack_item_tag(tag).is_some();
-            if !known {
+            if !pumpkin_data::loaded_tags::exists(pumpkin_data::tag::RegistryKey::Item, tag) {
                 Some(LoadError::Parse(format!(
                     "Missing tag: '{}' in 'minecraft:item'",
                     pumpkin_data::dynamic::namespaced_name(tag)

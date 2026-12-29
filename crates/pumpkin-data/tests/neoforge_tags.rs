@@ -8,12 +8,12 @@
 use pumpkin_data::Block;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::{ITEM_TAG_DEFINITIONS, RegistryKey, get_tag_ids, get_tag_values};
+use pumpkin_data::tag::{RegistryKey, get_latest_map, get_tag_ids, get_tag_values};
 
 #[test]
 fn block_tags_exist() {
     let farmlands = get_tag_ids(RegistryKey::Block, "neoforge:villager_farmlands").unwrap();
-    assert_eq!(farmlands, [u16::from(Block::FARMLAND.id)]);
+    assert_eq!(*farmlands, [u16::from(Block::FARMLAND.id)]);
     for tag in [
         "neoforge:enderman_place_on_blacklist",
         "neoforge:needs_wood_tool",
@@ -27,15 +27,15 @@ fn block_tags_exist() {
 #[test]
 fn item_tags_follow_the_conventional_tags() {
     let bows = get_tag_ids(RegistryKey::Item, "neoforge:skeleton_usable_bows").unwrap();
-    assert_eq!(bows, [Item::BOW.id]);
+    assert_eq!(*bows, [Item::BOW.id]);
     let fuels = get_tag_ids(RegistryKey::Item, "neoforge:enchanting_fuels").unwrap();
-    assert_eq!(fuels, [Item::LAPIS_LAZULI.id]);
+    assert_eq!(*fuels, [Item::LAPIS_LAZULI.id]);
     for tag in [
         "neoforge:piglin_usable_crossbows",
         "neoforge:pillager_usable_crossbows",
     ] {
         assert_eq!(
-            get_tag_ids(RegistryKey::Item, tag).unwrap(),
+            *get_tag_ids(RegistryKey::Item, tag).unwrap(),
             [Item::CROSSBOW.id],
             "{tag}"
         );
@@ -45,8 +45,8 @@ fn item_tags_follow_the_conventional_tags() {
 #[test]
 fn damage_type_tags_resolve_nested_tags() {
     let magic = get_tag_values(RegistryKey::DamageType, "neoforge:is_magic").unwrap();
-    assert!(magic.contains(&"magic"));
-    assert!(magic.contains(&"wither"));
+    assert!(magic.contains("magic"));
+    assert!(magic.contains("wither"));
     for tag in [
         "neoforge:is_poison",
         "neoforge:is_wither",
@@ -75,7 +75,7 @@ fn world_clock_tags_exist() {
 #[test]
 fn biome_tag_poplar_exists() {
     let values = get_tag_values(RegistryKey::WorldgenBiome, "c:primary_wood_type/poplar").unwrap();
-    assert_eq!(values, ["dappled_forest"]);
+    assert_eq!(values.iter().collect::<Vec<_>>(), ["dappled_forest"]);
 }
 
 /// Members that `NeoForge` 26.4.1 generates and 26.3 did not.
@@ -98,7 +98,7 @@ fn members_follow_neoforge_26_4_1() {
     }
     for tag in ["c:is_icy", "c:is_cold/overworld", "c:is_underground"] {
         let biomes = get_tag_values(RegistryKey::WorldgenBiome, tag).unwrap();
-        assert!(biomes.contains(&"ice_caves"), "{tag}");
+        assert!(biomes.contains("ice_caves"), "{tag}");
     }
 }
 
@@ -109,10 +109,10 @@ fn fluid_tags_exist() {
         "neoforge:dismounts_entities",
     ] {
         let fluids = get_tag_ids(RegistryKey::Fluid, tag);
-        assert_eq!(fluids, Some([Fluid::WATER.id].as_slice()), "{tag}");
+        assert_eq!(fluids.as_deref(), Some(&[Fluid::WATER.id][..]), "{tag}");
     }
     let lighter = get_tag_ids(RegistryKey::Fluid, "c:lighter_than_air");
-    assert_eq!(lighter, Some([].as_slice()));
+    assert_eq!(lighter.as_deref(), Some(&[][..]));
 }
 
 /// `NeoForge` appends its usable weapon tags to the vanilla preferred weapon tags, so a data pack
@@ -125,12 +125,15 @@ fn preferred_weapon_tags_reference_the_usable_tags() {
         ("skeleton_preferred_weapons", "skeleton_usable_bows"),
         ("wither_skeleton_disliked_weapons", "skeleton_usable_bows"),
     ] {
-        let (_, _, references) = ITEM_TAG_DEFINITIONS
-            .iter()
-            .find(|(name, _, _)| *name == format!("minecraft:{tag}"))
+        let built_in = get_latest_map(RegistryKey::Item)
+            .get(&format!("minecraft:{tag}"))
             .unwrap();
+        let reference = format!("#neoforge:{reference}");
         assert!(
-            references.contains(&format!("neoforge:{reference}").as_str()),
+            built_in
+                .built_in_entries()
+                .iter()
+                .any(|entry| entry.trim_end_matches('?') == reference),
             "{tag}"
         );
     }

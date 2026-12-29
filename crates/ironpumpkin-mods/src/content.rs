@@ -22,7 +22,7 @@
 //! registrations does not matter, and a mod can list the tag of another mod. The freeze fails with
 //! [`RegistryError::UnknownTag`] for a mod tag that no mod registers. Custom content joins the
 //! generated tags of its display entry, but not its mod tags.
-//! [`DynamicTaggable::has_tag_dynamic`] and [`pumpkin_data::dynamic::tag_ids`] answer for
+//! [`DynamicTaggable::has_tag_dynamic`] and [`pumpkin_data::loaded_tags::ids`] answer for
 //! generated and mod tags. Clients and data packs do not see mod tags.
 //!
 //! Shapes: a block is a full cube unless it declares its shapes per state with

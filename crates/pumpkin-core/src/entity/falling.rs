@@ -192,7 +192,7 @@ impl FallingEntity {
 
     fn on_broken_after_fall(&self, world: &World, block: &Block, pos: BlockPos) {
         let silent = self.entity.is_silent();
-        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_ANVIL) {
             if !silent {
                 world.sync_world_event(WorldEvent::SoundAnvilBroken, pos, 0);
             }
@@ -222,7 +222,7 @@ impl FallingEntity {
     }
 
     fn on_land(&self, world: &World, block: &Block, pos: BlockPos) {
-        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) && !self.entity.is_silent() {
+        if block.has_built_in_tag(&tag::Block::MINECRAFT_ANVIL) && !self.entity.is_silent() {
             world.sync_world_event(WorldEvent::SoundAnvilLand, pos, 0);
         }
     }
@@ -359,8 +359,8 @@ impl EntityBase for FallingEntity {
 
         let state_id = self.block_state_id.load();
         let block = Block::from_state_id(state_id);
-        let is_anvil = block.has_tag(&tag::Block::MINECRAFT_ANVIL);
-        let damage_type = if block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
+        let is_anvil = block.has_built_in_tag(&tag::Block::MINECRAFT_ANVIL);
+        let damage_type = if block.has_built_in_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
             DamageType::FALLING_STALACTITE
         } else if is_anvil {
             DamageType::FALLING_ANVIL

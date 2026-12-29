@@ -2944,7 +2944,7 @@ impl Player {
                 super::dismount_helper::look_at_yaw(position, pos),
                 0.0,
             )
-        } else if block.has_tag(&tag::Block::MINECRAFT_BEDS)
+        } else if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS)
             && world
                 .dimension
                 .bed_rule
@@ -2968,12 +2968,12 @@ impl Player {
         } else if respawn_point.force
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
+                // Vanilla `SignBlock` and `AbstractBannerBlock` override
+                // `isPossibleToRespawnInThis`.
+                let block = state.id.to_block();
                 (!state.is_solid() && !state.is_liquid())
-                    || state
-                        .id
-                        .to_block()
-                        .has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
-                    || state.id.to_block().has_tag(&tag::Block::MINECRAFT_BANNERS)
+                    || block.has_built_in_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+                    || block.has_built_in_tag(&tag::Block::MINECRAFT_BANNERS)
             })
         {
             (
@@ -3254,7 +3254,7 @@ impl Player {
         {
             let bed = Block::from_state_id(bed_state);
             let is_straw_bed = bed == &Block::STRAW_BED;
-            if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+            if is_straw_bed || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
                 if is_straw_bed {
                     StrawBedBlock::destroy_after_use(&world, bed_pos);
                 } else {
@@ -3279,7 +3279,7 @@ impl Player {
     fn check_bed_exists(&self) -> bool {
         self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
             let (bed, state) = self.world().get_block_and_state(&bed_pos);
-            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+            (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                 && BedBlock::get_sleep_height(state).is_some()
         })
     }
@@ -4327,7 +4327,7 @@ impl Player {
                 // of `CanContinueSleepingEvent` can let the player sleep on.
                 let pos = BlockPos::floored_v(self.position());
                 let bed = world.get_block(&pos);
-                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                if (bed == &Block::STRAW_BED || bed.has_built_in_tag(&tag::Block::MINECRAFT_BEDS))
                     && !crate::plugin::living_events::can_continue_sleeping(
                         &self.living_entity,
                         world
@@ -5260,40 +5260,10 @@ impl Player {
         let entity = self.get_entity();
         if let Some(vehicle) = entity.get_vehicle() {
             let entity_type = vehicle.get_entity().entity_type;
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_BOAT)
-                || entity_type.has_tag(&pumpkin_data::tag::EntityType::C_BOATS)
-                || entity_type == &EntityType::OAK_BOAT
-                || entity_type == &EntityType::SPRUCE_BOAT
-                || entity_type == &EntityType::BIRCH_BOAT
-                || entity_type == &EntityType::JUNGLE_BOAT
-                || entity_type == &EntityType::ACACIA_BOAT
-                || entity_type == &EntityType::DARK_OAK_BOAT
-                || entity_type == &EntityType::MANGROVE_BOAT
-                || entity_type == &EntityType::CHERRY_BOAT
-                || entity_type == &EntityType::PALE_OAK_BOAT
-                || entity_type == &EntityType::BAMBOO_RAFT
-                || entity_type == &EntityType::OAK_CHEST_BOAT
-                || entity_type == &EntityType::SPRUCE_CHEST_BOAT
-                || entity_type == &EntityType::BIRCH_CHEST_BOAT
-                || entity_type == &EntityType::JUNGLE_CHEST_BOAT
-                || entity_type == &EntityType::ACACIA_CHEST_BOAT
-                || entity_type == &EntityType::DARK_OAK_CHEST_BOAT
-                || entity_type == &EntityType::MANGROVE_CHEST_BOAT
-                || entity_type == &EntityType::CHERRY_CHEST_BOAT
-                || entity_type == &EntityType::PALE_OAK_CHEST_BOAT
-                || entity_type == &EntityType::BAMBOO_CHEST_RAFT
-            {
+            if entity_type.boat.is_some() {
                 return statistics::CustomStatistic::BoatOneCm;
             }
-            if entity_type.has_tag(&pumpkin_data::tag::EntityType::C_MINECARTS)
-                || entity_type == &EntityType::MINECART
-                || entity_type == &EntityType::CHEST_MINECART
-                || entity_type == &EntityType::FURNACE_MINECART
-                || entity_type == &EntityType::TNT_MINECART
-                || entity_type == &EntityType::HOPPER_MINECART
-                || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                || entity_type == &EntityType::SPAWNER_MINECART
-            {
+            if entity_type.has_built_in_tag(&pumpkin_data::tag::EntityType::C_MINECARTS) {
                 return statistics::CustomStatistic::MinecartOneCm;
             }
             if entity_type == &EntityType::HORSE
@@ -8401,16 +8371,13 @@ impl Player {
 
     pub fn tick_maps(&self, server: &Server) {
         use pumpkin_data::data_component_impl::MapIdImpl;
-        use pumpkin_data::tag::{self, Taggable};
 
         self.tick_inventory_item_components(server);
 
         for hand in Hand::all() {
             let stack = self.inventory().get_stack_in_hand(hand);
 
-            if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
-                && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
-            {
+            if let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>() {
                 let map_id = map_id_comp.id;
                 let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
                     let mut map_data = map_data_arc.try_lock().ok()?;

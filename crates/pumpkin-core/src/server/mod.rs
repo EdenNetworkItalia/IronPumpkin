@@ -9,6 +9,7 @@ use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::entity::player::{CustomScoreboard, advancement::PlayerAdvancement};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::java::JavaClient;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::level_events::TickEventHandlers;
@@ -162,6 +163,11 @@ pub struct Server {
     container_id: AtomicU32,
     pub recipe_manager: Arc<recipe::RecipeManager>,
     pub datapack_manager: Arc<crate::data::datapack::DatapackManager>,
+    /// Held while the registries, tags and recipes of the enabled packs change, are sent out or
+    /// are read for a joining client.
+    datapack_load: std::sync::Mutex<()>,
+    /// The calls of [`Self::reload_datapacks`] that the running reload answers, 0 when none runs.
+    datapack_reloads: AtomicU32,
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
@@ -498,6 +504,8 @@ impl Server {
             container_id: 0.into(),
             recipe_manager: Arc::new(recipe::RecipeManager::new()),
             datapack_manager: Arc::new(crate::data::datapack::DatapackManager::new()),
+            datapack_load: std::sync::Mutex::new(()),
+            datapack_reloads: 0.into(),
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
@@ -1092,18 +1100,54 @@ impl Server {
         enabled_packs: &[String],
         dimension_definitions: Option<&mut std::collections::HashMap<String, serde_json::Value>>,
     ) {
+        let loading = lock_off_worker(&self.datapack_load);
         self.datapack_manager.load_all_hooked_with_dimensions(
             world_path,
             enabled_packs,
             &self.recipe_manager,
             crate::data::datapack::mod_packs::mod_data_packs(),
             std::path::Path::new(crate::data::datapack::mod_packs::MOD_DATA_DIR),
-            |tables| crate::plugin::server_events::load_loot_tables(self, tables),
+            |tables| {
+                // The registries, tags and recipes are loaded, and no event fires under the lock.
+                drop(loading);
+                crate::plugin::server_events::load_loot_tables(self, tables);
+            },
             dimension_definitions,
         );
     }
 
+    /// Loads the packs enabled now and sends them out. One reload runs at a time: a call during
+    /// a reload, also from one of its events, returns at once and the running reload starts again.
+    // TODO: load off this thread into new state and swap it in at once, like vanilla
+    // `MinecraftServer.reloadResources`; meanwhile readers can see a half reloaded state.
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
+        /// Lets the next reload start, also after a panic in this one.
+        struct Requests<'a>(&'a AtomicU32);
+        impl Drop for Requests<'_> {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::Release);
+            }
+        }
+
+        if self.datapack_reloads.fetch_add(1, Ordering::AcqRel) != 0 {
+            return;
+        }
+        let requests = Requests(&self.datapack_reloads);
+        loop {
+            let served = requests.0.load(Ordering::Acquire);
+            self.reload_datapacks_once(server);
+            if requests
+                .0
+                .compare_exchange(served, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                std::mem::forget(requests);
+                return;
+            }
+        }
+    }
+
+    fn reload_datapacks_once(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
         server.load_datapacks(&world_path, &enabled_packs, None);
@@ -1111,13 +1155,13 @@ impl Server {
         crate::plugin::server_events::server_data_loaded(server);
         crate::plugin::server_events::datapack_sync(server, None);
         crate::plugin::data_maps::sync_after_reload(server);
+        self.broadcast_tags();
+        self.sync_recipes();
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
-
-        self.sync_recipes();
     }
 
     /// Adds a plugin recipe and sends the recipes again to the players online.
@@ -1130,12 +1174,68 @@ impl Server {
     /// `PlayerList.reloadResources` does. A recipe keeps its display id, so the recipe book of
     /// an open screen stays valid.
     pub fn sync_recipes(&self) {
-        for player in self.get_all_players() {
+        for player in self.player_list() {
             if let crate::net::ClientPlatform::Java(java_client) = player.client.as_ref() {
                 recipe::send_update_recipes(java_client);
                 if recipe::gets_recipe_book(self, java_client) {
                     recipe::send_recipe_book(java_client);
                 }
+            }
+        }
+    }
+
+    /// The registries and tags a client is configured with, both of the same load: the tags
+    /// name elements by their id in those registries.
+    pub(crate) fn synced_registries_and_tags(
+        &self,
+    ) -> (
+        Vec<pumpkin_data::registry::Registry>,
+        pumpkin_data::loaded_tags::Snapshot,
+    ) {
+        let _loading = lock_off_worker(&self.datapack_load);
+        (
+            self.datapack_manager.get_all_synced_registries(),
+            pumpkin_data::loaded_tags::snapshot(),
+        )
+    }
+
+    /// The data pack recipes a joining Bedrock client gets, with the tags of the same load.
+    pub(crate) fn bedrock_crafting_data(
+        &self,
+    ) -> Vec<pumpkin_protocol::bedrock::client::BedrockRecipe> {
+        let _loading = lock_off_worker(&self.datapack_load);
+        crate::net::bedrock::recipe::crafting_data(&self.recipe_manager)
+    }
+
+    /// Sends the loaded tags to a joining client, never after those of a newer load.
+    pub(crate) fn send_tags(&self, client: &JavaClient) {
+        let _loading = lock_off_worker(&self.datapack_load);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        client.try_send_packet(&pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(
+            &tags,
+        ));
+    }
+
+    /// Sends the loaded tags to every Java player (vanilla `PlayerList.reloadResources`).
+    fn broadcast_tags(&self) {
+        let _loading = lock_off_worker(&self.datapack_load);
+        let tags = pumpkin_data::loaded_tags::snapshot();
+        let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
+        let mut encoded = Vec::new();
+        for player in self.player_list() {
+            if let ClientPlatform::Java(java_client) = player.client.as_ref() {
+                let key = java_client.encoding_key();
+                let known = encoded.iter().find(|(encoded_for, _)| *encoded_for == key);
+                let data = if let Some((_, data)) = known {
+                    bytes::Bytes::clone(data)
+                } else {
+                    let Ok(data) = java_client.serialize_packet(&packet) else {
+                        continue;
+                    };
+                    encoded.push((key, data.clone()));
+                    data
+                };
+                java_client.try_enqueue_packet(data);
             }
         }
     }
@@ -2338,6 +2438,26 @@ fn world_folder(name: &Path) -> PathBuf {
     folder
 }
 
+/// Locks `mutex`. A tokio worker that has to wait hands its other tasks to another thread.
+fn lock_off_worker<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+
+    if let Ok(guard) = mutex.try_lock() {
+        return guard;
+    }
+    let lock = || {
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // The other runtimes have no thread to hand them to, and `block_in_place` panics there.
+    if Handle::try_current().is_ok_and(|h| h.runtime_flavor() == RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(lock)
+    } else {
+        lock()
+    }
+}
+
 #[cfg(test)]
 mod worldgen_tests {
     use super::{Path, world_folder};
@@ -2799,5 +2919,36 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+
+    #[test]
+    fn waiting_for_a_lock_leaves_the_worker_to_other_tasks() -> std::io::Result<()> {
+        use std::sync::{Arc, Mutex, PoisonError, mpsc};
+        use std::time::Duration;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()?;
+        let mutex = Arc::new(Mutex::new(()));
+        // Released before the runtime, which waits for its worker when it is dropped.
+        let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+
+        let (started, waits) = mpsc::channel();
+        let waiting = mutex.clone();
+        let waiter = runtime.spawn(async move {
+            let _ = started.send(());
+            drop(super::lock_off_worker(&waiting));
+        });
+        assert!(waits.recv_timeout(Duration::from_secs(10)).is_ok());
+        let (ran, other) = mpsc::channel();
+        runtime.spawn(async move {
+            let _ = ran.send(());
+        });
+        assert!(other.recv_timeout(Duration::from_secs(10)).is_ok());
+
+        assert!(!waiter.is_finished());
+        drop(held);
+        assert!(runtime.block_on(waiter).is_ok());
+        Ok(())
     }
 }

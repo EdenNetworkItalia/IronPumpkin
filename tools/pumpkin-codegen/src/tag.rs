@@ -143,16 +143,13 @@ fn load_datapack_registry_ids(dir: &std::path::Path) -> BTreeMap<String, u16> {
     id_map
 }
 
-/// The tags of the data pack at `data_dir` by category: each tag with its `#` references resolved
-/// to members, and each tag as the pack writes it, with the references left in.
-#[expect(clippy::type_complexity, reason = "two maps of the same shape")]
+/// Each category's tags: their members, resolved, and the entries their files list.
+type CategoryTags = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
 fn load_datapack_tags(
     data_dir: &std::path::Path,
     additions_dir: &std::path::Path,
-) -> (
-    BTreeMap<String, BTreeMap<String, Vec<String>>>,
-    BTreeMap<String, BTreeMap<String, Vec<String>>>,
-) {
+) -> (CategoryTags, CategoryTags) {
     let mut raw_categories: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
 
     fn walk_namespace_tags(
@@ -213,12 +210,22 @@ fn load_datapack_tags(
                             values: Vec<serde_json::Value>,
                         }
                         if let Ok(tag_file) = serde_json::from_str::<TagFile>(&content) {
+                            // Entries in vanilla's `TagEntry.toString` form: `#` for a tag,
+                            // `?` after an optional one.
                             let mut values = Vec::new();
                             for val in tag_file.values {
                                 if let Some(s) = val.as_str() {
                                     values.push(s.to_string());
                                 } else if let Some(id) = val.get("id").and_then(|i| i.as_str()) {
-                                    values.push(id.to_string());
+                                    let required = val
+                                        .get("required")
+                                        .and_then(serde_json::Value::as_bool)
+                                        .unwrap_or(true);
+                                    values.push(if required {
+                                        id.to_string()
+                                    } else {
+                                        format!("{id}?")
+                                    });
                                 }
                             }
                             raw.entry(category).or_default().insert(tag_name, values);
@@ -273,6 +280,7 @@ fn load_datapack_tags(
             let mut result = Vec::new();
             if let Some(raw_values) = tag_map.get(tag_name) {
                 for v in raw_values {
+                    let v = v.strip_suffix('?').unwrap_or(v);
                     if let Some(sub_tag) = v.strip_prefix('#') {
                         let full_sub = if sub_tag.contains(':') {
                             sub_tag.to_string()
@@ -308,31 +316,30 @@ fn load_datapack_tags(
     (resolved_categories, raw_categories)
 }
 
-/// The tags of a registry as the pack writes them: the direct ids and the `#` references of each
-/// tag. The runtime rebuilds the tags that a world data pack changes from these.
-fn raw_tag_definitions(
-    raw: Option<&BTreeMap<String, Vec<String>>>,
-    id_map: &BTreeMap<String, u16>,
-) -> Vec<TokenStream> {
-    let Some(raw) = raw else {
-        return Vec::new();
+/// A tag file's entries with full ids, when they are more than its members: some name a tag
+/// or are optional. Otherwise the members are the entries.
+fn tag_file_entries(raw: &[String]) -> Option<Vec<String>> {
+    if !raw.iter().any(|e| e.starts_with('#') || e.ends_with('?')) {
+        return None;
+    }
+    let full = |id: &str| {
+        if id.contains(':') {
+            id.to_string()
+        } else {
+            format!("minecraft:{id}")
+        }
     };
-    raw.iter()
-        .map(|(name, values)| {
-            let ids = values
-                .iter()
-                .filter(|v| !v.starts_with('#'))
-                .filter_map(|v| id_map.get(v).copied());
-            let references = values.iter().filter_map(|v| v.strip_prefix('#')).map(|v| {
-                if v.contains(':') {
-                    v.to_string()
-                } else {
-                    format!("minecraft:{v}")
+    Some(
+        raw.iter()
+            .map(|e| {
+                let (body, optional) = e.strip_suffix('?').map_or((e.as_str(), ""), |b| (b, "?"));
+                match body.strip_prefix('#') {
+                    Some(tag) => format!("#{}{optional}", full(tag)),
+                    None => format!("{}{optional}", full(body)),
                 }
-            });
-            quote! { (#name, &[#(#ids),*] as &[u16], &[#(#references),*] as &[&str]) }
-        })
-        .collect()
+            })
+            .collect(),
+    )
 }
 
 /// Generates the `TokenStream` for the `Tag` type, `RegistryKey` enum, tag
@@ -408,8 +415,6 @@ pub(crate) fn build() -> TokenStream {
         poi_id_map.insert(format!("minecraft:{name}"), u16::from(definition.id()));
     }
 
-    let mut item_tag_definitions = Vec::new();
-    let mut block_tag_definitions = Vec::new();
     let mut datapack_id_maps: BTreeMap<String, BTreeMap<String, u16>> = BTreeMap::new();
     let mut all_registry_keys = HashSet::new();
 
@@ -417,6 +422,8 @@ pub(crate) fn build() -> TokenStream {
     let mut latest_match_arms = Vec::new();
     let mut all_version_code = Vec::new();
     let mut version_fn_match_arms = Vec::new();
+    // Each built-in tag's place, over every registry: what the loaded tags are kept by.
+    let mut tag_index: u16 = 0;
 
     for (ver_folder, ver_ident_str) in versions {
         let datapack_data_dir = std::path::Path::new("../../assets/datapack/data");
@@ -425,10 +432,6 @@ pub(crate) fn build() -> TokenStream {
         let neoforge_data_dir = std::path::Path::new("../../assets/neoforge/data");
         let (tags, raw_tags) = load_datapack_tags(datapack_data_dir, neoforge_data_dir);
         let is_latest = ver_folder == "26_4";
-        if is_latest {
-            item_tag_definitions = raw_tag_definitions(raw_tags.get("item"), &item_id_map);
-            block_tag_definitions = raw_tag_definitions(raw_tags.get("block"), &block_id_map);
-        }
 
         let mut ver_cat_match_arms = Vec::new();
         let fn_name = format_ident!("get_tags_{}", ver_ident_str);
@@ -457,6 +460,11 @@ pub(crate) fn build() -> TokenStream {
             }
 
             for (tag_name, values) in tag_map {
+                let entries = tag_file_entries(&raw_tags[&key][&tag_name]);
+                let entries = match entries {
+                    Some(entries) => quote! { Some(&[#(#entries),*]) },
+                    None => quote! { None },
+                };
                 let ids: Vec<u16> = values
                     .iter()
                     .filter_map(|v| match key.as_str() {
@@ -477,12 +485,16 @@ pub(crate) fn build() -> TokenStream {
                 );
 
                 if is_latest {
+                    let index = tag_index;
+                    tag_index += 1;
                     tag_entries.push(quote! {
-                        pub const #tag_const_name: Tag = (&[#(#values),*], &[#(#ids),*]);
+                        pub const #tag_const_name: Tag = Tag::new(#tag_name, &[#(#values),*], &[#(#ids),*], #entries, #index);
                     });
                     tag_map_entries.push(quote! { #tag_name => &#key_pascal::#tag_const_name });
                 } else {
-                    tag_map_entries.push(quote! { #tag_name => &(&[#(#values),*], &[#(#ids),*]) });
+                    tag_map_entries.push(quote! {
+                        #tag_name => &Tag::new(#tag_name, &[#(#values),*], &[#(#ids),*], #entries, u16::MAX)
+                    });
                 }
             }
 
@@ -545,25 +557,18 @@ pub(crate) fn build() -> TokenStream {
     quote! {
         use pumpkin_util::version::JavaMinecraftVersion;
 
-        pub type Tag = (&'static [&'static str], &'static [u16]);
+        pub use crate::loaded_tags::Tag;
+
+        /// How many tags are built in; [`Tag`] indices are below it.
+        pub const BUILT_IN_TAG_COUNT: usize = #tag_index as usize;
 
         #registry_key_enum
-
-        /// The generated item tags as the data pack writes them: the tag name, its direct item
-        /// ids and the names of the tags that it references with `#`, sorted by name.
-        pub static ITEM_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
-            #(#item_tag_definitions),*
-        ];
-
-        /// The generated block tags, as `ITEM_TAG_DEFINITIONS`.
-        pub static BLOCK_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
-            #(#block_tag_definitions),*
-        ];
 
         #(#latest_tag_modules)*
 
         #(#all_version_code)*
 
+        /// The built-in tags of `key`, as generated.
         #[must_use]
         pub const fn get_latest_map(key: RegistryKey) -> &'static phf::Map<&'static str, &'static Tag> {
             match key {
@@ -571,76 +576,47 @@ pub(crate) fn build() -> TokenStream {
             }
         }
 
+        /// The members' names of `tag` as loaded.
         #[must_use]
-        pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<&'static [&'static str]> {
-            get_latest_map(tag_category).get(tag).map(|t| t.0)
+        pub fn get_tag_values(tag_category: RegistryKey, tag: &str) -> Option<crate::loaded_tags::Names> {
+            crate::loaded_tags::values(tag_category, tag)
         }
 
+        /// The members of `tag` as loaded.
         #[must_use]
-        pub fn get_tag_ids(tag_category: RegistryKey, tag: &str) -> Option<&'static [u16]> {
-            get_latest_map(tag_category).get(tag).map(|t| t.1)
+        pub fn get_tag_ids(tag_category: RegistryKey, tag: &str) -> Option<crate::loaded_tags::Ids> {
+            crate::loaded_tags::ids(tag_category, tag)
         }
-
-        #[must_use]
-        pub const fn get_registry_key_tags(version: JavaMinecraftVersion, tag_category: RegistryKey) -> Option<&'static phf::Map<&'static str, &'static Tag>> {
-            if !tag_category.is_valid_for_version(version) {
-                return None;
-            }
-            Some(get_latest_map(tag_category))
-        }
-
 
         pub trait Taggable {
             fn tag_key() -> RegistryKey;
             fn registry_key(&self) -> &str;
             fn registry_id(&self) -> u16;
 
+            /// Whether it is in `tag` as loaded; none when there is no such tag.
             #[must_use]
             fn is_tagged_with(&self, tag: &str) -> Option<bool> {
-                let tag = tag.strip_prefix('#').unwrap_or(tag);
-                let items = get_tag_ids(Self::tag_key(), tag).or_else(|| {
-                    if !tag.contains(':') {
-                        let mut full = String::with_capacity(10 + tag.len());
-                        full.push_str("minecraft:");
-                        full.push_str(tag);
-                        get_tag_ids(Self::tag_key(), &full)
-                    } else if let Some(stripped) = tag.strip_prefix("minecraft:") {
-                        get_tag_ids(Self::tag_key(), stripped)
-                    } else {
-                        None
-                    }
-                })?;
-                let id = self.registry_id();
-                Some(
-                    items.contains(&id)
-                        || crate::dynamic_types::tag_source(Self::tag_key(), id)
-                            .is_some_and(|source| items.contains(&source)),
-                )
+                crate::loaded_tags::contains(Self::tag_key(), tag, self.registry_id())
             }
 
             #[must_use]
             fn has_tag(&self, tag: &'static Tag) -> bool {
+                tag.contains(self.registry_id())
+            }
+
+            /// Whether it is in `tag` without data packs, for what vanilla decides by class. A
+            /// custom entry has the class of its block type or display entry.
+            #[must_use]
+            fn has_built_in_tag(&self, tag: &'static Tag) -> bool {
                 let id = self.registry_id();
-                tag.1.contains(&id)
+                tag.built_in_ids().contains(&id)
                     || crate::dynamic_types::tag_source(Self::tag_key(), id)
-                        .is_some_and(|source| tag.1.contains(&source))
+                        .is_some_and(|source| tag.built_in_ids().contains(&source))
             }
 
             #[must_use]
-            fn get_tag_values(tag: &str) -> Option<&'static [&'static str]> {
-                let tag = tag.strip_prefix('#').unwrap_or(tag);
-                get_tag_values(Self::tag_key(), tag).or_else(|| {
-                    if !tag.contains(':') {
-                        let mut full = String::with_capacity(10 + tag.len());
-                        full.push_str("minecraft:");
-                        full.push_str(tag);
-                        get_tag_values(Self::tag_key(), &full)
-                    } else if let Some(stripped) = tag.strip_prefix("minecraft:") {
-                        get_tag_values(Self::tag_key(), stripped)
-                    } else {
-                        None
-                    }
-                })
+            fn get_tag_values(tag: &str) -> Option<crate::loaded_tags::Names> {
+                get_tag_values(Self::tag_key(), tag)
             }
         }
     }

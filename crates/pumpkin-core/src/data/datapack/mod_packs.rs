@@ -259,6 +259,7 @@ mod tests {
     use crate::{
         data::datapack::DatapackManager, server::recipe::RecipeManager, world::loot::LootTableRef,
     };
+    use pumpkin_data::{item::Item, loaded_tags, tag::RegistryKey};
 
     const LOOT_TABLE: &[u8] = br#"{"type":"minecraft:block","pools":[]}"#;
 
@@ -388,8 +389,8 @@ mod tests {
 
         assert_eq!(pools(&manager, "gems:blocks/ruby"), Some(1));
         assert_eq!(
-            manager.get_tag_values("item", "gems:gems"),
-            Some(vec!["minecraft:diamond".to_owned()])
+            loaded_tags::ids(RegistryKey::Item, "gems:gems").as_deref(),
+            Some(&[Item::DIAMOND.id][..])
         );
         assert!(
             manager
@@ -428,16 +429,13 @@ mod tests {
     #[test]
     fn a_world_data_pack_that_does_not_replace_a_tag_adds_to_the_mod_tag() {
         let files: PackFiles = &[("data/gems/tags/item/gems.json", TAG)];
-        let manager = load(
+        load(
             &[pack("gems", files)],
             &[("data/gems/tags/item/gems.json", WORLD_TAG)],
         );
         assert_eq!(
-            manager.get_tag_values("item", "gems:gems"),
-            Some(vec![
-                "minecraft:diamond".to_owned(),
-                "minecraft:emerald".to_owned()
-            ])
+            loaded_tags::ids(RegistryKey::Item, "gems:gems").as_deref(),
+            Some(&[Item::DIAMOND.id, Item::EMERALD.id][..])
         );
     }
 
@@ -510,6 +508,7 @@ mod tests {
 mod override_tests {
     use super::*;
     use crate::{data::datapack::DatapackManager, server::recipe::RecipeManager};
+    use pumpkin_data::{item::Item, loaded_tags, tag::RegistryKey};
 
     fn load(
         mod_files: PackFiles,
@@ -562,18 +561,25 @@ mod override_tests {
         assert_eq!(same_id, 1, "both recipes are registered");
     }
 
-    /// Vanilla: function tags follow the tag rules, so `replace: true` drops earlier entries.
+    /// Vanilla: function tags follow the tag rules, so `replace: true` drops earlier entries. The
+    /// functions exist, because a tag with a missing function does not load.
     #[test]
     fn r_a_world_function_tag_with_replace_drops_the_mod_entries() {
         let (manager, _) = load(
-            &[(
-                "data/minecraft/tags/function/load.json",
-                br#"{"values":["gems:init"]}"#,
-            )],
-            &[(
-                "data/minecraft/tags/function/load.json",
-                br#"{"replace":true,"values":["world:init"]}"#,
-            )],
+            &[
+                (
+                    "data/minecraft/tags/function/load.json",
+                    br#"{"values":["gems:init"]}"#,
+                ),
+                ("data/gems/function/init.mcfunction", b"say mod\n"),
+            ],
+            &[
+                (
+                    "data/minecraft/tags/function/load.json",
+                    br#"{"replace":true,"values":["world:init"]}"#,
+                ),
+                ("data/world/function/init.mcfunction", b"say world\n"),
+            ],
         );
         let tags = manager.function_tags.read().unwrap();
         assert_eq!(
@@ -623,7 +629,7 @@ mod override_tests {
 
     #[test]
     fn r_a_world_tag_with_replace_drops_the_mod_values() {
-        let (manager, _) = load(
+        load(
             &[(
                 "data/gems/tags/item/gems.json",
                 br#"{"values":["minecraft:diamond"]}"#,
@@ -634,8 +640,8 @@ mod override_tests {
             )],
         );
         assert_eq!(
-            manager.get_tag_values("item", "gems:gems"),
-            Some(vec!["minecraft:emerald".to_owned()])
+            loaded_tags::ids(RegistryKey::Item, "gems:gems").as_deref(),
+            Some(&[Item::EMERALD.id][..])
         );
     }
 

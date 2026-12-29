@@ -17,10 +17,11 @@ use ironpumpkin_mods::{
     entity::{Entity, EntityBase, custom},
     mods,
     pumpkin_data::{
-        Block,
+        Block, BlockId,
         dynamic::{self, ContentTables},
         entity::EntityType,
         item::Item,
+        loaded_tags,
         tag::RegistryKey,
     },
     register_mod,
@@ -111,7 +112,7 @@ fn a_mod_registers_a_block_and_an_item_that_the_registry_holds() {
     assert_eq!(tables.items().len(), 3);
 
     let lamp = Block::from_name("sample-mod:copper_lamp").unwrap();
-    assert!(lamp.id.as_u16() >= Block::FIRST_CUSTOM_ID);
+    assert!(lamp.id.as_u16() >= BlockId::COUNT);
     assert_eq!(lamp.states.len(), 6);
     let defaults = lamp.string_properties(lamp.default_state.id).unwrap();
     assert_eq!(defaults, vec![("level", "2"), ("lit", "false")]);
@@ -143,13 +144,10 @@ fn a_mod_tag_holds_vanilla_and_custom_members() {
 
     let wand = Item::from_registry_key("sample-mod:wand").unwrap();
     assert_eq!(
-        dynamic::tag_ids(RegistryKey::Item, "sample-mod:tools"),
-        Some((&[Item::STICK.id][..], &[wand.id][..]))
+        loaded_tags::ids(RegistryKey::Item, "sample-mod:tools").as_deref(),
+        Some(&[Item::STICK.id, wand.id][..])
     );
-    assert_eq!(
-        dynamic::tag_ids(RegistryKey::Block, "sample-mod:tools"),
-        None
-    );
+    assert!(!loaded_tags::exists(RegistryKey::Block, "sample-mod:tools"));
 }
 
 #[test]

@@ -1,8 +1,6 @@
 //! The registries that can carry data maps, and their entries and tags on a server.
 
-use std::collections::BTreeSet;
-
-use pumpkin_core::server::Server;
+use pumpkin_core::{data::datapack::DatapackManager, server::Server};
 use pumpkin_data::{
     block_transformer::get_block_transformer,
     dynamic::ContentKind,
@@ -136,35 +134,23 @@ pub(super) fn folder_location(registry: &Identifier) -> String {
     }
 }
 
-/// The values of a built-in tag: those of the server and those that mods add.
-fn builtin_tag_values(registry: &Identifier, name: &str) -> Vec<String> {
-    match static_registry(registry) {
-        Some(Static::Content(kind)) => crate::registry::tag_entries(kind, name)
-            .map(|entries| entries.iter().map(ToString::to_string).collect())
-            .unwrap_or_default(),
-        _ => {
-            if registry.is_vanilla()
-                && let Some(key) = RegistryKey::from_string(registry.path())
-                && let Some(entries) = get_tag_values(key, name)
-            {
-                entries.iter().map(|entry| (*entry).to_owned()).collect()
-            } else {
-                Vec::new()
-            }
-        }
-    }
-}
-
-/// The values of a tag: the built-in values, then those of the data packs. A pack that
-/// replaced the tag hides the built-in values, as `TagLoader` drops the earlier entries.
-pub(super) fn merge_tag_values(
-    builtin: impl FnOnce() -> Vec<String>,
-    packs: Option<Vec<String>>,
-    replaced: bool,
+/// The entry names of a tag as the data packs and the mods leave it.
+pub(super) fn tag_values(
+    manager: &DatapackManager,
+    registry: &Identifier,
+    name: &str,
 ) -> Vec<String> {
-    let mut values = if replaced { Vec::new() } else { builtin() };
-    values.extend(packs.unwrap_or_default());
-    values
+    let loaded = || {
+        let key = registry
+            .is_vanilla()
+            .then(|| RegistryKey::from_string(registry.path()))?;
+        let values = get_tag_values(key?, name)?;
+        Some(values.iter().map(ToOwned::to_owned).collect())
+    };
+    manager
+        .named_tag(&folder_location(registry), name)
+        .or_else(loaded)
+        .unwrap_or_default()
 }
 
 /// The entries and tags of the registries, as the loader resolves the targets of a file.
@@ -181,44 +167,6 @@ pub(super) trait Lookup {
 /// tags of the enabled data packs.
 pub(super) struct ServerLookup<'a> {
     pub(super) server: &'a Server,
-}
-
-impl ServerLookup<'_> {
-    /// The raw values of one tag: entry names and `#tag` references.
-    fn tag_values(&self, registry: &Identifier, tag: &Identifier) -> Vec<String> {
-        let name = tag.to_string();
-        let folder = folder_location(registry);
-        let manager = &self.server.datapack_manager;
-        merge_tag_values(
-            || builtin_tag_values(registry, &name),
-            manager.get_tag_entries(&folder, &name),
-            manager.tag_replaces_builtin(&folder, &name),
-        )
-    }
-
-    fn collect_tag(
-        &self,
-        registry: &Identifier,
-        tag: &Identifier,
-        visited: &mut BTreeSet<Identifier>,
-        out: &mut Vec<Identifier>,
-    ) {
-        if !visited.insert(tag.clone()) {
-            return;
-        }
-        for value in self.tag_values(registry, tag) {
-            if let Some(nested) = value.strip_prefix('#') {
-                if let Ok(nested) = Identifier::parse(nested) {
-                    self.collect_tag(registry, &nested, visited, out);
-                }
-            } else if let Ok(entry) = Identifier::parse(&value)
-                && !out.contains(&entry)
-                && self.contains(registry, &entry)
-            {
-                out.push(entry);
-            }
-        }
-    }
 }
 
 impl Lookup for ServerLookup<'_> {
@@ -251,8 +199,10 @@ impl Lookup for ServerLookup<'_> {
     }
 
     fn tag(&self, registry: &Identifier, tag: &Identifier) -> Vec<Identifier> {
-        let mut out = Vec::new();
-        self.collect_tag(registry, tag, &mut BTreeSet::new(), &mut out);
-        out
+        tag_values(&self.server.datapack_manager, registry, &tag.to_string())
+            .iter()
+            .filter_map(|value| Identifier::parse(value).ok())
+            .filter(|entry| self.contains(registry, entry))
+            .collect()
     }
 }

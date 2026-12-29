@@ -275,6 +275,8 @@ impl<'a> Moves<'a> {
         else {
             return false;
         };
+        // TODO: map Bedrock's short pattern codes (`bo`) to pattern names, and reject patterns
+        // that are not in `selectable_patterns`.
         loom.select_pattern(pattern);
         self.take_result(screen_handler, 3)
     }

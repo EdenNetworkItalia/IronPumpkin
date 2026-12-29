@@ -31,7 +31,7 @@ impl GlobalStructureCache {
             .get_or_init(DashMap::new)
             .insert(key, start);
         if let Some(saved) = self.saved_height(start.structure, start.chunk_pos)
-            && let Some(computed) = self.structure_starts.0.get()
+            && let Some(computed) = self.structure_starts.starts.get()
         {
             computed.remove_if(&key, |_, cached| {
                 cached.get().is_some_and(|position| {
@@ -88,7 +88,7 @@ impl GlobalStructureCache {
         }
         let computed = self
             .structure_starts
-            .0
+            .starts
             .get()?
             .get(&key)?
             .value()

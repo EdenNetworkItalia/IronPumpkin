@@ -16,6 +16,7 @@ use pumpkin_data::dynamic::{self, ContentIds, ItemDefinition};
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::loaded_tags;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::RegistryKey;
 use pumpkin_nbt::compound::NbtCompound;
@@ -134,7 +135,8 @@ fn recipe_book_tag_sends_each_network_id_once() {
     let ruby = ruby();
     let coin = Item::from_registry_key("test:gold_coin").unwrap();
     let tag = "minecraft:piglin_loved";
-    let (generated, custom) = dynamic::tag_ids(RegistryKey::Item, tag).unwrap();
+    let members = loaded_tags::ids(RegistryKey::Item, tag).unwrap();
+    let (generated, custom) = members.split_at(members.partition_point(|&id| id < Item::COUNT));
     // The coin joins through its display item, the ruby through its explicit tag.
     assert!(generated.contains(&Item::GOLD_INGOT.id));
     assert!(!generated.contains(&Item::DIAMOND.id));

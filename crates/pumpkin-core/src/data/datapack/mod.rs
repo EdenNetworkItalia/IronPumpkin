@@ -11,7 +11,6 @@ mod load_error;
 pub mod loot_modifier_loader;
 pub mod loot_table_loader;
 pub mod mod_packs;
-mod pack_tags;
 pub mod predicate_loader;
 pub mod recipe_loader;
 pub mod slot_source_loader;
@@ -99,6 +98,7 @@ pub struct DatapackManager {
     loaded_packs: RwLock<Vec<LoadedDatapack>>,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
+    named_tags: RwLock<tag_loader::NamedTags>,
     test_instances: RwLock<TestInstanceRegistry>,
     context_int_providers: RwLock<ContextProviderRegistry>,
     context_float_providers: RwLock<ContextProviderRegistry>,
@@ -112,7 +112,6 @@ pub struct DatapackManager {
     predicates: RwLock<HashMap<String, serde_json::Value>>,
     item_modifiers: RwLock<HashMap<String, serde_json::Value>>,
     slot_sources: RwLock<HashMap<String, serde_json::Value>>,
-    tags: RwLock<HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>>,
 }
 
 fn share_function_bodies(
@@ -235,6 +234,7 @@ impl DatapackManager {
             loaded_packs: RwLock::new(Vec::new()),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
+            named_tags: RwLock::new(HashMap::new()),
             test_instances: RwLock::new(HashMap::new()),
             context_int_providers: RwLock::new(HashMap::new()),
             context_float_providers: RwLock::new(HashMap::new()),
@@ -252,7 +252,6 @@ impl DatapackManager {
             predicates: RwLock::new(HashMap::new()),
             item_modifiers: RwLock::new(HashMap::new()),
             slot_sources: RwLock::new(HashMap::new()),
-            tags: RwLock::new(HashMap::new()),
         }
     }
 
@@ -337,7 +336,6 @@ impl DatapackManager {
         if function_count > 0 {
             info!("Loaded {function_count} function(s)");
         }
-        let mut all_function_tags: HashMap<String, Vec<String>> = HashMap::new();
         let mut all_test_instances: TestInstanceRegistry = HashMap::new();
         let mut all_context_int_providers: ContextProviderRegistry = HashMap::new();
         let mut all_context_float_providers: ContextProviderRegistry = HashMap::new();
@@ -379,13 +377,11 @@ impl DatapackManager {
         let mut all_predicates: HashMap<String, serde_json::Value> = HashMap::new();
         let mut all_item_modifiers: HashMap<String, serde_json::Value> = HashMap::new();
         let mut all_slot_sources: HashMap<String, serde_json::Value> = HashMap::new();
-        let mut all_tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>> =
-            HashMap::new();
+        let mut pack_tags = tag_loader::PackTags::default();
 
         let mut acc = PackContentAccumulators {
             recipes: &mut all_recipes,
             functions: &mut all_functions,
-            function_tags: &mut all_function_tags,
             test_instances: &mut all_test_instances,
             damage_types: &mut all_damage_type_defs,
             context_int_providers: &mut all_context_int_providers,
@@ -399,7 +395,7 @@ impl DatapackManager {
             predicates: &mut all_predicates,
             item_modifiers: &mut all_item_modifiers,
             slot_sources: &mut all_slot_sources,
-            tags: &mut all_tags,
+            tags: &mut pack_tags,
         };
 
         mod_packs::load_mod_packs(
@@ -418,20 +414,11 @@ impl DatapackManager {
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        // Vanilla loads the tags before the recipes, so a recipe can use a tag of the pack.
-        pumpkin_data::dynamic::set_data_pack_tags(
-            pumpkin_data::tag::RegistryKey::Item,
-            pack_tags::data_pack_item_tags(&all_tags),
-        );
-        pumpkin_data::dynamic::set_data_pack_tags(
-            pumpkin_data::tag::RegistryKey::Block,
-            pack_tags::data_pack_block_tags(&all_tags),
-        );
-        recipe_manager.set_recipes(all_recipes);
         *self
             .loaded_packs
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded_packs_vec;
+        let all_function_tags = pack_tags.resolve_functions(|id| all_functions.contains_key(id));
         let all_functions = share_function_bodies(all_functions);
         *self
             .functions
@@ -441,6 +428,10 @@ impl DatapackManager {
             .function_tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
+        *self
+            .named_tags
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = pack_tags.resolve_by_name();
         *self
             .test_instances
             .write()
@@ -486,6 +477,10 @@ impl DatapackManager {
         ) {
             tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
         }
+        pumpkin_data::loaded_tags::load(pack_tags.resolve(&self.dynamic_registry_manager));
+        // Vanilla loads the tags before the recipes, so a recipe can use a tag of the pack.
+        recipe_manager.set_recipes(all_recipes);
+
         loot_tables(&mut all_loot_tables);
         *self
             .loot_tables
@@ -518,10 +513,6 @@ impl DatapackManager {
             .slot_sources
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_slot_sources;
-        *self
-            .tags
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_tags;
     }
 
     #[must_use]
@@ -605,38 +596,6 @@ impl DatapackManager {
         let mut names: Vec<_> = guard.keys().cloned().collect();
         names.sort_unstable();
         names
-    }
-
-    #[must_use]
-    pub fn get_tag_values(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cat_map = guard.get(category)?;
-        let full_id = if tag_id.contains(':') {
-            tag_id.to_string()
-        } else {
-            format!("minecraft:{tag_id}")
-        };
-        cat_map
-            .get(&full_id)
-            .or_else(|| cat_map.get(tag_id))
-            .map(|e| e.values.clone())
-    }
-
-    #[must_use]
-    pub fn get_tags_for_category(&self, category: &str) -> HashMap<String, Vec<String>> {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(category).map_or_else(HashMap::new, |cat_map| {
-            cat_map
-                .iter()
-                .map(|(k, v)| (k.clone(), v.values.clone()))
-                .collect()
-        })
     }
 
     pub fn get_advancement(
@@ -1052,71 +1011,17 @@ impl DatapackManager {
         registries
     }
 
+    /// The entries of a tag of a registry that [`pumpkin_data::loaded_tags`] does not hold as
+    /// loaded, because the server knows no ids for it: full names, which are not checked. `None`
+    /// when no pack has tags of the registry, no entries when it does not have the tag.
     #[must_use]
-    pub fn is_in_tag(&self, category: &str, tag_id: &str, entry_id: &str) -> bool {
+    pub fn named_tag(&self, registry: &str, tag: &str) -> Option<Vec<String>> {
         let guard = self
-            .tags
+            .named_tags
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        if let Some(cat_tags) = guard.get(category) {
-            let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-            let full_tag = if tag_id.contains(':') {
-                tag_id.to_string()
-            } else {
-                format!("minecraft:{tag_id}")
-            };
-            if let Some(tag_entry) = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id)) {
-                let full_entry = if entry_id.contains(':') {
-                    entry_id.to_string()
-                } else {
-                    format!("minecraft:{entry_id}")
-                };
-                return tag_entry
-                    .values
-                    .iter()
-                    .any(|v| v == &full_entry || v == entry_id);
-            }
-        }
-        false
-    }
-
-    #[must_use]
-    pub fn get_tag_entries(&self, category: &str, tag_id: &str) -> Option<Vec<String>> {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        let cat_tags = guard.get(category)?;
-        let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-        let full_tag = if tag_id.contains(':') {
-            tag_id.to_string()
-        } else {
-            format!("minecraft:{tag_id}")
-        };
-        let tag_entry = cat_tags.get(&full_tag).or_else(|| cat_tags.get(tag_id))?;
-        Some(tag_entry.values.clone())
-    }
-
-    /// Whether a data pack replaced the tag, so its built-in values no longer apply.
-    #[must_use]
-    pub fn tag_replaces_builtin(&self, category: &str, tag_id: &str) -> bool {
-        let guard = self
-            .tags
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let category = category.strip_prefix("minecraft:").unwrap_or(category);
-        let tag_id = tag_id.strip_prefix('#').unwrap_or(tag_id);
-        let full_tag = if tag_id.contains(':') {
-            tag_id.to_string()
-        } else {
-            format!("minecraft:{tag_id}")
-        };
-        guard
-            .get(category)
-            .and_then(|tags| tags.get(&full_tag))
-            .is_some_and(|entry| entry.replace)
+        let tags = guard.get(registry)?;
+        Some(tags.get(tag).cloned().unwrap_or_default())
     }
 
     #[must_use]
@@ -2031,7 +1936,6 @@ fn register_command_damage_types(registry: &DamageTypeRegistry) {
 struct PackContentAccumulators<'a> {
     recipes: &'a mut Vec<DynamicRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
-    function_tags: &'a mut HashMap<String, Vec<String>>,
     test_instances: &'a mut TestInstanceRegistry,
     damage_types: &'a mut HashMap<String, DamageTypeDefinition>,
     context_int_providers: &'a mut ContextProviderRegistry,
@@ -2045,7 +1949,7 @@ struct PackContentAccumulators<'a> {
     predicates: &'a mut HashMap<String, serde_json::Value>,
     item_modifiers: &'a mut HashMap<String, serde_json::Value>,
     slot_sources: &'a mut HashMap<String, serde_json::Value>,
-    tags: &'a mut HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>,
+    tags: &'a mut tag_loader::PackTags,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -2128,6 +2032,8 @@ fn world_pack_dirs(datapacks_dir: &Path) -> Vec<(String, PathBuf)> {
 /// overrides an earlier one like in vanilla `MultiPackResourceManager`.
 // TODO: recipes don't follow that yet: every pack's recipes are appended and lookups take the
 // first match, so an earlier pack wins a duplicate recipe id.
+// TODO: read and parse the packs in parallel and merge them in pack order; #4694 parallelizes
+// startup and data pack loading.
 fn load_enabled_packs(
     datapacks_dir: &Path,
     enabled_packs: &[String],
@@ -2245,12 +2151,7 @@ fn load_pack_contents(
             // Load tags
             let tags_dir = ns_path.join("tags");
             if tags_dir.is_dir() {
-                function_loader::load_function_tags_from_dir(
-                    &namespace,
-                    &tags_dir,
-                    acc.function_tags,
-                );
-                counts.tags += tag_loader::load_tags_from_dir(&namespace, &tags_dir, acc.tags);
+                counts.tags += acc.tags.load_dir(&namespace, &tags_dir, pack_id);
             }
             // Load game test instances
             let test_instance_dir = ns_path.join("test_instance");
@@ -3591,7 +3492,6 @@ mod tests {
 
         let mut recipes = Vec::new();
         let mut functions = std::collections::HashMap::new();
-        let mut function_tags = std::collections::HashMap::new();
         let mut test_instances = std::collections::HashMap::new();
         let mut damage_types = std::collections::HashMap::new();
         let mut context_int_providers = std::collections::HashMap::new();
@@ -3605,11 +3505,10 @@ mod tests {
         let mut predicates = std::collections::HashMap::new();
         let mut item_modifiers = std::collections::HashMap::new();
         let mut slot_sources = std::collections::HashMap::new();
-        let mut tags = std::collections::HashMap::new();
+        let mut tags = super::tag_loader::PackTags::default();
         let mut acc = super::PackContentAccumulators {
             recipes: &mut recipes,
             functions: &mut functions,
-            function_tags: &mut function_tags,
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
             context_int_providers: &mut context_int_providers,
@@ -3687,7 +3586,6 @@ mod tests {
 
         let mut recipes = Vec::new();
         let mut functions = std::collections::HashMap::new();
-        let mut function_tags = std::collections::HashMap::new();
         let mut test_instances = std::collections::HashMap::new();
         let mut damage_types = std::collections::HashMap::new();
         let mut context_int_providers = std::collections::HashMap::new();
@@ -3700,12 +3598,11 @@ mod tests {
         let mut predicates = std::collections::HashMap::new();
         let mut item_modifiers = std::collections::HashMap::new();
         let mut slot_sources = std::collections::HashMap::new();
-        let mut tags = std::collections::HashMap::new();
+        let mut tags = super::tag_loader::PackTags::default();
 
         let mut acc = super::PackContentAccumulators {
             recipes: &mut recipes,
             functions: &mut functions,
-            function_tags: &mut function_tags,
             test_instances: &mut test_instances,
             damage_types: &mut damage_types,
             context_int_providers: &mut context_int_providers,
@@ -3774,7 +3671,6 @@ mod tests {
         {
             let mut recipes = Vec::new();
             let mut functions = std::collections::HashMap::new();
-            let mut function_tags = std::collections::HashMap::new();
             let mut test_instances = std::collections::HashMap::new();
             let mut damage_types = std::collections::HashMap::new();
             let mut context_int_providers = std::collections::HashMap::new();
@@ -3787,12 +3683,11 @@ mod tests {
             let mut predicates = std::collections::HashMap::new();
             let mut item_modifiers = std::collections::HashMap::new();
             let mut slot_sources = std::collections::HashMap::new();
-            let mut tags = std::collections::HashMap::new();
+            let mut tags = super::tag_loader::PackTags::default();
 
             let mut acc = super::PackContentAccumulators {
                 recipes: &mut recipes,
                 functions: &mut functions,
-                function_tags: &mut function_tags,
                 test_instances: &mut test_instances,
                 damage_types: &mut damage_types,
                 context_int_providers: &mut context_int_providers,
@@ -3884,8 +3779,12 @@ mod tests {
         assert_eq!(ids, expected);
         // `a` comes last, so its `replace` wins.
         assert_eq!(
-            manager.get_tag_entries("item", "minecraft:ordered"),
-            Some(vec!["minecraft:oak_planks".to_owned()])
+            pumpkin_data::loaded_tags::ids(
+                pumpkin_data::tag::RegistryKey::Item,
+                "minecraft:ordered"
+            )
+            .as_deref(),
+            Some([pumpkin_data::item::Item::OAK_PLANKS.id].as_slice())
         );
     }
 

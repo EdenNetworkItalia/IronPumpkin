@@ -223,7 +223,7 @@ pub fn is_valid_vibration(
     listenable: &tag::Tag,
     can_trigger_avoid_vibration: bool,
 ) -> bool {
-    if !listenable.0.contains(&event.name()) {
+    if !listenable.values().contains(event.name()) {
         return false;
     }
     // A queued fire carries the facts of its source as they were at the emit.
@@ -233,8 +233,8 @@ pub fn is_valid_vibration(
         }
         if source.stepping_carefully
             && tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-                .0
-                .contains(&event.name())
+                .values()
+                .contains(event.name())
         {
             if can_trigger_avoid_vibration
                 && let Some(player) = context.source_entity.and_then(EntityBase::get_player)

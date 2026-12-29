@@ -375,13 +375,13 @@ fn vanilla_support_shape(state: &BlockState) -> Option<VoxelShape> {
     use crate::tag::{self, Taggable};
 
     let block = Block::from_state_id(state.id);
-    if block.has_tag(&tag::Block::MINECRAFT_LEAVES) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_LEAVES) {
         return Some(VoxelShape::empty());
     }
-    if block.has_tag(&tag::Block::MINECRAFT_ALL_HANGING_SIGNS) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_ALL_HANGING_SIGNS) {
         return Some(shape_of(state.outline_shapes));
     }
-    if block.has_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_FENCE_GATES) {
         let gate = OakFenceGateLikeProperties::from_state_id(state.id);
         if gate.open {
             return Some(VoxelShape::empty());
@@ -397,7 +397,7 @@ fn vanilla_support_shape(state: &BlockState) -> Option<VoxelShape> {
         });
     }
     // `HoneyBlock.getBlockSupportShape` returns `Shapes.block()` (26.4).
-    if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
         || block == &Block::SOUL_SAND
         || block == &Block::MUD
         || block == &Block::HONEY_BLOCK

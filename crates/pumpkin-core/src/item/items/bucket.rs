@@ -387,7 +387,7 @@ fn remove_fluid_pickup(
                 BlockFlags::NOTIFY_ALL,
                 |state_id| state_id == target_state_id,
             )?;
-            if block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS) {
+            if block.has_built_in_tag(&tag::Block::MINECRAFT_ALL_SIGNS) {
                 // SimpleWaterloggedBlock checks survival after the water is gone.
                 if !world.block_registry.can_place_at(
                     None,
@@ -604,7 +604,7 @@ fn try_place_liquid(
 
     if can_waterlog_target {
         let mut extinguished = None;
-        let state_id = if target_block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
+        let state_id = if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
             let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
                 target_state.id,
             );
@@ -612,7 +612,7 @@ fn try_place_liquid(
             props.lit = false;
             props.waterlogged = true;
             props.to_state_id(target_block)
-        } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
+        } else if target_block.has_built_in_tag(&tag::Block::MINECRAFT_CANDLES) {
             let mut props = pumpkin_data::block_properties::CandleLikeProperties::from_state_id(
                 target_state.id,
             );

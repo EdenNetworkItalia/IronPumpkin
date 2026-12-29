@@ -16,8 +16,9 @@ use pumpkin_data::dynamic::{self, BlockDefinition, ContentIds};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::loaded_tags;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_data::tag::{RegistryKey, get_latest_map};
+use pumpkin_data::tag::RegistryKey;
 use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_protocol::EncodingKey;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
@@ -263,8 +264,7 @@ fn reserved_placeholders() {
         (RegistryKey::Block, block.id.as_u16()),
         (RegistryKey::Item, item.id),
     ] {
-        for (tag, members) in get_latest_map(key).entries() {
-            let sent = dynamic::network_tag_ids(key, tag, members.1, ContentIds::Real);
+        for (tag, sent) in loaded_tags::snapshot().network(key, ContentIds::Real) {
             assert!(!sent.contains(&id), "{tag}");
         }
     }

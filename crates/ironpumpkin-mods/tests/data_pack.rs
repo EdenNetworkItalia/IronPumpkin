@@ -13,6 +13,7 @@ use ironpumpkin_mods::{
     pumpkin_core::{
         data::datapack::DatapackManager, server::recipe::RecipeManager, world::loot::LootTableRef,
     },
+    pumpkin_data::{item::Item, loaded_tags, tag::RegistryKey},
     register_mod,
 };
 
@@ -121,11 +122,8 @@ fn the_server_sees_the_loot_table_and_the_tag_of_the_mod_pack() {
     let manager = load(None);
     assert_eq!(pools(&manager, "sample:blocks/ruby_ore"), 1);
     assert_eq!(
-        manager.get_tag_values("item", "sample:gems"),
-        Some(vec![
-            "minecraft:diamond".to_owned(),
-            "minecraft:emerald".to_owned()
-        ])
+        loaded_tags::ids(RegistryKey::Item, "sample:gems").as_deref(),
+        Some(&[Item::DIAMOND.id, Item::EMERALD.id][..])
     );
     let packs = manager.get_loaded_packs();
     assert_eq!(packs.len(), 1);

@@ -21,6 +21,7 @@ use pumpkin_data::dynamic::{
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
+use pumpkin_data::loaded_tags;
 use pumpkin_data::tag::RegistryKey;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
@@ -219,19 +220,16 @@ fn assert_tags() {
     assert!(lamp.has_tag_dynamic("minecraft:mineable/pickaxe"));
     assert!(lamp.has_tag_dynamic("test:lamps"));
     assert_eq!(
-        dynamic::tag_ids(RegistryKey::Block, "test:lamps"),
-        Some((
-            &[Block::REDSTONE_LAMP.id.as_u16()][..],
-            &[lamp.id.as_u16()][..]
-        ))
+        loaded_tags::ids(RegistryKey::Block, "test:lamps").as_deref(),
+        Some(&[Block::REDSTONE_LAMP.id.as_u16(), lamp.id.as_u16()][..])
     );
 
     let item = Item::from_registry_key("test:lamp").unwrap();
     assert!(!Item::REDSTONE_LAMP.has_tag_dynamic("minecraft:piglin_loved"));
     assert!(item.has_tag_dynamic("minecraft:piglin_loved"));
     assert_eq!(
-        dynamic::tag_ids(RegistryKey::Item, "test:lamps"),
-        Some((&[Item::GLOWSTONE.id][..], &[item.id][..]))
+        loaded_tags::ids(RegistryKey::Item, "test:lamps").as_deref(),
+        Some(&[Item::GLOWSTONE.id, item.id][..])
     );
 
     let golem = EntityType::from_name("test:golem").unwrap();

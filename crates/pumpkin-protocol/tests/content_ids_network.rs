@@ -24,9 +24,9 @@ use pumpkin_data::dynamic::{
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::loaded_tags;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::recipes::RecipeCategoryTypes;
-use pumpkin_data::tag::RegistryKey;
 use pumpkin_data::tracked_data::block_display;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockStateId};
@@ -459,20 +459,22 @@ fn recipe_book_follows_the_mode() {
 /// The block tags of an `update_tags` body: tag name -> member ids.
 fn block_tags(key: EncodingKey) -> BTreeMap<String, Vec<i32>> {
     content();
-    let body = bytes(&CUpdateTags::new(&[RegistryKey::Block]), key);
+    let body = bytes(&CUpdateTags::new(&loaded_tags::snapshot()), key);
     let mut read = body.as_slice();
-    assert_eq!(read.get_var_int().unwrap().0, 1);
-    assert_eq!(&*read.get_str().unwrap(), "minecraft:block");
-    let count = read.get_var_int().unwrap().0;
-    let mut tags = BTreeMap::new();
-    for _ in 0..count {
-        let name = read.get_str().unwrap().to_string();
-        let len = read.get_var_int().unwrap().0;
-        let ids = (0..len).map(|_| read.get_var_int().unwrap().0).collect();
-        tags.insert(name, ids);
+    let mut registries = BTreeMap::new();
+    for _ in 0..read.get_var_int().unwrap().0 {
+        let registry = read.get_str().unwrap().to_string();
+        let mut tags = BTreeMap::new();
+        for _ in 0..read.get_var_int().unwrap().0 {
+            let name = read.get_str().unwrap().to_string();
+            let len = read.get_var_int().unwrap().0;
+            let ids = (0..len).map(|_| read.get_var_int().unwrap().0).collect();
+            tags.insert(name, ids);
+        }
+        registries.insert(registry, tags);
     }
     assert!(read.is_empty());
-    tags
+    registries.remove("minecraft:block").unwrap()
 }
 
 #[test]

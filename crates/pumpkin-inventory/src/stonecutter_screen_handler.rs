@@ -37,18 +37,19 @@ pub struct StonecutterState {
     pub output_inventory: Arc<SimpleInventory>,
     pub selected_recipe_index: AtomicI32,
     pub input_item: AtomicU16,
+    /// The choices for `input_item`, which a reload leaves as they are (vanilla `recipesForInput`).
+    pub recipes_for_input: Mutex<Arc<[RecipeOutput]>>,
     pub last_sound_time: AtomicI64,
     /// The mode of the client, which decides its list of recipes.
     pub content_ids: ContentIds,
-    /// The recipes of the input item, built when the input item changed. A reload keeps
-    /// this list, as vanilla `StonecutterMenu.recipesForInput` does, so it stays the list
-    /// the client shows.
-    pub recipes: Mutex<Vec<RecipeOutput>>,
 }
 
 impl StonecutterState {
-    fn recipes_for_input(&self) -> std::sync::MutexGuard<'_, Vec<RecipeOutput>> {
-        self.recipes.lock().unwrap_or_else(PoisonError::into_inner)
+    fn recipes_for_input(&self) -> Arc<[RecipeOutput]> {
+        self.recipes_for_input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn is_valid_recipe_index(&self, index: i32) -> bool {
@@ -61,9 +62,13 @@ impl StonecutterState {
         let input = self.input_inventory.get_stack(0);
         let input_item = if input.is_empty() { 0 } else { input.item.id };
         if self.input_item.swap(input_item, Ordering::Relaxed) != input_item {
-            *self.recipes_for_input() = get_stonecutter_recipes(&input, self.content_ids);
             self.selected_recipe_index.store(-1, Ordering::Relaxed);
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
+            let recipes = get_stonecutter_recipes(&input, self.content_ids);
+            *self
+                .recipes_for_input
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = recipes.into();
         }
     }
 
@@ -128,9 +133,9 @@ impl StonecutterScreenHandler {
             output_inventory: output_inventory.clone(),
             selected_recipe_index: AtomicI32::new(-1),
             input_item: AtomicU16::new(0),
+            recipes_for_input: Mutex::default(),
             last_sound_time: AtomicI64::new(0),
             content_ids,
-            recipes: Mutex::new(Vec::new()),
         });
 
         let mut handler = Self {
@@ -163,24 +168,24 @@ impl StonecutterScreenHandler {
             .setup_result_slot(self.state.selected_recipe_index.load(Ordering::Relaxed));
     }
 
-    pub fn set_selected_recipe(&self, index: u8) {
+    /// Selects the choice at `index`, or none when there is no such choice.
+    pub fn set_selected_recipe(&self, index: Option<usize>) {
         self.state.slots_changed();
-        let index = if index == u8::MAX {
-            -1
-        } else {
-            i32::from(index)
-        };
-        if self.state.is_valid_recipe_index(index) {
-            self.state
-                .selected_recipe_index
-                .store(index, Ordering::Relaxed);
-            self.state.setup_result_slot(index);
-        } else {
-            self.state
-                .selected_recipe_index
-                .store(-1, Ordering::Relaxed);
-            self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
-        }
+        let index = index
+            .and_then(|index| i32::try_from(index).ok())
+            .filter(|&index| self.state.is_valid_recipe_index(index))
+            .unwrap_or(-1);
+        self.state
+            .selected_recipe_index
+            .store(index, Ordering::Relaxed);
+        self.state.setup_result_slot(index);
+    }
+
+    /// The choices a recipe index refers to.
+    #[must_use]
+    pub fn recipes_for_input(&self) -> Arc<[RecipeOutput]> {
+        self.state.slots_changed();
+        self.state.recipes_for_input()
     }
 
     #[must_use]
@@ -214,6 +219,7 @@ impl ScreenHandler for StonecutterScreenHandler {
     }
 
     fn on_button_click(&mut self, _player: &dyn InventoryPlayer, button_id: i32) -> bool {
+        self.state.slots_changed();
         if self.state.selected_recipe_index.load(Ordering::Relaxed) == button_id {
             return false;
         }

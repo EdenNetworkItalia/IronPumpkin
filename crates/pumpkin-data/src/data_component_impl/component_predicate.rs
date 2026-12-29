@@ -591,7 +591,7 @@ impl Registry {
             Self::Potion => RegistryKey::Potion,
             _ => return false,
         };
-        crate::dynamic::has_tag(key, tag)
+        crate::loaded_tags::exists(key, tag)
     }
 }
 

@@ -242,7 +242,7 @@ fn second_placed_block(
     state: BlockStateId,
     pos: &BlockPos,
 ) -> Option<(BlockPos, BlockStateId)> {
-    if block.has_tag(&tag::Block::MINECRAFT_BEDS) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_BEDS) {
         let foot = WhiteBedLikeProperties::from_state_id(state);
         if foot.part != BedPart::Foot {
             return None;
@@ -253,7 +253,7 @@ fn second_placed_block(
         return Some((pos.offset(foot.facing.to_offset()), head.to_state_id(block)));
     }
     let upper = pos.up();
-    if block.has_tag(&tag::Block::MINECRAFT_DOORS) {
+    if block.has_built_in_tag(&tag::Block::MINECRAFT_DOORS) {
         let mut door = OakDoorLikeProperties::from_state_id(state);
         if door.half != DoubleBlockHalf::Lower {
             return None;

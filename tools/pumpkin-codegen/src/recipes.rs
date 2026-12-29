@@ -1156,13 +1156,8 @@ pub fn build() -> TokenStream {
                     Self::Simple(ingredient) => {
                         ingredient.strip_prefix("minecraft:") == Some(item.registry_key)
                     }
-                    Self::Tagged(tag) => crate::dynamic::data_pack_item_tag(tag).map_or_else(
-                        || {
-                            item.is_tagged_with(tag)
-                                .expect("Crafting recipe used invalid tag")
-                        },
-                        |ids| ids.contains(&item.id),
-                    ),
+                    // A data pack can break the tag, so the registry may not have it.
+                    Self::Tagged(tag) => item.is_tagged_with(tag) == Some(true),
                     Self::OneOf(ingredients) => ingredients.iter().any(|ingredient| {
                         ingredient.strip_prefix("minecraft:") == Some(item.registry_key)
                     }),

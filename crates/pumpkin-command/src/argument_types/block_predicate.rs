@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
-use pumpkin_data::dynamic::tag_ids;
-use pumpkin_data::tag::RegistryKey;
+use pumpkin_data::tag::{RegistryKey, get_tag_ids};
 use pumpkin_data::{Block, BlockStateId, Property, translation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -224,12 +223,8 @@ fn parse_tag_predicate_inner(
     reader.skip();
     let id = Identifier::from_reader(reader)?;
     let normalized = id.to_string();
-    let stripped = normalized.strip_prefix("minecraft:").unwrap_or(&normalized);
 
-    // IronPumpkin: `tag_ids` also has the content-registry members of the tag.
-    let ids =
-        tag_ids(RegistryKey::Block, &normalized).or_else(|| tag_ids(RegistryKey::Block, stripped));
-    let Some((generated, custom)) = ids else {
+    let Some(ids) = get_tag_ids(RegistryKey::Block, &normalized) else {
         reader.set_cursor(tag_start);
         return Err(ERROR_UNKNOWN_TAG.create(reader, TextComponent::text(normalized)));
     };
@@ -243,7 +238,7 @@ fn parse_tag_predicate_inner(
 
     Ok(BlockPredicate::Tag {
         tag_name: normalized,
-        block_ids: generated.iter().chain(custom).copied().collect(),
+        block_ids: ids.to_vec(),
         properties,
         nbt,
     })
