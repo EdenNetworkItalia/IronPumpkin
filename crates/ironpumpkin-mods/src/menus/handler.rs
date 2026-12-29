@@ -3,6 +3,7 @@
 use std::{
     any::Any,
     collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -27,7 +28,7 @@ use pumpkin_inventory::{
     slot::Slot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
-use tracing::warn;
+use tracing::{error, warn};
 
 use super::{
     ContainerData, ContainerInput, Menu, MenuDefinition, MenuLogic, SlotSource, Storage, as_player,
@@ -659,12 +660,17 @@ impl ModMenu {
     fn run_removed(&mut self, player: &Player) -> Vec<ItemStack> {
         let logic = self.logic.clone();
         self.cleared.clear();
-        let ((), refused) =
-            self.run_scoped(|menu| logic.removed(&mut MenuAccess::new(menu), player));
-        if refused {
-            self.take_cleared()
-        } else {
-            Vec::new()
+        // After a panic of the mod, the action has rolled back as after a refusal.
+        let closed = catch_unwind(AssertUnwindSafe(|| {
+            self.run_scoped(|menu| logic.removed(&mut MenuAccess::new(menu), player))
+        }));
+        match closed {
+            Ok(((), false)) => Vec::new(),
+            Ok(((), true)) => self.take_cleared(),
+            Err(_) => {
+                error!("`removed` of a menu panicked; the player gets its stacks back");
+                self.take_cleared()
+            }
         }
     }
 
@@ -684,7 +690,7 @@ impl ModMenu {
         });
     }
 
-    /// The stacks of the slots that `clear_container` covered in a refused close. The rollback
+    /// The stacks of the slots that `clear_container` covered in a failed close. The rollback
     /// put them back into the container of a menu that no one opens again.
     fn take_cleared(&mut self) -> Vec<ItemStack> {
         let Some(container) = self.container.clone() else {

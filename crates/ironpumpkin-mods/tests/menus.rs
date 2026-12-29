@@ -12,6 +12,7 @@ mod support;
 
 use std::{
     marker::PhantomData,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1486,6 +1487,58 @@ fn a_close_inside_the_action_of_another_menu_gives_the_stacks_once() {
             ["changed", "removed", "changed"],
             "{closer_name}"
         );
+    }
+}
+
+/// `removed` panics, after `clear_container` or before any call.
+struct Panicking {
+    clears: bool,
+}
+
+impl MenuLogic for Panicking {
+    fn removed(&self, menu: &mut MenuAccess<'_>, player: &Player) {
+        if self.clears {
+            menu.clear_container(player);
+        }
+        panic!("removed of a mod fails");
+    }
+}
+
+/// A panic of a mod in `removed` ends the close all the same: the cursor and the slots that
+/// `clear_container` covered go back once, and the menu is closed.
+#[test]
+fn a_panic_in_removed_gives_the_stacks_back_once() {
+    let _serial = support::serial();
+    for (name, clears) in [("Panicker", true), ("EarlyPanicker", false)] {
+        let player = support::player(name);
+        let mut definition = MenuDefinition::new(WindowType::Generic9x1, title()).with_container(9);
+        for index in 0..9 {
+            definition = definition.slot(SlotDefinition::new(SlotSource::MenuContainer, index));
+        }
+        let menu = open_menu(
+            &player,
+            definition.player_inventory(),
+            Arc::new(Panicking { clears }),
+        )
+        .unwrap();
+        fill_refusing(&menu);
+
+        for _ in 0..2 {
+            finish_within(&player, |player| {
+                // The close must not unwind into the caller. The counts below show what it lost.
+                let _ = catch_unwind(AssertUnwindSafe(|| player.close_handled_screen()));
+            });
+        }
+
+        let left = menu.with(|menu| [0, 1].map(|slot| menu.get_item(slot).item_count));
+        if clears {
+            assert_eq!(filled_in(&player), [5, 3, 2], "{name}");
+            assert_eq!(left, [0, 0], "{name}");
+        } else {
+            assert_eq!(filled_in(&player), [0, 0, 2], "{name}");
+            assert_eq!(left, [5, 3], "{name}");
+        }
+        assert!(get_open_menu(&player).is_none(), "{name}");
     }
 }
 
