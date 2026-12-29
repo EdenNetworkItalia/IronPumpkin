@@ -1,6 +1,6 @@
 # Tasks
 
-Each task mirrors one GitHub issue of this repository. A task gets its issue number before it starts. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants) and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. The tasks 6.30, 6.33, 6.34 and 6.35 get a design note in their issue first.
+Each task mirrors one GitHub issue of this repository. A task gets its issue number before it starts. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants) and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. The tasks 6.30 and 6.33 get a design note in their issue first.
 
 Milestone: M5 Modded gameplay parity. Task numbers start with 6, the phase number. A number is only a name: the table "Tasks and lanes" gives the order. No task has the number 6.24.
 
@@ -29,13 +29,13 @@ At most four lanes build at once. The three long chains start first, each in its
 
 A task starts when its start condition is true and a lane is free. "Needs done" means that each task in the column "Needs" is on master. A lane whose next task waits takes the next task of lane 4, or a small task.
 
-The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30, 6.33, 6.34 and 6.35 are open. Compare the files of these tasks with the running tasks before the start.
+The column "Shares a file with" lists the tasks that edit an equal file and that can run at the same time. The table "Files each decision touches" of design.md gives the functions. The column leaves out `data/dynamic_ids.rs`, where each task adds its own entry. The issues of 6.18 and 6.29 list more call sites, and the files of 6.30 and 6.33 are open. Compare the files of these tasks with the running tasks before the start.
 
 | Task | Needs | Shares a file with | Start condition |
 |:--|:--|:--|:--|
 | 6.2 Id table and run-time sync rows | nothing | none | now, first in lane 1 |
 | 6.4 Mod block entity types | 6.2 | 6.7, 6.13, 6.16, 6.25, 6.32, 6.41, 6.44, 6.47, 6.48, 6.49, 6.55, 6.56 | needs done |
-| 6.18 Fluid content kind | 6.2, 6.4, 6.41 | 6.13, 6.44 | needs done |
+| 6.18 Fluid content kind | 6.2, 6.4, 6.41 | 6.13, 6.34, 6.44 | needs done |
 | 6.19 Mod fluid flow and contact rules | 6.17, 6.18, 6.47 | none | needs done |
 | 6.21 Entities in mod fluids | 6.19, 6.23 | 6.5, 6.6, 6.36, 6.44, 6.48 | needs done |
 | 6.38 Boats, items, plants and paths in mod fluids | 6.21 | 6.7, 6.43, 6.48 | needs done, and 6.7 is not in work (both edit `is_water_nearby`) |
@@ -43,21 +43,21 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.20 Buckets and the link check | 6.19, 6.43 | none | needs done |
 | 6.22 Cauldron content and transfer handlers | 6.20 | none | needs done |
 | 6.41 Data pack tags | nothing | 6.4, 6.6, 6.7, 6.8, 6.16, 6.43, 6.44 | now, first in lane 2 |
-| 6.9 Data conditions | 6.3, 6.41 | 6.6, 6.36, 6.37, 6.43 | needs done |
+| 6.9 Data conditions | 6.3, 6.41 | 6.6, 6.36, 6.37, 6.43, 6.81 | needs done |
 | 6.10 Mod recipe types and the recipe snapshot | 6.2, 6.9 | 6.23 | needs done; the bench can land before |
 | 6.11 Custom ingredients, recipe sync and recipe rows | 6.10, 6.47 | none | needs done |
-| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.32, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49, 6.52, 6.55 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
+| 6.36 Data pack enchantment effects | 6.23, 6.41 | 6.5, 6.6, 6.7, 6.9, 6.14, 6.15, 6.21, 6.26, 6.28, 6.32, 6.34, 6.43, 6.44, 6.45, 6.47, 6.48, 6.49, 6.52, 6.55, 6.80, 6.81 | needs done, and 6.15 is not in work (both edit `handle_dyn`) |
 | 6.14 Decoder registry use sites | 6.3, 6.9 | 6.6, 6.36 | needs done; the part in `pumpkin-util` needs only 6.3 |
 | 6.37 Enchantment effect registries | 6.3, 6.36 | 6.9 | needs done |
 | 6.25 Feature overlay | nothing | 6.4 | now, first in lane 3 |
-| 6.26 Runtime JSON reader and differential test | 6.8, 6.9, 6.25 | 6.36, 6.43, 6.45 | needs done; the reader and its test need only 6.8 and 6.25 |
-| 6.28 Biome modifiers | 6.3, 6.26 | 6.36, 6.43, 6.44, 6.45, 6.49 | needs done |
+| 6.26 Runtime JSON reader and differential test | 6.8, 6.9, 6.25 | 6.36, 6.43, 6.45, 6.81 | needs done; the reader and its test need only 6.8 and 6.25 |
+| 6.28 Biome modifiers | 6.3, 6.26 | 6.36, 6.43, 6.44, 6.45, 6.49, 6.81 | needs done |
 | 6.31 The last world generation design pass | nothing | 6.1 | done, on paper |
-| 6.32 Mod biomes at run time | 6.28, 6.31, 6.41, 6.45 | 6.4, 6.36, 6.43, 6.44, 6.49 | needs done |
+| 6.32 Mod biomes at run time | 6.28, 6.31, 6.41, 6.45 | 6.4, 6.34, 6.36, 6.43, 6.44, 6.49, 6.81 | needs done |
 | 6.55 Mod structures and structure sets | 6.26, 6.32 | 6.4, 6.36, 6.49, 6.51, 6.52, 6.53, 6.54 | needs done |
 | 6.56 Mod structure types, pieces and placements | 6.27, 6.55 | 6.4 | needs done |
 | 6.51 Carver lists per biome and mod carver types | 6.3, 6.28, 6.32 | 6.52, 6.53, 6.54, 6.55, 6.58 | needs done |
-| 6.52 Mod dimensions | 6.32 | 6.15, 6.16, 6.36, 6.43, 6.51, 6.55, 6.58 | needs done |
+| 6.52 Mod dimensions | 6.32 | 6.15, 6.16, 6.36, 6.43, 6.51, 6.55, 6.58, 6.81 | needs done |
 | 6.53 Mod chunk generators and biome sources | 6.3, 6.45, 6.52 | 6.15, 6.51, 6.55 | needs done |
 | 6.54 Noise settings and density functions at run time | 6.3, 6.45, 6.53 | 6.51, 6.55, 6.58 | needs done; the reader and its differential test can start now |
 | 6.57 Mod structure processors and pool elements | 6.27, 6.55 | none | needs done |
@@ -69,20 +69,23 @@ The column "Shares a file with" lists the tasks that edit an equal file and that
 | 6.47 Fluid resources with components | nothing | 6.4, 6.36, 6.48 | now; 6.19 waits for it |
 | 6.16 Chunk tickets per mod | nothing | 6.4, 6.7, 6.15, 6.41, 6.46, 6.49, 6.52 | now |
 | 6.6 Item abilities | nothing | 6.3, 6.9, 6.14, 6.15, 6.21, 6.36, 6.41, 6.44 | now |
-| 6.7 Special plantables and farmland water | nothing | 6.4, 6.16, 6.36, 6.38, 6.41, 6.46, 6.49 | now, and 6.38 is not in work (both edit `is_water_nearby`) |
+| 6.7 Special plantables and farmland water | nothing | 6.4, 6.16, 6.34, 6.36, 6.38, 6.41, 6.46, 6.49, 6.80, 6.81 | now, and 6.38 is not in work (both edit `is_water_nearby`) |
 | 6.5 Mod menu types and data slots | 6.2 | 6.21, 6.36, 6.44, 6.48 | needs done |
 | 6.15 Mod game rules | 6.2 | 6.6, 6.16, 6.36, 6.52, 6.53 | needs done, and 6.36 is not in work (both edit `handle_dyn`) |
-| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.32, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48, 6.52 | needs done |
+| 6.43 Dispense behaviours | 6.3 | 6.9, 6.26, 6.28, 6.32, 6.36, 6.38, 6.41, 6.44, 6.45, 6.48, 6.52, 6.81 | needs done |
 | 6.12 `command_argument_type` | 6.2 | none | needs done |
 | 6.44 Block sound sets of mod blocks | nothing | 6.4, 6.5, 6.6, 6.13, 6.18, 6.21, 6.28, 6.32, 6.36, 6.41, 6.43, 6.45, 6.48, 6.49 | now |
 | 6.13 Mod-defined registries | 6.2, 6.3 | 6.4, 6.18, 6.29, 6.44, 6.49 | needs done |
 | 6.48 Custom holder sets | 6.2, 6.41 | 6.4, 6.5, 6.21, 6.36, 6.38, 6.43, 6.44, 6.47 | needs done |
-| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.32, 6.36, 6.44, 6.46, 6.55 | needs done |
-| 6.45 Mod datapack registries | 6.9, 6.13 | 6.26, 6.28, 6.36, 6.43, 6.44 | needs done |
+| 6.49 Mod point of interest types and the tags of id table registries | 6.2, 6.41 | 6.4, 6.7, 6.13, 6.16, 6.28, 6.29, 6.32, 6.36, 6.44, 6.46, 6.55 | needs done, and 6.80 is not in work (both edit the job site behaviours) |
+| 6.45 Mod datapack registries | 6.9, 6.13 | 6.26, 6.28, 6.36, 6.43, 6.44, 6.81 | needs done |
 | 6.29 Extension interface hooks, first group | 6.1, 6.4, 6.44 | 6.13, 6.49 | needs done |
 | 6.30 Extension interface hooks, next groups | 6.29 | open | needs done; one task per group |
-| 6.34 `villager_profession` | 6.2 | open | needs done; the design note can start now |
-| 6.35 `memory_module_type` and `sensor_type` | 6.2 | open | needs done; the design note can start now |
+| 6.80 Keep the villager data of an absent mod | nothing | 6.7, 6.36, 6.81 | now, and 6.49 is not in work (both edit the job site behaviours) |
+| 6.81 Trade sets and trade tags of packs | 6.41 | 6.7, 6.9, 6.26, 6.28, 6.32, 6.36, 6.43, 6.45, 6.52, 6.80 | needs done |
+| 6.34 Mod villager professions | 6.2, 6.49, 6.80, 6.81 | 6.7, 6.18, 6.32, 6.35, 6.36 | needs done |
+| 6.82 Keep the brain memories of an absent mod | nothing | none | now |
+| 6.35 Mod memory types and sensor types | 6.82 | 6.34 | needs done |
 | 6.33 Remaining rows | 6.1, 6.2 | open | needs done; the design note can start now; the cauldron rows wait for 6.22 |
 | 6.42 Finish the inventory on 26.4.1 | nothing | none | now |
 | 6.1 Apply the scope rule to the inventory | 6.42 | 6.31 | needs done |
@@ -604,16 +607,64 @@ The order is the start order. 6.3 comes early, because 6.9 needs it.
   - Files: as task 6.29. Two groups run in parallel only when their call sites are in different files.
   - Open one task for each next group, in descending order of demand.
   - Verify: as task 6.29, for each group.
-- [ ] 6.34 `villager_profession`
-  - Needs: 6.2.
-  - Files: named by the design note, which needs no other task.
-  - Make the registry `supported` with a test, or `not supported` with the reason. State the policy for a `Display` connection.
-  - Verify: requirement "Registries with an engine change" of `neoforge-extension-hooks`.
-- [ ] 6.35 `memory_module_type` and `sensor_type`
-  - Needs: 6.2.
-  - Files: named by the design note, which needs no other task.
-  - Treat each registry as its own issue. Apply the same checks as task 6.34.
-  - Verify: requirement "Registries with an engine change" of `neoforge-extension-hooks`.
+- [ ] 6.80 Keep the villager data of an absent mod
+  - Needs: nothing. Size: medium.
+  - Files: `data/villager_profession_id.rs` (new), `core/entity/unread.rs` (`KeptVillagerData`), `core/entity/passive/villager/data.rs`, `mod.rs`, `ai.rs` and `breeding.rs` of the same folder, `core/entity/mob/zombie/zombie_villager.rs`, `core/entity/mob/metadata.rs`, `core/entity/ai/brain/behavior/job_site/assign_profession_from_job_site.rs`, `reset_profession.rs`, `poi_competitor_scan.rs` and `yield_job_site.rs` of the same folder, `core/entity/ai/brain/behavior/poi_walk/release_poi.rs`, `core/entity/ai/brain/behavior/interact/trade_with_villager.rs` and `give_gift_to_hero.rs`, `core/entity/ai/brain/behavior/work/harvest_farmland.rs`, `core/entity/ai/brain/behavior/villager_effects_tests.rs`, `core/entity/ai/brain/sensing/secondary_pois.rs`, `crates/pumpkin-plugin-host/src/world_mob.rs`.
+  - Add `VillagerProfessionId(u16)` with the accessors of the enum and the reserved id `UNREAD`. `VillagerData::profession_enum()` returns it.
+  - Return `UNREAD` for a profession name without an entry. Keep the original tags of the profession, of an unknown villager type and of `Offers` in `KeptVillagerData`, and write them back.
+  - Use `with_type` and `with_level` at each place that builds the data again from the enum. Compare ids in both `set_villager_data` functions.
+  - Keep the profession, the job site and its ticket while the profession is unread. Generate no offers, and stop the gossip decay.
+  - Carry the kept tags through the infection and the cure.
+  - Keep each saved offer that does not read, with its position in the list.
+  - Keep the profession in `world_mob.rs` when the plugin writes back the value that it read.
+  - Verify: requirements "A profession of an absent mod" and "Offers that do not read" of `neoforge-extension-hooks`.
+  - Verify: fails before: a villager with the profession `examplemod:engineer`, offers, gossip and 0 experience loads, ticks next to a free composter and saves. Today the save has another profession and no offers.
+  - Verify: fails before: the same data goes through a zombie villager and a cure.
+  - Verify: fails before: a plugin reads and writes the data of that villager.
+  - Verify: the villager tests of vanilla professions pass without a change of an expected value.
+- [ ] 6.81 Trade sets and trade tags of packs
+  - Needs: 6.41. Size: medium.
+  - Files: `core/data/datapack/trade_loader.rs`, `core/data/datapack/mod.rs` (`get_villager_trade_set`, `get_wandering_trader_trade_set`), `tools/pumpkin-codegen/src/villager.rs`, `data/generated/villager.rs` (by codegen), `core/entity/passive/villager/mod.rs` (`add_trades`), `core/entity/passive/wandering_trader.rs`.
+  - Store and look up each trade, set and tag by its full name only.
+  - Write the name of each vanilla trade and the tag of each vanilla set in the codegen.
+  - Resolve a tag through the tag table of 6.41, and a member through the pack files and then the generated trades. Keep the generated path for a level that no pack changes.
+  - Log a missing trade and a missing set once per name after the pack load.
+  - Verify: requirement "Trades from data packs" of `neoforge-extension-hooks`.
+  - Verify: fails before: a pack adds one trade to `#minecraft:farmer/level_1`, and the farmer can offer it and each vanilla trade.
+  - Verify: fails before: a pack file `examplemod:farmer/level_1` leaves the vanilla set unchanged.
+  - Verify: the generated trades have the same content as before. Codegen on a clean checkout changes nothing.
+- [ ] 6.34 Mod villager professions
+  - Needs: 6.2, 6.49, 6.80, 6.81. Size: medium.
+  - Files: `data/dynamic_ids.rs` (one entry), `data/villager_profession_id.rs`, `core/content/mod.rs` (the freeze), `core/entity/passive/villager/data.rs` (`write_metadata`), `core/entity/passive/villager/mod.rs`, `core/entity/passive/villager/ai.rs`, `core/entity/mob/zombie/zombie_villager.rs` (the random profession), `core/entity/mob/metadata.rs`, `core/entity/ai/brain/behavior/job_site/assign_profession_from_job_site.rs`, `poi_competitor_scan.rs` and `validate_nearby_poi.rs` of the same folder, `core/entity/ai/brain/behavior/poi_walk/release_poi.rs`, `core/entity/ai/brain/behavior/interact/give_gift_to_hero.rs`, `core/plugin/data_maps/builtin.rs`, `mods/data_maps/consumers.rs`, `mods/data_maps/registries.rs`, `mods/id_entries.rs`, `crates/pumpkin-plugin-host/src/world_mob.rs`, `crates/ironpumpkin-test-mod/tests/neoforge_registry_sync.rs`.
+  - Add `VillagerProfessionBuilder`, `JobSite`, the handle `ModVillagerProfession` and `ModInit::register_villager_profession`. Add `MissingReference` to `IdTableError`.
+  - Resolve the names at the freeze, after the content tables and the point of interest types.
+  - Replace the generated job site lists with `holds` and `acquires`. Read the tag `minecraft:acquirable_job_site` for the profession `none`.
+  - Give the mod names to the row `minecraft:villager_profession`, and apply `network_id` in `write_metadata`.
+  - Accept a mod profession in the data map `neoforge:raid_hero_gifts`.
+  - Verify: requirements "Mod villager professions", "Job sites of a mod profession" and "Professions on a Display connection" of `neoforge-extension-hooks`.
+  - Verify: fails before: a villager without a profession takes the job site of the test mod, works, trades to level 2, saves and loads.
+  - Verify: a byte test of the villager data for both kinds of connection.
+  - Verify: the row `villager_profession` of the inventory is `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
+- [ ] 6.82 Keep the brain memories of an absent mod
+  - Needs: nothing. Size: small.
+  - Files: `core/entity/ai/brain/memory/mod.rs`, `core/entity/ai/brain/mod.rs`, `core/entity/mob/mod.rs` (the default `make_brain`).
+  - Add the list `unread` to `PackedMemories` and `MemoryStore`. Move each entry there that does not go into a slot.
+  - Carry the list through the load, `refresh_brain`, `clear_memories` and the save, without a change.
+  - Verify: requirement "A memory of an absent mod" of `neoforge-extension-hooks`.
+  - Verify: fails before: a villager with the memory `examplemod:last_visit`, with a value and a ttl, loads, ticks, refreshes its brain and saves. The entry is equal.
+  - Verify: the test `unknown_and_transient_entries_are_skipped_on_load` changes its expectation from "skipped" to "kept and inactive".
+- [ ] 6.35 Mod memory types and sensor types
+  - Needs: 6.82. Size: large.
+  - Files: `core/entity/ai/brain/mod_types.rs` (new), `core/entity/ai/brain/memory/mod.rs`, `core/entity/ai/brain/memory/types.rs`, `core/entity/ai/brain/sensing/mod.rs`, `core/entity/ai/brain/mod.rs` (`make_brain`), `core/entity/mob/mod.rs` (`with_brain`, `refresh_brain`, `set_brain`, `process_brain_memory_clear`, `write_mob_nbt`), `core/entity/mob/warden/listener.rs`, `core/content/mod.rs` (the freeze), `mods/brains.rs` (new).
+  - Move `make_brain` out of the brain lock first, in its own commit, with the brain tests of vanilla mobs unchanged.
+  - Add the memory table, `ModMemory` and the codec calls outside the lock.
+  - Add the arm `SensorType::Mod`, `ModSensor`, `SensorContext` and `MemoryWrites`.
+  - Add `extend_brain`, the constant list of the entity types with a brain, and `get_memory`, `set_memory` and `erase_memory`.
+  - Verify: requirements "Mod memory types", "Mod sensor types", "Brain extensions" and "No mod code under the brain lock" of `neoforge-extension-hooks`.
+  - Verify: fails before: a mod extends the villager with a persistent memory and a sensor. The sensor sets the memory, and the value survives a save and a load.
+  - Verify: the encoder, the decoder, the factory, `sense` and the `Drop` of the value each assert `!holds_brain_lock()` and read the brain of the mob.
+  - Verify: the entity tick bench of 6.23 shows no significant regression without a mod type, when that bench is on master.
+  - Verify: the rows `memory_module_type` and `sensor_type` of the inventory are `supported`, and `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
 - [ ] 6.33 Remaining rows
   - Needs: 6.1, 6.2.
   - Files: named by the design note.
