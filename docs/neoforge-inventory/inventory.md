@@ -19,7 +19,7 @@ The inventory tables are hand-written. A task edits the rows of its issue, recou
 |:--|:--|
 | Event | A class whose superclass chain reaches `net.neoforged.bus.api.Event`. Names resolve through nested classes, imports and the same package. |
 | Bus | `mod` when the class or a supertype implements `IModBusEvent`, else `game`. |
-| Side | `client` for the client source set, a `.client.` package, `FMLClientSetupEvent`, or an event that only client code constructs (`src/client`, patches under `net/minecraft/client` and `com/mojang/blaze3d`). `server` for `event.server`, the permission events, `FMLDedicatedServerSetupEvent`, or a constructor or field of a server-only type (`ServerPlayer`, `ServerLevel`, `MinecraftServer` and similar). `both` otherwise. NeoForge 26.3 has no `@OnlyIn` on API classes. |
+| Side | `client` for the client source set, a `.client.` package, `FMLClientSetupEvent`, or an event that only client code constructs (`src/client`, patches under `net/minecraft/client` and `com/mojang/blaze3d`). `server` for `event.server`, the permission events, `FMLDedicatedServerSetupEvent`, or a constructor or field of a server-only type (`ServerPlayer`, `ServerLevel`, `MinecraftServer` and similar). `both` otherwise. NeoForge 26.4 has no `@OnlyIn` on API classes. |
 | Cancel | The class or a supertype implements `ICancellableEvent`. |
 | Result | Setters in the class or its superclasses that take a `Result` enum, a `TriState` or an `InteractionResult`. |
 | Abstract | The eventbus rejects listeners on abstract event classes, so an abstract row has no handler of its own and takes its status from its subclass rows. It is `supported` when each subclass row is `supported`, `client-only` or `not supported` and at least one is `supported`. It stays `planned` while a subclass row is `planned`. It is `not supported` when each subclass row is `not supported`. The Reason cell lists the subclass statuses, counted over the concrete subclasses at any depth. |
@@ -2245,3 +2245,22 @@ The root `common` package mixes families, so its types have one row each in the 
 | `Tags.WorldClocks` | 2 constants, 2 tag ids (0 `c:`, 2 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; both tags are empty as in NeoForge main (only the NeoForge test mod fills them); Pumpkin has no pause command or advance time rule check that reads them |
 | `TranslatableEnum` | interface, 1 public method | both | not supported | - | client display names |
 | `UsernameCache` | class, 3 public methods | both | not supported | - | NeoForge username cache file; Pumpkin keeps its own user cache (`server.data.user_cache`) |
+
+## Removed members with demand
+
+NeoForge 26.4.1 does not have these members, and no row carries their demand. **Mods** is the demand in the scan of the 21.1 jars (`modpack-usage.md`).
+
+| Removed member | Mods | Reason |
+|:--|--:|:--|
+| `IContainerFactory` | 84 | replaced by `ExtendedMenuSupplier`, whose mapping row carries the demand |
+| `IPlayerExtension#openMenu` | 84 | a menu opens through the vanilla `openMenu`, and the extra data comes only from `IMenuProviderExtension#writeClientSideData`, a member with its own demand |
+| `IHolderExtension#getKey` | 68 | a mod reads the key of a holder through vanilla `Holder#unwrapKey` |
+| `IFluidExtension#getFluidType`, `IFluidStateExtension#getFluidType` | 44, 13 | `FluidType` is removed; the fluid properties are on `Fluid.Properties` and `ExtendedFluidProperties` |
+| `neoforge:fluid_type` | 16 | `FluidType` is removed; a mod registers only the `fluid`, with its properties |
+| `DeferredRegister#makeRegistry`, `DeferredRegister#getRegistry` | 12, 3 | a mod creates a registry with `NewRegistryEvent#create` and `RegistryBuilder`, which have their own rows |
+| `IItemExtension#getEquipmentSlot`, `IItemStackExtension#getEquipmentSlot` | 7, 4 | the vanilla component `minecraft:equippable` gives the slot |
+| `GameData` | 6 | internal registry code of NeoForge that the version does not have |
+| `IFluidExtension#canConvertToSource`, `IFluidStateExtension#canConvertToSource` | 3, 1 | a mod fluid overrides the vanilla `FlowingFluid#canConvertToSource` |
+| `IBlockExtension#getWeakChanges`, `IBlockStateExtension#getWeakChanges` | 2, 2 | `handlesAnalogSignal` asks one question for direct and indirect changes (`indirect`) |
+| `IFluidExtension#getExplosionResistance`, `IFluidStateExtension#getExplosionResistance` | 1, 2 | a mod fluid overrides the vanilla `Fluid#getExplosionResistance` |
+| `IEntityExtension#revive` | 1 | removed with no replacement in the extension interfaces |
